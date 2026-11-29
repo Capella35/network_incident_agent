@@ -1,0 +1,16 @@
+# Incident lifecycle (specs/07-human-gate.md; milestone 4, step 1). Only a human changes an
+# incident's status: every action here is taken by a logged-in person in the console, never by
+# the pipeline or the agent (Rule 4, guardrail A1). The console refuses any action not listed.
+version: 1
+
+initial: open
+states: [open, approved, corrected, closed, escalated]
+
+# action: the states it may be taken from -> the state it leads to.
+# The spec's diagram: open -> approved -> closed; open -> corrected -> approved; open -> escalated.
+# A correction may be refined again before it is approved. Closed and escalated are final in v1.
+actions:
+  approve: {from: [open, corrected], to: approved}
+  correct: {from: [open, corrected], to: corrected}
+  close: {from: [approved], to: closed}
+  escalate: {from: [open], to: escalated}

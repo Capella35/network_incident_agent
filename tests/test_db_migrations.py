@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from common.domain import load_domain
 from tests.factories import DB_DIR
 
 MIGRATIONS = sorted(p for p in DB_DIR.glob("0*.sql") if p.name != "001_init.sql")
@@ -83,3 +84,23 @@ def test_migration_is_idempotent(path: Path) -> None:
 )
 def test_checker_spots_non_idempotent_sql(sql: str, *, bad: bool) -> None:
     assert bool(problems(sql)) is bad
+
+
+# --- Milestone 4: the human gate in the schema (008_human_gate.sql). The grants themselves are
+# tested against the database (tests/integration/test_human_gate_schema.py).
+_GATE = (DB_DIR / "008_human_gate.sql").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("column", ["status", "from_status", "to_status"])
+def test_status_checks_list_exactly_the_lifecycle_states(column: str) -> None:
+    (states,) = re.findall(rf"CHECK \({column} IN \(([^)]*)\)\)", _GATE)
+    assert [s.strip(" '") for s in states.split(",")] == list(load_domain().lifecycle.states)
+
+
+def test_audit_action_check_lists_exactly_the_lifecycle_actions() -> None:
+    (actions,) = re.findall(r"CHECK \(action IN \(([^)]*)\)\)", _GATE)
+    assert [a.strip(" '") for a in actions.split(",")] == list(load_domain().lifecycle.actions)
+
+
+def test_new_incidents_start_in_the_initial_status() -> None:
+    assert f"status text NOT NULL DEFAULT '{load_domain().lifecycle.initial}'" in _GATE

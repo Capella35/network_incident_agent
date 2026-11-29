@@ -20,6 +20,29 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-11-29 — Milestone 4 plan + step 1: lifecycle, label and human-gate tables, console DB user
+
+**What was built:**
+- Milestone 4 plan (`specs/milestones/milestone-4.md`, branch `m4/plan`, committed `42f91bd`): 9 steps, ~16–20 h; the user chose the four open decisions and confirmed the plan and its Done when.
+- Step 1 (branch `m4/step-1-lifecycle-tables`, stacked on `m4/plan`):
+  - `src/common/domain/lifecycle.yaml` + `Lifecycle` / `Action` in `common.domain.loader` (validated with the domain: known states, no duplicates, every state reachable as the start or an action's target); `loader.settings_of` shared by `read_config` and the lifecycle.
+  - `infra/db/008_human_gate.sql`: label fields, `reported_description`, `status` (default `open`, CHECK of the lifecycle states), `human_decision_by`, `human_correction`; `incident_audit` (append-only; CHECKs on from/to status and action; `at` stamped by the database); column grants for `pipeline_writer` (its columns only, in one transaction with the REVOKE) and `console_writer` (status + human fields; audit inserts); `readonly` reads the audit. `005_incidents.sql`: the pipeline's table-wide write grant on `incidents` cut to SELECT.
+  - `infra/db/000_roles.sh` idempotent, run first by `make db-migrate` (passwords passed by name); `console_writer` role; `CONSOLE_WRITER_PASSWORD` in Compose (postgres, preflight), `infra/preflight.sh`, `.env.example`; `Role.CONSOLE_WRITER` in `common.db`.
+  - Tests: lifecycle (diagram, bad files), role passwords, migration sync (status / audit CHECKs = lifecycle states and actions; initial status), `tests/integration/test_human_gate_schema.py` (14); shared `settings_for`, `REFUSED`, `insert_incident`, `ranked`, `incident_id` moved to `tests/integration/conftest.py`.
+
+**Tests run and results:**
+- `make check`: 647 passed + 1 skipped, 90.17% coverage.
+- **Done when met:** `make db-migrate` twice, exit 0 (run 1: `CREATE ROLE` + 008 applied; run 2: idempotent). `make test-integration`: 57 passed, 0 skipped (14 human-gate tests on stored incidents). `make up`: preflight passed with the new password; all services healthy.
+- Guardrails touched: S4 pass (on the database, three roles), S2 pass (preflight requires the new password), Rule 12 pass (no ports).
+- Reviewed: `/simplify` (4 reviewers): the pipeline grant moved to one place (005 SELECT only), REVOKE + GRANT in one transaction, audit status CHECKs, unused lifecycle helpers dropped (Step 6 adds what the console needs), simpler reachability check, weak regex grant tests dropped, shared DB test helpers. `/code-review` medium: 3 important (db-migrate ran the roles script with the old container env → passwords passed by name; every Compose command now needs the variable → documented here and in the handoff; audit rows could be forged → `at` stamped by the database, action CHECK; legal transitions stay in the console's code, recorded) and 5 nits fixed (action CHECK + test, CHECK-on-existing-volume limit documented, domain names in tests, `settings_for` in the readonly test, shared version-strip helper).
+- The user added `CONSOLE_WRITER_PASSWORD` to the env file (needed by every Compose command from this step on).
+
+**Decisions made:** (also in DECISIONS.md)
+- Lifecycle reading of the diagram; enforcement split (database: who writes which column and the names; console code: legal transitions); idempotent roles script in `make db-migrate`.
+
+**Open items:**
+- Step 2 (noisy reports).
+
 ## 2026-11-29 — Milestone 3, step 10: close-out (Milestone 3 done)
 
 **What was done (branch `m3/step-10-close-out`, from `main` after PR #24 was merged at the user's request):**

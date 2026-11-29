@@ -39,3 +39,13 @@ def test_missing_password_is_a_clear_error() -> None:
 def test_bad_port() -> None:
     with pytest.raises(DbConfigError, match="POSTGRES_PORT"):
         DbSettings.from_env(Role.READONLY, {**ENV, "POSTGRES_PORT": "abc"})
+
+
+def test_every_role_reads_its_own_password() -> None:
+    env = {
+        "PIPELINE_WRITER_PASSWORD": "w",
+        "READONLY_PASSWORD": "r",
+        "CONSOLE_WRITER_PASSWORD": "c",
+    }
+    passwords = {role: DbSettings.from_env(role, env).password for role in Role}
+    assert passwords == {Role.PIPELINE_WRITER: "w", Role.READONLY: "r", Role.CONSOLE_WRITER: "c"}

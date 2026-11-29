@@ -44,6 +44,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       PIPELINE_WRITER_PASSWORD: ${PIPELINE_WRITER_PASSWORD:?set PIPELINE_WRITER_PASSWORD in .env}
       READONLY_PASSWORD: ${READONLY_PASSWORD:?set READONLY_PASSWORD in .env}
+      CONSOLE_WRITER_PASSWORD: ${CONSOLE_WRITER_PASSWORD:?set CONSOLE_WRITER_PASSWORD in .env}
       GRAFANA_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env}
     volumes:
       - ./preflight.sh:/preflight/preflight.sh:ro
@@ -113,9 +114,10 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-netops}
       POSTGRES_USER: ${POSTGRES_USER:-netops_admin}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
-      # Read only by db/000_roles.sh on first start (empty volume).
+      # Read only by db/000_roles.sh (first start of an empty volume, and `make db-migrate`).
       PIPELINE_WRITER_PASSWORD: ${PIPELINE_WRITER_PASSWORD:?set PIPELINE_WRITER_PASSWORD in .env}
       READONLY_PASSWORD: ${READONLY_PASSWORD:?set READONLY_PASSWORD in .env}
+      CONSOLE_WRITER_PASSWORD: ${CONSOLE_WRITER_PASSWORD:?set CONSOLE_WRITER_PASSWORD in .env}
     command: ["postgres", "-c", "shared_buffers=128MB", "-c", "max_connections=40"]
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"

@@ -10,18 +10,12 @@ from datetime import UTC, datetime
 import psycopg
 import pytest
 
-from common.db import DbConfigError, DbSettings, Role
+from common.db import Role
 from producer import grid, topology, topology_db
+from tests.integration.conftest import settings_for
 from tests.producer.conftest import write_grid
 
 pytestmark = pytest.mark.integration
-
-
-def _settings(role: Role) -> DbSettings:
-    try:
-        return DbSettings.from_env(role)
-    except DbConfigError as exc:
-        pytest.skip(f"stack credentials not in the environment: {exc}")
 
 
 @pytest.fixture(scope="module")
@@ -40,7 +34,7 @@ def rows(tmp_path_factory: pytest.TempPathFactory) -> topology_db.TopologyRows:
 
 def test_writer_replaces_topology_atomically(rows: topology_db.TopologyRows) -> None:
     with (
-        _settings(Role.PIPELINE_WRITER).connect() as conn,
+        settings_for(Role.PIPELINE_WRITER).connect() as conn,
         conn.transaction(force_rollback=True),
         conn.cursor() as cur,
     ):
@@ -55,7 +49,7 @@ def test_writer_replaces_topology_atomically(rows: topology_db.TopologyRows) -> 
 
 
 def test_writer_cannot_delete_telemetry_or_create_tables() -> None:
-    with _settings(Role.PIPELINE_WRITER).connect() as conn:
+    with settings_for(Role.PIPELINE_WRITER).connect() as conn:
         for sql in ("DELETE FROM telemetry_raw", "CREATE TABLE intruder (x int)"):
             with pytest.raises(psycopg.errors.InsufficientPrivilege), conn.transaction():
                 conn.execute(sql)
@@ -64,7 +58,7 @@ def test_writer_cannot_delete_telemetry_or_create_tables() -> None:
 def test_readonly_can_read_but_never_write() -> None:
     """Guardrail S4: the role Grafana and the ops agent use cannot change anything."""
     now = datetime.now(UTC)
-    with _settings(Role.READONLY).connect() as conn:
+    with settings_for(Role.READONLY).connect() as conn:
         conn.execute("SELECT count(*) FROM telemetry_raw").fetchone()
         conn.rollback()
         writes = [

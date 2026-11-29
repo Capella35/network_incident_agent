@@ -18,11 +18,13 @@ from psycopg import sql
 class Role(StrEnum):
     PIPELINE_WRITER = "pipeline_writer"
     READONLY = "readonly"
+    CONSOLE_WRITER = "console_writer"  # the console: incident status and human fields only
 
 
 _PASSWORD_VAR = {
     Role.PIPELINE_WRITER: "PIPELINE_WRITER_PASSWORD",
     Role.READONLY: "READONLY_PASSWORD",
+    Role.CONSOLE_WRITER: "CONSOLE_WRITER_PASSWORD",
 }
 
 

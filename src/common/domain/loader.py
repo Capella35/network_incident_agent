@@ -1,4 +1,4 @@
-"""Load and validate the domain model (entities, KPI catalog, fault types).
+"""Load and validate the domain model (entities, KPI catalog, fault types, incident lifecycle).
 
 Every component gets entity names, ID formats, team codes, KPI definitions, and fault types
 from here,
@@ -192,12 +192,40 @@ class Fault(FrozenModel):
         return self
 
 
+class Action(FrozenModel):
+    name: str
+    from_: tuple[str, ...] = Field(alias="from", min_length=1)
+    to: str
+
+
+class Lifecycle(FrozenModel):
+    """The incident statuses and the human actions between them (`lifecycle.yaml`,
+    specs/07-human-gate.md). Every action is a human's; nothing here names an actor."""
+
+    initial: str
+    states: tuple[str, ...]
+    actions: dict[str, Action]
+
+    @model_validator(mode="after")
+    def _check(self) -> Lifecycle:
+        if dupes := _dupes(self.states):
+            raise ValueError(f"lifecycle: duplicate states {dupes}")
+        used = {self.initial} | {s for a in self.actions.values() for s in (*a.from_, a.to)}
+        if unknown := used - set(self.states):
+            raise ValueError(f"lifecycle: unknown states {sorted(unknown)}")
+        # Every state is the start or where some action leads (`lifecycle.yaml` is hand-written).
+        if unreachable := set(self.states) - {self.initial} - {a.to for a in self.actions.values()}:
+            raise ValueError(f"lifecycle: no action leads to {sorted(unreachable)}")
+        return self
+
+
 class Domain(FrozenModel):
     entities: dict[str, EntityType]
     relations: tuple[Relation, ...]
     teams: tuple[Team, ...]
     kpis: dict[str, Kpi]
     faults: dict[str, Fault]
+    lifecycle: Lifecycle
 
     @model_validator(mode="after")
     def _check_references(self) -> Domain:
@@ -303,9 +331,14 @@ def read_yaml(path: Path | Any) -> dict[str, Any]:
     return data
 
 
+def settings_of(raw: dict[str, Any], *drop: str) -> dict[str, Any]:
+    """A `read_yaml` document without its `version` key (and the keys in `drop`)."""
+    return {k: v for k, v in raw.items() if k not in {"version", *drop}}
+
+
 def read_config(model: type[M], path: Path | Any) -> M:
     """A versioned YAML config (`read_yaml`) validated as `model`, the `version` key dropped."""
-    return model(**{k: v for k, v in read_yaml(path).items() if k != "version"})
+    return model(**settings_of(read_yaml(path)))
 
 
 def load_domain_from(directory: Path | Any) -> Domain:
@@ -313,6 +346,7 @@ def load_domain_from(directory: Path | Any) -> Domain:
     ent_raw = read_yaml(directory / "entities.yaml")
     kpi_raw = read_yaml(directory / "kpis.yaml")
     fault_raw = read_yaml(directory / "faults.yaml")
+    life_raw = read_yaml(directory / "lifecycle.yaml")
 
     if dupes := _dupes(k.get("name") for k in kpi_raw.get("kpis", [])):
         raise DomainError(f"duplicate KPI names: {dupes}")
@@ -324,6 +358,10 @@ def load_domain_from(directory: Path | Any) -> Domain:
             teams=tuple(Team(**t) for t in ent_raw.get("teams", [])),
             kpis={k["name"]: Kpi(**k) for k in kpi_raw.get("kpis", [])},
             faults=parse_named(fault_raw, "faults", Fault),
+            lifecycle=Lifecycle(
+                **settings_of(life_raw, "actions"),
+                actions=parse_named(life_raw, "actions", Action),
+            ),
         )
     except (ValueError, TypeError) as exc:  # pydantic ValidationError is a ValueError
         raise DomainError(str(exc)) from exc
