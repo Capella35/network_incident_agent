@@ -20,6 +20,38 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-11-28 → 2026-11-29 — Milestone 3, step 0: detector memory headroom (closed, Done when not met)
+
+**What was built (uncommitted, branch `m3/step-0-detector-memory`):**
+- Kept: `MALLOC_ARENA_MAX: "2"` in the detector's environment (`infra/docker-compose.yml`).
+- Fixed: `tests/streaming/test_job.py`'s start-up test (added in PR #13) built an `MlflowClient` with no tracking URI, so MLflow 3 created `sqlite:///mlflow.db` in the repo root on every run; it now uses the `local_mlflow` fixture.
+- Milestone 3 plan confirmed by the user (`cb72c01` on `m3/plan`).
+
+**Tests run and results:**
+- Each trial: image built first, `make detect-reset`, `make detect`, the whole topic re-scored (1,451,521 messages), sampled every 5 s until the checkpoint reached the topic's end offsets. 0 OOM kills and 0 restarts in every trial.
+
+| Trial | Peak anon + swap | % of 1,536 MiB | Peak anon | Limit hits | JVM / worker / driver peak RSS | Drain | Kept |
+|---|---:|---:|---:|---:|---|---:|---|
+| Baseline (watcher started ~10 batches late) | 1,501 MiB | 98% | 1,338 MiB | 1,545 | not sampled | ~17.5 min | — |
+| 1: `maxBatchesToRetainInMemory=1` (confirmed in the Spark UI) | 1,494 MiB | 97% | 1,473 MiB | 2,104 | not sampled | ~16 min | no |
+| 2: `MALLOC_ARENA_MAX=2` | **1,410 MiB** | **92%** | 1,407 MiB | 1,810 | 877 / 425 / 354 MiB | ~12 min | **yes** |
+| 2 + 3: `-XX:+UseSerialGC` (on the JVM command line) | 1,426 MiB | 93% | 1,368 MiB | 2,040 | 913 / 403 / 341 MiB | ~15 min | no |
+| 2 + 4: `driver_memory: 384m` (`-Xmx384m` confirmed) | — (never started) | — | — | — | — | — | no: Spark refuses it |
+
+- Trial 4: SparkContext fails at start-up, 4 times (restart `on-failure:3`), with `[INVALID_DRIVER_MEMORY] System memory 389283840 must be at least 471859200`. Spark reserves 300 MiB of the heap and needs at least 1.5 × that (450 MiB of usable heap, a bit above `-Xmx450m`). The only way around it is the test-only `spark.testing.reservedMemory`, which the real job should not use. Reverted to 512m; the job runs again.
+
+- Findings: the memory is process overhead, not Spark state (option 1 changed nothing; the state was ~200 KB on disk after the runs timed out); the JVM holds ~365 MiB beyond its 512 MB heap. Docker sets no swap limit, so "limit hits" are the detector swapping, not near-OOMs, and they slow batches; reading anon alone undercounts. The Docker VM (5.3 GiB) used 588 MB of its 1 GB swap with the stack plus a 10-minute image build (load ~5.7). Runs vary by about ±50 MiB.
+- Not yet: the Done when (< 90%, i.e. 1,382 MiB, and `make detect-check` MATCH). `make check` after the trials (option 2 kept, the rest reverted): 547 passed + 1 skipped, 91.27%.
+
+**Decisions made:**
+- The measured quantity for Step 0 is anon + swap (not anon), because swap is uncapped.
+- **The user accepted 92% and Step 0 is recorded as not met** (`DECISIONS.md` 2026-11-29). The other options were a ~470m heap (≤ ~40 MiB, inside the run-to-run spread) or a higher detector limit (no donor: Grafana peaks ~405 of 640 MiB).
+- Smaller Arrow batches and RocksDB (in the plan) were not tried: trial 1 showed the memory is not state.
+- Parity with the kept change: `make detect-check ARGS="--day 2013-12-03"` → MATCH (757 = 757), 2026-11-29, after a full re-score with 0 OOM kills and 0 restarts.
+
+**Open items:**
+- No container has a swap limit (`memswap_limit`): a container at its limit swaps instead of failing. Recorded as an R1 risk; revisit when M3 adds the correlator container.
+
 ## 2026-11-28 — Milestone 2, step 11: close-out (validation report, guardrails) — Milestone 2 done
 
 **What was built:**

@@ -19,9 +19,10 @@ Each step ends with its own check. One commit per step; one `BUILD_LOG.md` entry
 ### Design in one paragraph
 Correlation is built **offline first and streamed second**, as detection was. The correlator is plain Python over alarms, the topology (`producer.topology.Index`), change events, and an evidence frame of KPI values against the fitted seasonal baseline. It has no Spark: the alarm rate is a few hundred per day. Offline, it runs on the alarms that `detectors.alarms` gives for the validation weeks; that path is used for tuning and the report. Streaming, a small service consumes Kafka `alarms` and writes incidents to Postgres, calling the **same** functions; Step 8 proves both paths give identical incidents. Incidents open only from detector output (Rule 6): `src/correlation/` never imports `src/evaluation/`, and the ground truth (which records each fault's `root_node`) is read only there to grade the ranking.
 
-### Step 0 — Detector memory headroom (~1–2 h, optional: the user decides)
+### Step 0 — Detector memory headroom (~1–2 h, optional: the user decides) — *closed 2026-11-29, Done when **not met** (accepted by the user)*
 - The detector runs at its 1.5 GiB limit with many runs in state (2,183 limit hits during the 2026-11-28 re-score, no OOM kill), and M3 adds a container. Try `spark.sql.streaming.maxBatchesToRetainInMemory=1`, then smaller Arrow batches, then the RocksDB state store, one at a time, each after `make detect-reset`; keep the first that leaves headroom.
 - **Done when:** a full re-score of the topic stays below 90% of the detector's limit with 0 OOM kills, and `make detect-check ARGS="--day 2013-12-03"` still MATCHes.
+- **Result (2026-11-28 → 2026-11-29): not met, accepted by the user.** Kept `MALLOC_ARENA_MAX=2`: peak 1,410 MiB anon + swap = **92%** of the limit (from 98%), 0 OOM kills. The memory is process overhead (JVM ~365 MiB beyond its heap, Python driver and worker), not Spark state, so the planned state levers do not reach it: `maxBatchesToRetainInMemory=1` changed nothing (97%), so smaller Arrow batches and RocksDB were not tried; serial GC 93%; a 384 MB heap is refused by Spark (minimum 450 MiB usable). Measurements: `BUILD_LOG.md` 2026-11-28, M3 step 0; reason: `DECISIONS.md` 2026-11-29.
 
 ### Step 1 — Package, config, incident tables, Rule 6 boundary (~1–1.5 h)
 - `src/correlation/` (via the `new-package` skill); `correlation.yaml` (versioned, `read_config`): grouping window, settle time, scoring weights, all defaults tuned in Step 6 on validation weeks only.
@@ -101,4 +102,4 @@ Fault-category, severity and team labels (the M4 classifier; the correlator only
 
 ## Status
 
-Plan confirmed by the user 2026-11-28. Next: Step 0 (detector memory headroom), then Step 1.
+Plan confirmed by the user 2026-11-28. Step 0 closed 2026-11-29 with its Done when not met (92% of the detector's limit, accepted by the user; `DECISIONS.md` 2026-11-29). Next: Step 1.
