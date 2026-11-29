@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 import resource
+import signal
 import sys
+from collections.abc import Callable
 
 
 def peak_rss_mib() -> float:
@@ -25,3 +28,18 @@ def check_budget(name: str, budget_mib: float) -> float:
             f"{name}: peak memory {peak:.0f} MiB > {budget_mib:.0f} MiB budget (R1); not logged"
         )
     return peak
+
+
+def stop_on_signals(log: logging.Logger) -> Callable[[], bool]:
+    """A `stop()` for a consume loop: True once SIGTERM or SIGINT arrived (the loop finishes its
+    current batch first)."""
+    stopping = False
+
+    def request_stop(signum: int, _frame: object) -> None:
+        nonlocal stopping
+        log.info("signal %d: finishing the current batch, then stopping", signum)
+        stopping = True
+
+    signal.signal(signal.SIGTERM, request_stop)
+    signal.signal(signal.SIGINT, request_stop)
+    return lambda: stopping

@@ -20,6 +20,27 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-11-29 — Milestone 3, step 7: streaming correlator service
+
+**What was built (branch `m3/step-7-streaming-correlator`, from `main` after PR #21 was merged at the user's request):**
+- `src/correlation/service.py` + `service.yaml`: Kafka `alarms` → incidents in Postgres. Per run a pending set; an incident is written once final (watermark = latest alarm − 1 day, or the run finished after 60 s of quiet with the detector), ranked once its evidence rows are all in `telemetry_raw` (or after 5 min with the gap recorded); offsets committed only once Postgres holds every consumed alarm; every open run rebuilt from Postgres at start. `PgStore`: fixed queries as `readonly`, upserts as `pipeline_writer`; heartbeats.
+- `infra/db/006_correlator_health.sql`: `correlator_heartbeats`; index `telemetry_raw (replay_run_id, interval_start)`.
+- Compose service `correlator` (detector image, 384 MiB, no ports); Grafana 640 → 512 MiB, `GOMEMLIMIT` 400 MiB; `make correlate` / `make correlate-stop`.
+- Shared: `common.telemetry.ROW_SCHEMA` (moved from `streaming.scoring`), `common.kafka.Message` / `Consumer`, `common.process.stop_on_signals`, `rank.evidence_window` / `evidence_lookback`, `tests/fakes.FakeConsumer`.
+- Tests: `tests/correlation/test_service.py` (11), `tests/integration/test_correlator_stack.py` (3).
+
+**Tests run and results:**
+- `make check`: 618 passed + 1 skipped, 90.57% coverage; `make test-integration`: 40 passed.
+- Done when (final image): run `step7-final-004135`, SIGKILL at 701/1,448 alarms → restart → 6 incidents = a from-scratch correlation of every stored alarm (IDs, membership, ranked candidates), each alarm once; 182 MiB, 0 OOM. Also passed twice on the pre-review code (`step7-check-232846`, `step7-kill-235738`).
+- Found on the stack, each fixed: polars inferred a Null dtype for an all-gap evidence window (crash; typed `ROW_SCHEMA`); the sink stalled after losing its consumer-group membership under load (restarted; known Kafka issue) and lagged a ~1M-row backlog, so evidence could be missing when an incident was ranked (→ evidence first). The laptop ran out of memory during one image rebuild (the build ran with the detector stopped afterwards).
+- Asked the user: write only when final (vs open + supersede, vs a detector watermark); 384 MiB from Grafana.
+- Reviewed: `/simplify` (4 reviewers): one result type (`pipeline.Correlated`), `rank.evidence_window`, `insert_into` SQL, shared Kafka protocols / signal helper / fakes, the telemetry index, the evidence wait checked before ranking; skipped: moving the sink test onto the shared fake consumer (its error hook and shared event log), a shared consume loop (bodies differ). `/code-review` medium: 8 important — fixed: a finished run's written incidents could be regrouped (→ finishing writes all and never regroups), runs consumed before a restart were not rebuilt (→ rebuild at start), a run used one detector version's reference (→ per incident), one lost row blocked a run forever (→ evidence wait), an alarm could be lost if committed before the detector stored it (→ commit after Postgres holds it), `make correlate` did not build, Grafana `GOMEMLIMIT` above its new limit; 2 nits (per-poll queries for finished runs: gone with finishing; sink fake: skipped as above).
+
+**Decisions made:** `DECISIONS.md` 2026-11-29 (M3 Step 7), incl. the user's two choices.
+
+**Open items:**
+- A run that resumes after being finished starts new incidents (documented). The sink's consumer can lose its group under Kafka load and stall (seen twice); a health alert for the sink is Step 9's.
+
 ## 2026-11-29 — Milestone 3, step 6: tune grouping and scoring on validation weeks
 
 **What was built (branch `m3/step-6-tune-grouping`, from `main` after PR #20 was merged at the user's request):**

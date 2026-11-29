@@ -15,11 +15,10 @@ Columns of `frame` (`COLUMNS`), one row per telemetry row:
 The seasonal level shift is not applied: it barely moves the 5% outage threshold, but it does
 move the at-baseline tests of `rank._overload` (recorded for Step 5).
 
-Ranking an incident needs these rows for **every cell under its aggregation node** over
-[opened_at, updated_at], and for a site's cells from its change events up to
-`change_lead_max_intervals + slope_min_intervals` before opened_at (`rank`): the predicates
-compare a cell with its siblings, a node's alarming share with all of it, and a degradation
-with the change before it.
+Ranking an incident needs these rows for **every cell under its aggregation node** from
+`rank.evidence_lookback()` before its first alarm to its last (`rank.evidence_window`): the
+predicates compare a cell with its siblings, a node's alarming share with all of it, and a
+degradation with the change before it.
 """
 
 from __future__ import annotations

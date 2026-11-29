@@ -53,14 +53,7 @@ from streaming import features
 if TYPE_CHECKING:  # not at run time: Spark workers unpickle a Scorer without importing mlflow
     from models import tracking
 
-SCHEMA: dict[str, pl.DataType] = {
-    "cell_id": pl.String(),
-    "site_id": pl.String(),
-    "interval_start": pl.Datetime("us", "UTC"),  # as `producer.replay.telemetry_for` gives it
-    **{f: pl.Float64() for f in telemetry.TRAFFIC_FIELDS},
-    "data_gap": pl.Boolean(),
-    **{f: pl.Float64() for f in telemetry.MODELED_FIELDS},
-}
+SCHEMA = telemetry.ROW_SCHEMA  # the rows a cell's state holds
 _local_date = features.LOCAL_TIME.dt.date()
 _PENDING = "_pending"  # marks pending rows in an encoded state
 NO_ALARMS = pl.DataFrame(  # an `AlarmMessage` per row, `schema_version` aside

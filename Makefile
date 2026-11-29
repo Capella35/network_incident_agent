@@ -1,5 +1,5 @@
 .PHONY: help setup lint format typecheck test check data topology calibrate baseline features candidates evaluate validation-report correlation-report tune-correlation train union diagnose separation promote rollback inject clean clean-stack clean-plan \
-	env-check up down ps logs spark-smoke detect detect-stop detect-check detect-reset db-migrate db-topology replay sink replay-check dashboards \
+	env-check up down ps logs spark-smoke detect detect-stop correlate correlate-stop detect-check detect-reset db-migrate db-topology replay sink replay-check dashboards \
 	test-integration
 
 # Local stack. .env is read by Compose and sourced for Python; its values are never printed.
@@ -118,6 +118,12 @@ detect: env-check  ## Build the detector image and start the Spark job on the ch
 
 detect-stop: env-check  ## Stop the Spark detector job (its checkpoint is kept)
 	$(COMPOSE) --profile spark stop detector
+
+correlate: env-check  ## Start the streaming correlator (Kafka alarms -> Postgres incidents; needs make detect and make sink)
+	$(COMPOSE) --profile spark up -d --build correlator
+
+correlate-stop: env-check  ## Stop the streaming correlator (its state is rebuilt from Postgres on start)
+	$(COMPOSE) --profile spark stop correlator
 
 detect-check: env-check  ## Milestone 2 Definition of done: replay a validation day, streamed alarms == offline (ARGS="--day 2013-12-03"; make detect first)
 	$(COMPOSE) --profile spark run --rm --build detect-check $(ARGS)

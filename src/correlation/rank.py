@@ -20,7 +20,7 @@ import itertools
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import polars as pl
@@ -98,6 +98,40 @@ class _Case:
     def down(self, cell: str, traffic_ratio_max: float) -> bool:
         s = self.stats.get(cell)
         return s is not None and s.min_traffic < traffic_ratio_max
+
+
+def evidence_lookback() -> timedelta:
+    """How far before an incident's first alarm `rank` reads evidence: a degradation is read
+    from the change before it (`_degradation_after_change`), at most lead + slope intervals."""
+    longest = max(
+        (
+            s.thresholds["change_lead_max_intervals"] + s.thresholds["slope_min_intervals"]
+            for s in load_signatures().values()
+            if s.predicate is Predicate.DEGRADATION_AFTER_CHANGE
+        ),
+        default=0.0,
+    )
+    return longest * INTERVAL
+
+
+@dataclass(frozen=True)
+class EvidenceWindow:
+    """The `evidence.frame` rows `rank` reads for an incident: every cell under its aggregation
+    node over [start, end] (`evidence_lookback` before its first alarm, to its last)."""
+
+    cells: tuple[str, ...]
+    start: datetime
+    end: datetime
+    span_start: datetime  # the incident's own span begins here (the lookback is before it)
+
+
+def evidence_window(incident: Incident, index: Index) -> EvidenceWindow:
+    return EvidenceWindow(
+        cells=index.cells_under(incident.aggregation_node),
+        start=incident.opened_at - evidence_lookback(),
+        end=incident.updated_at,
+        span_start=incident.opened_at,
+    )
 
 
 def rank(incident: Incident, alarms: Sequence[AlarmMessage], inputs: Inputs) -> Ranking:

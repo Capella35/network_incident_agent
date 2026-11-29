@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import os
 import time
-from collections.abc import Callable
-from typing import Any, Protocol
+from collections.abc import Callable, Sequence
+from typing import Any, Literal, Protocol
 
 DEFAULT_BOOTSTRAP = "127.0.0.1:9092"  # the broker's host listener (infra/docker-compose.yml)
 
@@ -29,6 +29,25 @@ class Producer(Protocol):
         ...
 
     def flush(self, timeout: float) -> int: ...
+
+
+class Message(Protocol):
+    """The `confluent_kafka.Message` accessors the consumers use (fakes in unit tests)."""
+
+    def error(self) -> Any: ...
+    def value(self) -> bytes | None: ...
+    def key(self) -> bytes | None: ...
+    def topic(self) -> str | None: ...
+    def partition(self) -> int | None: ...
+    def offset(self) -> int | None: ...
+
+
+class Consumer(Protocol):
+    """The `confluent_kafka.Consumer` calls the consumers make (offsets committed by hand)."""
+
+    def consume(self, num_messages: int, timeout: float) -> Sequence[Message]: ...
+    def commit(self, *, asynchronous: Literal[False]) -> object: ...
+    def close(self) -> None: ...
 
 
 def bootstrap_servers() -> str:

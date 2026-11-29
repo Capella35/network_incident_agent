@@ -36,6 +36,16 @@ _Modeled = Annotated[float | None, Field(default=None, ge=0.0, allow_inf_nan=Fal
 
 TRAFFIC_FIELDS = ("sms_in", "sms_out", "call_in", "call_out", "internet")
 MODELED_FIELDS = ("load_ratio", "latency_ms", "drop_rate")
+# A telemetry row as offline and streaming code hold it (`producer.replay.telemetry_for` shape,
+# run ID aside): typed, so a window whose MODELED values are all gaps (null) keeps Float64.
+ROW_SCHEMA: dict[str, pl.DataType] = {
+    "cell_id": pl.String(),
+    "site_id": pl.String(),
+    "interval_start": pl.Datetime("us", "UTC"),
+    **{f: pl.Float64() for f in TRAFFIC_FIELDS},
+    "data_gap": pl.Boolean(),
+    **{f: pl.Float64() for f in MODELED_FIELDS},
+}
 
 
 def _check_topology_id(v: str, level: int) -> str:

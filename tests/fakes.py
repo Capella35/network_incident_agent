@@ -88,3 +88,21 @@ class FakeClock:
     def sleep(self, seconds: float) -> None:
         self.sleeps.append(seconds)
         self.now += seconds
+
+
+@dataclass
+class FakeConsumer:
+    """Stands in for `confluent_kafka.Consumer`: hands out `batches` in order (then nothing) and
+    records `commit` and `close` in `events` (tests may append their own events to it)."""
+
+    batches: list[list[FakeKafkaMessage]]
+    events: list[str] = field(default_factory=list)
+
+    def consume(self, num_messages: int, timeout: float) -> list[FakeKafkaMessage]:
+        return self.batches.pop(0) if self.batches else []
+
+    def commit(self, *, asynchronous: bool) -> None:
+        self.events.append("commit")
+
+    def close(self) -> None:
+        self.events.append("close")
