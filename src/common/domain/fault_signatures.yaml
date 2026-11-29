@@ -4,7 +4,8 @@
 # NEVER imported by the fault injector (Rule 15; enforced by tests/test_import_boundaries.py):
 # the injector applies physical effects from its own parameters, so the evals measure whether
 # these signatures hold instead of restating them. Thresholds are defaults, tuned on
-# validation weeks only.
+# validation weeks only. `predicate` names the kind of check (signatures.Predicate), so code
+# binds to the check, not to a fault name.
 version: 1
 
 signatures:
@@ -12,6 +13,7 @@ signatures:
     description: >-
       Traffic below traffic_ratio_max of baseline on one cell; sibling cells at the same
       site within normal range.
+    predicate: cell_down
     thresholds:
       traffic_ratio_max: 0.05
 
@@ -19,6 +21,7 @@ signatures:
     description: >-
       At least cells_down_share_min of a site's cells drop below traffic_ratio_max of baseline,
       with onsets within onset_spread_max_intervals of each other.
+    predicate: site_cells_down
     thresholds:
       cells_down_share_min: 0.9
       traffic_ratio_max: 0.05
@@ -28,6 +31,7 @@ signatures:
     description: >-
       At least sites_alarming_share_min of the sites under one aggregation node alarm within
       onset_spread_max_intervals; sites under other aggregation nodes stay normal.
+    predicate: sites_alarming
     thresholds:
       sites_alarming_share_min: 0.7
       onset_spread_max_intervals: 2
@@ -36,6 +40,7 @@ signatures:
     description: >-
       load_ratio above load_ratio_min, with latency_ms or drop_rate above baseline, while
       traffic is not dropping.
+    predicate: overload
     thresholds:
       load_ratio_min: 0.9
 
@@ -43,6 +48,7 @@ signatures:
     description: >-
       Gradual degradation (a slope over at least slope_min_intervals) starting within
       change_lead_max_intervals after a ChangeEvent on the same site(s).
+    predicate: degradation_after_change
     thresholds:
       slope_min_intervals: 3
       change_lead_max_intervals: 2

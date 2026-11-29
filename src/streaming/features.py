@@ -190,6 +190,16 @@ def detection_value(kpi: Kpi, cfg: Config) -> pl.Expr:
     return col.log1p() if _levelled(kpi, cfg) else col.log()
 
 
+def log_ratio(kpi: Kpi, cfg: Config) -> pl.Expr:
+    """The log of a KPI against its seasonal baseline: its column on the detection scale
+    (`with_kpis_and_bucket`) minus the joined `<kpi>_mean`. For a `log1p` KPI that is
+    `log((1 + value) / (1 + baseline))`, so a zero at a quiet hour stays finite. Raises
+    `ValueError` for a KPI not detected on a log scale (the difference would not be a ratio)."""
+    if not _log_scale(kpi, cfg):
+        raise ValueError(f"{kpi.name} is not on a log scale: no ratio to its baseline")
+    return pl.col(kpi.name) - pl.col(f"{kpi.name}_mean")
+
+
 def std_floor(kpi: Kpi, mean: pl.Expr, cfg: Config) -> pl.Expr:
     """The smallest std a KPI's z may divide by, so near-constant KPIs don't turn noise into
     huge z-scores: on a log scale a fixed relative change, else a share of |mean|."""

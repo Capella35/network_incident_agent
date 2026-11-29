@@ -9,6 +9,7 @@ import polars as pl
 import pytest
 
 from common import splits
+from common.changes import ChangeEvent
 from common.domain import load_domain
 from producer import grid, kpi_model, milan, replay, topology
 from producer import injector as inj
@@ -179,8 +180,8 @@ def test_for_days_keeps_exactly_the_faults_touching_the_days(
 
 def test_window_keeps_a_kept_faults_change_from_before_the_window() -> None:
     push = replace(SITE_POWER, fault_type="config_push", onset=_at(0), change_id="CHG-1")
-    early = inj.ChangeEvent("CHG-1", "SITE-1", _at(0) - inj.INTERVAL)  # day before
-    decoy = inj.ChangeEvent("CHG-2", "SITE-2", _at(0) - inj.INTERVAL)
+    early = ChangeEvent("CHG-1", "SITE-1", _at(0) - inj.INTERVAL)  # day before
+    decoy = ChangeEvent("CHG-2", "SITE-2", _at(0) - inj.INTERVAL)
     late = replace(SITE_POWER, fault_id="f-9", onset=_at(200))
     kept, events = inj.in_window([push, late], [early, decoy], _at(0), _at(144))
     assert kept == (push,)

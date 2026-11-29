@@ -7,6 +7,7 @@ test whether these signatures hold on injected faults instead of restating them.
 
 from __future__ import annotations
 
+from enum import StrEnum
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -23,9 +24,35 @@ from common.domain.loader import (
 )
 
 
+class Predicate(StrEnum):
+    """The kind of check a signature is (its `predicate`), so code binds to the check, never
+    to a fault name (the correlator's `correlation.rank`, M3)."""
+
+    CELL_DOWN = "cell_down"
+    SITE_CELLS_DOWN = "site_cells_down"
+    SITES_ALARMING = "sites_alarming"
+    OVERLOAD = "overload"
+    DEGRADATION_AFTER_CHANGE = "degradation_after_change"
+
+
+# The thresholds each predicate reads: a signature must carry them, so a typo fails at load.
+THRESHOLDS: dict[Predicate, frozenset[str]] = {
+    Predicate.CELL_DOWN: frozenset({"traffic_ratio_max"}),
+    Predicate.SITE_CELLS_DOWN: frozenset(
+        {"cells_down_share_min", "traffic_ratio_max", "onset_spread_max_intervals"}
+    ),
+    Predicate.SITES_ALARMING: frozenset({"sites_alarming_share_min", "onset_spread_max_intervals"}),
+    Predicate.OVERLOAD: frozenset({"load_ratio_min"}),
+    Predicate.DEGRADATION_AFTER_CHANGE: frozenset(
+        {"slope_min_intervals", "change_lead_max_intervals"}
+    ),
+}
+
+
 class Signature(FrozenModel):
     fault: str
     description: str
+    predicate: Predicate
     thresholds: dict[str, float] = Field(min_length=1)
 
 
@@ -44,6 +71,9 @@ def load_signatures_from(directory: Path | Any) -> dict[str, Signature]:
         raise DomainError(f"fault types without a signature: {sorted(missing)}")
     if extra := set(sigs) - expected:
         raise DomainError(f"signatures for fault types that have no root: {sorted(extra)}")
+    for sig in sigs.values():
+        if missing_keys := THRESHOLDS[sig.predicate] - sig.thresholds.keys():
+            raise DomainError(f"{sig.fault} ({sig.predicate}): missing {sorted(missing_keys)}")
     return sigs
 
 

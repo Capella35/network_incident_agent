@@ -37,6 +37,7 @@ import psycopg
 from pydantic import ValidationError
 
 from common import kafka, splits, telemetry
+from common.changes import ChangeEvent
 from common.db import DbConfigError, DbSettings, Role
 from common.telemetry import TelemetryMessage
 from producer import data_prep, injector, kpi_model, topology
@@ -284,7 +285,7 @@ class Telemetry:
     rows: pl.DataFrame
     rejects: list[Reject]
     n_faults: int = 0
-    change_events: tuple[injector.ChangeEvent, ...] = ()
+    change_events: tuple[ChangeEvent, ...] = ()
     schedule_fingerprint: str | None = None
 
 
@@ -297,7 +298,7 @@ def telemetry_for(
     index = topology.load_index(processed)
     cells = index.cells_by_square()
     faults: tuple[injector.InjectedFault, ...] = ()
-    events: list[injector.ChangeEvent] = []
+    events: list[ChangeEvent] = []
     fingerprint = None
     if inject:
         split = splits.split_of(days[0])
@@ -323,7 +324,7 @@ def telemetry_for(
     return Telemetry(rows, rejects, len(faults), tuple(events), fingerprint)
 
 
-ChangeLogger = Callable[[str, Sequence[injector.ChangeEvent]], None]
+ChangeLogger = Callable[[str, Sequence[ChangeEvent]], None]
 
 
 @dataclass(frozen=True)
@@ -371,7 +372,7 @@ def run(
     return send(items, producer, summary, pacer)
 
 
-def _postgres_change_logger(run_id: str, events: Sequence[injector.ChangeEvent]) -> None:
+def _postgres_change_logger(run_id: str, events: Sequence[ChangeEvent]) -> None:
     with DbSettings.from_env(Role.PIPELINE_WRITER).connect() as conn:
         injector.write_change_events(conn, run_id, events)
 

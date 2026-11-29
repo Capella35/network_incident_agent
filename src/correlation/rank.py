@@ -1,0 +1,306 @@
+"""Root-node ranking for one incident (milestone 3, step 3; specs/04-correlation.md).
+
+Candidates are the affected cells' lowest common ancestor and every ancestor up to the core of
+the SYNTHETIC topology (for a single-cell incident: the cell, its site, ...). Each candidate's
+score is `weights.signature * match + weights.coverage * coverage + weights.purity * purity`:
+- match: the best of the signatures whose fault type may have the candidate's level as root
+  (`common.domain` root levels), in [0, 1]. "At least" thresholds are met or not (`_at_least`);
+  the share of cells that fit and the onset spread are graded;
+- coverage: the share of the candidate's cells that alarm in the incident;
+- purity: the share of the incident's cells under the candidate (1 for every candidate of this
+  rule).
+Ties go to the deeper candidate. The consistency constraints (`specs/01-domain-model.md` §4) are
+checked on the top candidate; violations are recorded, never hidden. Severity and team are the
+classifier's (M4). Predicates read `evidence.COLUMNS` over the incident's span.
+"""
+
+from __future__ import annotations
+
+import itertools
+import math
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+import polars as pl
+
+from common.alarms import AlarmMessage
+from common.changes import ChangeEvent
+from common.domain import load_domain
+from common.domain.signatures import Predicate, load_signatures
+from common.telemetry import INTERVAL
+from correlation.config import Settings
+from correlation.group import Incident
+from producer.topology import Index
+
+
+@dataclass(frozen=True)
+class Candidate:
+    node_id: str
+    level: str  # topology entity type
+    score: float
+    signature: str | None  # the best-matching signature's fault type; None if none matches
+
+    def as_json(self) -> dict[str, Any]:
+        """One entry of `incidents.root_candidates`."""
+        return {"node_id": self.node_id, "score": self.score, "signature": self.signature}
+
+
+@dataclass(frozen=True)
+class Ranking:
+    candidates: tuple[Candidate, ...]  # best first
+    violations: tuple[str, ...]  # consistency constraints the top candidate breaks
+
+    @property
+    def root(self) -> Candidate:
+        return self.candidates[0]
+
+
+@dataclass(frozen=True)
+class Inputs:
+    """What ranking reads besides the incident: the topology, `evidence.frame` rows (which ones:
+    `correlation.evidence`), the run's change log, and the settings."""
+
+    index: Index
+    evidence: pl.DataFrame
+    changes: tuple[ChangeEvent, ...]
+    settings: Settings
+
+
+@dataclass(frozen=True)
+class _Stats:
+    """One cell's evidence over the incident's span (nulls skipped; NaN if none)."""
+
+    min_traffic: float
+    median_traffic: float
+    peak_load: float
+    peak_load_vs_baseline: float
+
+
+@dataclass(frozen=True)
+class _Case:
+    """One incident as the predicates see it."""
+
+    incident: Incident
+    onsets: dict[str, datetime]  # cell -> its first alarm
+    evidence: pl.DataFrame  # `Inputs.evidence` (a degradation is read from before the span)
+    stats: dict[str, _Stats]  # cell -> its statistics over the span; missing if no rows
+    index: Index
+    changes: tuple[ChangeEvent, ...]
+
+    def down(self, cell: str, traffic_ratio_max: float) -> bool:
+        s = self.stats.get(cell)
+        return s is not None and s.min_traffic < traffic_ratio_max
+
+
+def rank(incident: Incident, alarms: Sequence[AlarmMessage], inputs: Inputs) -> Ranking:
+    """The incident's ranked root candidates. `alarms` are its alarms (`incident.alarm_ids`).
+    Raises `ValueError` if they are not exactly the incident's alarms."""
+    if {a.alarm_id for a in alarms} != set(incident.alarm_ids):
+        raise ValueError(f"{incident.incident_id}: alarms are not the incident's alarms")
+    onsets: dict[str, datetime] = {}
+    for a in sorted(alarms, key=lambda a: a.interval_start):
+        onsets.setdefault(a.cell_id, a.interval_start)
+    span = inputs.evidence.filter(
+        pl.col("interval_start").is_between(incident.opened_at, incident.updated_at),
+        pl.col("cell_id").is_in(inputs.index.cells_under(incident.aggregation_node)),
+    )
+    case = _Case(incident, onsets, inputs.evidence, _stats(span), inputs.index, inputs.changes)
+    nodes = _candidate_nodes(incident, inputs.index)  # deepest first
+    # A stable sort: equal scores keep the deeper candidate first.
+    candidates = sorted(
+        (_candidate(n, case, inputs.settings) for n in nodes), key=lambda c: -c.score
+    )
+    return Ranking(tuple(candidates), violations(candidates[0], incident, inputs))
+
+
+def violations(top: Candidate, incident: Incident, inputs: Inputs) -> tuple[str, ...]:
+    """The consistency constraints (`specs/01-domain-model.md` §4) `top` breaks as the root.
+    The level and descendant checks cannot fail for `rank`'s own candidates; they guard a root
+    chosen elsewhere (a stored or corrected root, M4)."""
+    found: list[str] = []
+    fault = None if top.signature is None else load_domain().fault(top.signature)
+    if fault is None:
+        found.append(f"root {top.node_id} ({top.level}) matches no fault type's signature")
+    elif top.level not in fault.root_levels:
+        found.append(f"root {top.node_id} is a {top.level}, not a root level of {fault.name}")
+    if outside := sorted(set(incident.affected_cells) - set(inputs.index.cells_under(top.node_id))):
+        found.append(f"affected cells not under root {top.node_id}: {outside}")
+    if fault is not None and fault.needs_change_event:
+        sites = {inputs.index.parent(c) for c in incident.affected_cells}
+        if not any(
+            c.site_id in sites and c.applied_at <= incident.opened_at for c in inputs.changes
+        ):
+            found.append(f"{fault.name} without a change event on an affected site by onset")
+    return tuple(found)
+
+
+def _candidate_nodes(incident: Incident, index: Index) -> list[str]:
+    """The affected cells' lowest common ancestor and its ancestors, deepest first."""
+    first, *rest = (index.ancestors(c) for c in incident.affected_cells)
+    return [n for n in first if all(n in chain for chain in rest)]
+
+
+def _stats(span: pl.DataFrame) -> dict[str, _Stats]:
+    agg = span.group_by("cell_id").agg(
+        pl.col("traffic_ratio").min().alias("min_traffic"),
+        pl.col("traffic_ratio").median().alias("median_traffic"),
+        pl.col("load_ratio").max().alias("peak_load"),
+        pl.col("load_vs_baseline").max().alias("peak_load_vs_baseline"),
+    )
+    nan = float("nan")  # no non-null value: every comparison with it is False
+    return {
+        row.pop("cell_id"): _Stats(**{k: nan if v is None else v for k, v in row.items()})
+        for row in agg.iter_rows(named=True)
+    }
+
+
+def _candidate(node: str, case: _Case, settings: Settings) -> Candidate:
+    level = case.index.nodes[node].node_type
+    matches = {
+        sig.fault: PREDICATES[sig.predicate](node, case, sig.thresholds)
+        for sig in load_signatures().values()
+        if level in load_domain().fault(sig.fault).root_levels
+    }
+    best = max(matches, key=lambda f: (matches[f], f), default=None)
+    match = matches[best] if best is not None else 0.0
+    cells = case.index.cells_under(node)
+    affected = case.incident.affected_cells
+    coverage = sum(c in case.onsets for c in cells) / len(cells)
+    purity = sum(c in cells for c in affected) / len(affected)
+    w = settings.weights
+    return Candidate(
+        node_id=node,
+        level=level,
+        score=w.signature * match + w.coverage * coverage + w.purity * purity,
+        signature=best if match > 0 else None,
+    )
+
+
+# --- Predicates: (candidate node, case, thresholds) -> match in [0, 1] -------------------
+
+
+def _at_least(part: float, needed: float) -> float:
+    # A signature's "at least" threshold is met or not: partial credit below it let one false
+    # alarm rank its aggregation node as backhaul (1 of 2 sites alarming) above its own cell.
+    return 1.0 if part >= needed else 0.0
+
+
+def _spread_score(times: Sequence[datetime], max_intervals: float) -> float:
+    """1 if the onsets lie within `max_intervals`, else that over their spread."""
+    if not times:
+        return 0.0
+    spread = (max(times) - min(times)) / INTERVAL
+    return 1.0 if spread <= max_intervals else max_intervals / spread
+
+
+def _cell_down(node: str, case: _Case, t: dict[str, float]) -> float:
+    """The cell's traffic below `traffic_ratio_max`, times the share of its site's other cells
+    that are not."""
+    if not case.down(node, t["traffic_ratio_max"]):
+        return 0.0
+    site = case.index.parent(node) or node
+    siblings = [c for c in case.index.cells_under(site) if c != node]
+    if not siblings:
+        return 1.0
+    return sum(not case.down(c, t["traffic_ratio_max"]) for c in siblings) / len(siblings)
+
+
+def _site_cells_down(node: str, case: _Case, t: dict[str, float]) -> float:
+    """At least `cells_down_share_min` of the site's cells down, times their onset spread."""
+    cells = case.index.cells_under(node)
+    down = [c for c in cells if case.down(c, t["traffic_ratio_max"])]
+    onsets = [case.onsets[c] for c in down if c in case.onsets]
+    share = _at_least(len(down) / len(cells), t["cells_down_share_min"])
+    return share * _spread_score(onsets, t["onset_spread_max_intervals"])
+
+
+def _sites_alarming(node: str, case: _Case, t: dict[str, float]) -> float:
+    """At least `sites_alarming_share_min` of the node's sites alarming, times the spread of
+    their first alarms. The incident holds one aggregation node's alarms, so "sites under other
+    aggregation nodes normal" is not seen here."""
+    sites = {case.index.parent(c) for c in case.index.cells_under(node)}
+    first: dict[str, datetime] = {}
+    for cell, at in case.onsets.items():
+        site = case.index.parent(cell)
+        if site is not None and site in sites:
+            first[site] = min(at, first.get(site, at))
+    share = _at_least(len(first) / len(sites), t["sites_alarming_share_min"])
+    return share * _spread_score(list(first.values()), t["onset_spread_max_intervals"])
+
+
+def _overload(node: str, case: _Case, t: dict[str, float]) -> float:
+    """The product of three shares of the candidate's cells: peak load above `load_ratio_min`,
+    peak load above its baseline (MODELED latency and drops follow load), and median traffic at
+    least its baseline (traffic not dropping)."""
+    stats = [case.stats.get(c) for c in case.index.cells_under(node)]
+
+    def share(test: Callable[[_Stats], bool]) -> float:
+        return sum(s is not None and test(s) for s in stats) / len(stats)
+
+    return math.prod(
+        (
+            share(lambda s: s.peak_load > t["load_ratio_min"]),
+            share(lambda s: s.peak_load_vs_baseline > 1.0),
+            share(lambda s: s.median_traffic >= 1.0),
+        )
+    )
+
+
+def _degradation_after_change(node: str, case: _Case, t: dict[str, float]) -> float:
+    """A change on the site, at or before the first alarm, after which the site's mean traffic
+    starts falling within `change_lead_max_intervals` and keeps falling for at least
+    `slope_min_intervals`. A gradual degradation alarms partway down, so the decline is read
+    from the change on (changes up to lead + slope intervals before the first alarm), not from
+    the first alarm."""
+    lead, slope = t["change_lead_max_intervals"], t["slope_min_intervals"]
+    opened = case.incident.opened_at
+    earliest = opened - (lead + slope) * INTERVAL
+    cells = case.index.cells_under(node)
+    return max(
+        (
+            _decline_after(case.evidence, cells, c.applied_at, case.incident.updated_at, t)
+            for c in case.changes
+            if c.site_id == node and earliest <= c.applied_at <= opened
+        ),
+        default=0.0,
+    )
+
+
+def _decline_after(
+    evidence: pl.DataFrame,
+    cells: Sequence[str],
+    start: datetime,
+    end: datetime,
+    t: dict[str, float],
+) -> float:
+    traffic = (
+        evidence.filter(
+            pl.col("cell_id").is_in(cells), pl.col("interval_start").is_between(start, end)
+        )
+        .group_by("interval_start")
+        .agg(pl.col("traffic_ratio").mean())
+        .sort("interval_start")["traffic_ratio"]
+        .drop_nulls()
+        .to_list()
+    )
+    falls = [after < before for before, after in itertools.pairwise(traffic)]
+    starts = range(min(len(falls), int(t["change_lead_max_intervals"]) + 1))
+    longest = max((_run(falls[i:]) for i in starts), default=0)
+    return _at_least(longest, t["slope_min_intervals"])
+
+
+def _run(falls: Sequence[bool]) -> int:
+    """How many of `falls` are True before the first False."""
+    return next((i for i, fell in enumerate(falls) if not fell), len(falls))
+
+
+# Every `Predicate` has one (tests/correlation/test_rank.py).
+PREDICATES: dict[Predicate, Callable[[str, _Case, dict[str, float]], float]] = {
+    Predicate.CELL_DOWN: _cell_down,
+    Predicate.SITE_CELLS_DOWN: _site_cells_down,
+    Predicate.SITES_ALARMING: _sites_alarming,
+    Predicate.OVERLOAD: _overload,
+    Predicate.DEGRADATION_AFTER_CHANGE: _degradation_after_change,
+}

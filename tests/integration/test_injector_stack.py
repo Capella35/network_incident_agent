@@ -8,6 +8,7 @@ from typing import Any
 import psycopg
 import pytest
 
+from common.changes import ChangeEvent
 from producer import injector as inj
 from tests.integration.conftest import unique
 
@@ -18,8 +19,8 @@ def test_change_events_upsert_per_run(writer_conn: psycopg.Connection[Any]) -> N
     run = unique("it-changes")
     t = datetime(2013, 12, 2, 9, 0, tzinfo=UTC)
     events = [
-        inj.ChangeEvent("CHG-1", "SITE-1", t),
-        inj.ChangeEvent("CHG-2", "SITE-2", t),
+        ChangeEvent("CHG-1", "SITE-1", t),
+        ChangeEvent("CHG-2", "SITE-2", t),
     ]
     with writer_conn.transaction() as outer:
         inj.write_change_events(writer_conn, run, events)
