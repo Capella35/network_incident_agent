@@ -287,9 +287,9 @@ def serve(
     *,
     stop: Callable[[], bool] = lambda: False,
 ) -> int:
-    """Consume until `stop()`: take each batch's alarms, write what is final, beat, then commit
-    the offsets once Postgres holds every alarm consumed (else the commit waits for a later
-    poll: a crash before it re-delivers them). Returns the number of heartbeats written."""
+    """Consume until `stop()`: take each batch's alarms, write what is final, commit the
+    offsets once Postgres holds every alarm consumed (else the commit waits for a later poll: a
+    crash before it re-delivers them), then beat. Returns the number of heartbeats written."""
     job_id, beats = str(uuid.uuid4()), 0
     unconfirmed: set[str] = set()  # consumed, not yet seen in Postgres `alarms`
     uncommitted = False
@@ -303,16 +303,22 @@ def serve(
             written = correlator.due(cfg)
             if written:
                 correlator.store.write(written)
-            if batch or written:
+            confirmed: set[str] = set()
+            if uncommitted:
+                confirmed = correlator.store.stored_ids(unconfirmed)
+                unconfirmed -= confirmed
+                if not unconfirmed:
+                    consumer.commit(asynchronous=False)
+                    uncommitted = False
+            # A beat when Postgres confirms consumed alarms too: the detector stores an alarm
+            # after sending it, so the beat of the batch that read it can precede its
+            # `stored_at`; this one follows it, even if another alarm of the batch is never
+            # stored (what the dead-correlator alert compares, common/grafana.py).
+            if batch or written or confirmed:
                 pending = correlator.pending()
                 beat = Heartbeat(job_id, beats, correlator.version, read, len(written), pending)
                 correlator.store.heartbeat(beat)
                 beats += 1
-            if uncommitted:
-                unconfirmed -= correlator.store.stored_ids(unconfirmed)
-                if not unconfirmed:
-                    consumer.commit(asynchronous=False)
-                    uncommitted = False
     finally:
         consumer.close()
     return beats
