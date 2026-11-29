@@ -258,6 +258,13 @@ class Index:
         """The node's parent ID (None at the top of the tree)."""
         return self.nodes[node_id].parent_id
 
+    def ancestors(self, node_id: str) -> tuple[str, ...]:
+        """The node and every node above it, up to the top of the tree."""
+        chain = [node_id]
+        while (parent := self.parent(chain[-1])) is not None:
+            chain.append(parent)
+        return tuple(chain)
+
     def aggregation_node(self, site_id: str) -> str:
         """The aggregation node a site hangs off (the grouping key of an incident). Raises
         `ValueError` if `site_id` is not a site of this topology."""

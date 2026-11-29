@@ -20,6 +20,27 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-11-29 — Milestone 3, step 3: root candidates and signature scoring
+
+**What was built (branch `m3/step-3-root-ranking`, from `main` after PR #17 was merged at the user's request):**
+- `src/correlation/evidence.py`: `frame(rows, reference, cfg)` → per cell and interval `traffic_ratio` (raw scale, null in gaps), `load_ratio`, `load_vs_baseline`; the evidence contract (every cell under the aggregation node over the span, plus the change look-back).
+- `src/correlation/rank.py`: `rank(incident, alarms, Inputs)` → `Ranking` (candidates best first with score and best-matching signature; violations); five predicates bound by `Predicate`; `violations` for the consistency constraints.
+- `common.domain.signatures`: `Predicate`, `THRESHOLDS` (checked at load); `fault_signatures.yaml` gains `predicate` per signature.
+- Shared helpers: `common.changes.ChangeEvent` (moved from the injector), `streaming.features.log_ratio`, `producer.topology.Index.ancestors`.
+- Tests: `tests/correlation/test_rank.py` (10), `test_evidence.py` (4), `tests/correlation/conftest.py` (helpers moved from `test_group.py`); signature, features, topology tests.
+
+**Tests run and results:**
+- `make check`: 586 passed + 1 skipped, 91.79% coverage; `make test-integration`: 37 passed.
+- Done when: `test_{cell_outage,site_power,backhaul,congestion,config_push}_ranks_…_first` pass (planted root #1); `test_an_incident_matching_no_signature_records_the_violation` passes. Fixture-only: no real-data ranking yet (Step 4).
+- Found by the fixtures while building: partial credit for "at least" thresholds ranked a false alarm's aggregation node as backhaul (→ strict thresholds).
+- Reviewed: `/simplify` (4 reviewers): one `ChangeEvent`, `features.log_ratio` (the scale rule stays in features), per-cell stats once per incident, `Index.ancestors`, stable sort instead of a depth key, threshold keys checked at load, evidence contract stated; skipped: moving test helpers out of `conftest.py` (the evaluation tests import theirs the same way), a `<kpi>_mean` name helper. `/code-review` medium: 5 important — 4 fixed (a log1p traffic ratio could not reach 5% at zero traffic; gap rows looked like outages; config push was measured from the first alarm; the constraint and predicate disagreed on a change at onset), 1 procedural (stage `common/changes.py`); 3 nits — 2 fixed (decision recorded, tests import `common.changes`), 1 recorded (level shift vs the at-baseline overload tests).
+
+**Decisions made:** `DECISIONS.md` 2026-11-29 (M3 Step 3), including the user's two choices.
+
+**Open items:**
+- Seasonal level shift and the at-baseline `overload` tests (Step 5).
+- Candidate set and merges (Steps 4–6).
+
 ## 2026-11-29 — Milestone 3, step 2: grouping (offline)
 
 **What was built (branch `m3/step-2-grouping`, from `main` after PRs #15 and #16 were merged at the user's request):**

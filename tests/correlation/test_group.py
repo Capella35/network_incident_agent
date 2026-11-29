@@ -1,5 +1,4 @@
-"""`correlation.group` on hand-written alarms over the small SYNTHETIC topology in
-`tests.factories` (AGG-1: CELL-1-1, CELL-1-2, CELL-2-1; AGG-2: CELL-3-1)."""
+"""`correlation.group` on hand-written alarms (`tests/correlation/conftest.py`)."""
 
 from __future__ import annotations
 
@@ -9,26 +8,10 @@ import pytest
 
 from common.alarms import AlarmMessage
 from common.domain import load_domain
-from common.telemetry import INTERVAL
-from correlation.config import Settings, correlator_version
-from correlation.group import Incident, group, incident_id
-from tests.factories import ALARM_AT, INDEX, alarm_message
-
-SETTINGS = Settings.model_validate(
-    {"window": 1, "settle": 6, "weights": {"signature": 1, "coverage": 1, "purity": 1}}
-)
-
-
-def t(i: int) -> datetime:
-    return ALARM_AT + i * INTERVAL
-
-
-def alarm(cell: str, i: int, *, run: str = "run-1", detector: str = "detector/1") -> AlarmMessage:
-    return alarm_message(run=run, at=t(i), cell_id=cell, detector_version=detector)
-
-
-def correlate(batch: list[AlarmMessage], until: int = 100) -> list[Incident]:
-    return group(batch, INDEX, settings=SETTINGS, until=t(until))
+from correlation.config import correlator_version
+from correlation.group import group, incident_id
+from tests.correlation.conftest import SETTINGS, alarm, correlate, t
+from tests.factories import INDEX
 
 
 def test_a_storm_under_one_aggregation_node_is_one_incident() -> None:

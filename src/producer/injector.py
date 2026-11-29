@@ -39,6 +39,7 @@ import psycopg
 from pydantic import Field, model_validator
 
 from common import splits, telemetry
+from common.changes import ChangeEvent
 from common.domain import load_domain
 from common.domain.loader import FrozenModel, read_config
 from producer import manifest, milan, topology
@@ -125,15 +126,6 @@ class InjectedFault:
     def overlaps(self, other: InjectedFault) -> bool:
         shares_cells = not set(self.cells).isdisjoint(other.cells)
         return shares_cells and self.onset < other.end and other.onset < self.end
-
-
-@dataclass(frozen=True)
-class ChangeEvent:
-    """A change-log entry the system may see (SYNTHETIC). Not ground truth: most are decoys."""
-
-    change_id: str
-    site_id: str
-    applied_at: datetime
 
 
 def _roots(index: topology.Index, level: str) -> list[str]:

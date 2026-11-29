@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from common.domain import DomainError, load_domain
-from common.domain.signatures import load_signatures, load_signatures_from
+from common.domain.signatures import THRESHOLDS, Predicate, load_signatures, load_signatures_from
 from tests.common.conftest import replace_once
 
 
@@ -49,7 +49,10 @@ def test_checks_against_the_fault_types_in_the_same_directory(domain_copy: Path)
 
 
 def test_rejects_signature_for_rootless_fault(domain_copy: Path) -> None:
-    extra = "\n  no_fault:\n    description: nothing\n    thresholds:\n      x: 1\n"
+    extra = (
+        "\n  no_fault:\n    description: nothing\n    predicate: overload\n"
+        "    thresholds:\n      x: 1\n"
+    )
     with (domain_copy / "fault_signatures.yaml").open("a") as fh:
         fh.write(extra)
     with pytest.raises(DomainError, match="have no root: \\['no_fault'\\]"):
@@ -64,3 +67,17 @@ def test_rejects_signature_without_thresholds(domain_copy: Path) -> None:
     )
     with pytest.raises(DomainError):
         load_signatures_from(domain_copy)
+
+
+def test_rejects_signature_missing_a_threshold_its_predicate_reads(domain_copy: Path) -> None:
+    replace_once(
+        domain_copy / "fault_signatures.yaml",
+        "      load_ratio_min: 0.9",
+        "      load_ratio_minimum: 0.9",
+    )
+    with pytest.raises(DomainError, match=r"congestion \(overload\): missing \['load_ratio_min'\]"):
+        load_signatures_from(domain_copy)
+
+
+def test_every_predicate_lists_its_thresholds() -> None:
+    assert set(THRESHOLDS) == set(Predicate)

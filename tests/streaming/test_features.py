@@ -289,3 +289,12 @@ def test_a_spec_matches_only_the_same_config_and_fitted_reference() -> None:
     assert not spec.matches(ft.Spec(ft.load_config(), refit))
     other = ft.load_config().model_copy(update={"windows": (2,)})
     assert not spec.matches(ft.Spec(other, ref))
+
+
+def test_log_ratio_needs_a_log_scale_kpi() -> None:
+    kpis = load_domain().kpis
+    with pytest.raises(ValueError, match="not on a log scale"):
+        ft.log_ratio(kpis["drop_rate"], CFG)
+    frame = pl.DataFrame({"load_ratio": [math.log1p(0.5)], "load_ratio_mean": [math.log1p(0.25)]})
+    (got,) = frame.select(ft.log_ratio(kpis["load_ratio"], CFG).exp())["load_ratio"]
+    assert got == pytest.approx(1.5 / 1.25)

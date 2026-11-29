@@ -156,3 +156,8 @@ def test_aggregation_node_of_a_site_and_refusal_of_other_nodes() -> None:
     for not_a_site in ("CELL-1-1", "AGG-1", "SITE-9"):
         with pytest.raises(ValueError, match="not a site"):
             INDEX.aggregation_node(not_a_site)
+
+
+def test_ancestors_run_from_the_node_to_the_top() -> None:
+    assert INDEX.ancestors("CELL-1-2") == ("CELL-1-2", "SITE-1", "AGG-1", "CORE-1")
+    assert INDEX.ancestors("CORE-1") == ("CORE-1",)

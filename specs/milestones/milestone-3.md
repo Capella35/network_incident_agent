@@ -37,12 +37,13 @@ Correlation is built **offline first and streamed second**, as detection was. Th
 - **Done when:** hand-written fixtures give: a storm under one aggregation node → 1 incident; simultaneous alarms under two aggregation nodes → 2; the same cell after a gap longer than `settle` → 2; out-of-order alarms within one batch → the same result as in order.
 - **Result (2026-11-29):** met (`tests/correlation/test_group.py`: the four cases pass; also repeats count once, runs and detector versions never share an incident, IDs change with the settings). `correlation.group` is exact for one call over a set of alarms; late alarms across batches (an earlier interval after a later batch) can change an incident's first alarm, so its ID, or arrive after it settled: Step 7 decides how the streaming correlator handles them (`DECISIONS.md` 2026-11-29, M3 Step 2).
 
-### Step 3 — Root candidates and signature scoring (~3 h)
+### Step 3 — Root candidates and signature scoring (~3 h) — *done 2026-11-29*
 - Candidates: the affected cells' lowest common ancestor and every ancestor up to the core; for a single-cell incident, the cell and its site too.
 - Evidence (offline): per cell and interval, each KPI as a ratio to its seasonal baseline mean (`streaming.baseline`, fitted on training weeks; MODELED KPIs labeled), plus change events from the replay's log.
 - Each candidate is scored by the fault signatures whose root level matches it: the predicates of `fault_signatures.yaml` (for example, the share of a site's cells below `traffic_ratio_max`, or the share of an aggregation node's sites alarming within `onset_spread_max_intervals`), combined with coverage (the share of the candidate's cells alarming) and purity (the share of the incident's cells under it). The ranked list and each candidate's best-matching signature are stored in `root_candidates`.
 - The consistency constraints are checked on the top candidate (root level matches the fault type; every affected cell is a descendant; `config_push` has a change event before onset); violations are recorded, never hidden.
 - **Done when:** one hand-written fixture per fault type (cell outage, site power, backhaul, congestion, config push) ranks the planted root #1, and a fixture that breaks a constraint records the violation.
+- **Result (2026-11-29):** met (`tests/correlation/test_rank.py`: the five fault-type fixtures rank their planted root #1; an alarm on normal telemetry records "matches no fault type's signature"; the change-event, level and descendant constraints are checked on given roots). Decided by the user: congestion's "latency or drops above baseline" is judged as MODELED load above its seasonal baseline; candidates stay the plan's rule (purity is 1 for all of them). Fixture-only so far: the real-data numbers come from Step 4 (`DECISIONS.md` 2026-11-29, M3 Step 3).
 
 ### Step 4 — Evaluation: root ranking, compression, re-measured false incidents (~2–3 h)
 - `src/evaluation/correlation_report.py` + `make correlation-report`: the champion's alarms on the validation weeks → `correlation` incidents → matched to faults with the existing rule (shared cell, overlap ± 1 interval). Reported:
@@ -104,4 +105,4 @@ Fault-category, severity and team labels (the M4 classifier; the correlator only
 
 ## Status
 
-Plan confirmed by the user 2026-11-28. Step 0 closed 2026-11-29 with its Done when not met (92% of the detector's limit, accepted by the user; `DECISIONS.md` 2026-11-29). Steps 1–2 done 2026-11-29. Next: Step 3 (root candidates and signature scoring).
+Plan confirmed by the user 2026-11-28. Step 0 closed 2026-11-29 with its Done when not met (92% of the detector's limit, accepted by the user; `DECISIONS.md` 2026-11-29). Steps 1–3 done 2026-11-29. Next: Step 4 (evaluation: root ranking, compression, re-measured false incidents).
