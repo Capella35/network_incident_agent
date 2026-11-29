@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from producer import integrity
+from producer import integrity, topology
 
 # 2013-11-05 is a Milan local day starting 2013-11-04 23:00 UTC (CET, UTC+1).
 DAY = "2013-11-05"
@@ -56,3 +56,18 @@ def make_published() -> Callable[..., dict[str, integrity.PublishedFile]]:
         return out
 
     return _make
+
+
+def node(node_id: str, node_type: str, parent: str | None, sq: int | None = None) -> topology.Node:
+    return topology.Node(node_id, node_type, parent, 45.46, 9.19, sq)
+
+
+@pytest.fixture
+def index() -> topology.Index:
+    """CORE-1 > AGG-1 > SITE-1, SITE-2; AGG-2 > SITE-3; 3 cells per site (squares 1..9)."""
+    nodes = [node("CORE-1", "Core", None)]
+    nodes += [node(a, "AggregationNode", "CORE-1") for a in ("AGG-1", "AGG-2")]
+    for s, agg in ((1, "AGG-1"), (2, "AGG-1"), (3, "AGG-2")):
+        nodes.append(node(f"SITE-{s}", "Site", agg))
+        nodes += [node(f"CELL-{s}-{k}", "Cell", f"SITE-{s}", 3 * (s - 1) + k) for k in (1, 2, 3)]
+    return topology.Index(nodes)

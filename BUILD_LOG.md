@@ -20,6 +20,28 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-11-29 — Milestone 4, step 2: noisy reports (SYNTHETIC)
+
+**What was built (branch `m4/step-2-noisy-reports`, from `main` after PRs #26 and #27 were merged at the user's request):**
+- `src/common/reports.py`: `FieldReport` (ID, site, time, text; never a fault), `reports_for` (an incident's sites' reports within `ATTACH_MARGIN` = 1 h of its window). Entity `FieldReport` (`RPT-<n>`) in `entities.yaml` and `specs/01-domain-model.md`.
+- `src/producer/reports.py` + `reports_config.yaml`: the seeded generator (per fault: none / vague / wrong / own symptoms at one of its sites 1–6 intervals after onset; decoys away from faults; IDs in time order) and `write_field_reports`; template families per split, validated.
+- `injector.for_days` → `Injection`; `replay.Telemetry.field_reports`; `replay.postgres_operational_logger` (change events + reports, one transaction; was `postgres_change_logger`); `streaming.offline.WithHistory.field_reports`; `loader.require_ordered` (shared range check) and `settings_of`.
+- `infra/db/009_field_reports.sql` (pipeline upserts; readonly and console read).
+- Tests: `tests/producer/test_reports.py` (15), `tests/common/test_reports.py` (2), Rule 15 planted test, `for_days` test, field-reports stack test; the topology `index` fixture moved to `tests/producer/conftest.py`.
+
+**Tests run and results:**
+- `make check`: 666 passed + 1 skipped, 90.34% coverage. `make test-integration`: 58 passed.
+- **Done when met** (fixture tests listed in the milestone file). `make db-migrate` twice: 009 created, then skipped.
+- Real validation schedule (offline, nothing written): 57 faults → 72 reports, ~45 from faults and ~27 decoys (5.1 per day), generated in 0.8 s.
+- Reviewed: `/simplify` (4 reviewers): shared `insert_into` and range check, `Injection` stored once, test config via `read_yaml`, explicit attachment margin (late detections lost their report), report config as a `for_days` parameter, one docstring for what a report is, unused `describe` dropped. `/code-review` medium: 4 important fixed (decoys on a real fault; IDs revealed decoys; offline path dropped reports; `reported_description` unfilled → moved to Steps 3/5 in the plan) and 3 nits fixed (one transaction; lines that named a fault reworded + a load check; duplicate lines refused).
+
+**Decisions made:** (also in DECISIONS.md)
+- Generator inside `for_days`; the noise settings; no-leak IDs and decoys; the one-hour attachment margin.
+
+**Open items:**
+- Report presence vs false incidents: measured in Step 3, taken to the user if it separates them.
+- Pre-existing: change-event IDs reveal decoys (real first); fixing it regenerates the ground truth files (the user's call).
+
 ## 2026-11-29 — Milestone 4 plan + step 1: lifecycle, label and human-gate tables, console DB user
 
 **What was built:**

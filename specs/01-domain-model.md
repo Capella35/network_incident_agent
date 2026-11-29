@@ -47,6 +47,7 @@ Core ──parent_of──► AggregationNode ──parent_of──► Site ─�
 | Alarm | `ALM-<uuid>` | cell, interval, KPI(s), score, detector version |
 | Incident | `INC-<uuid>` | alarms, root node, labels, status (see `04-correlation.md`) |
 | ChangeEvent | `CHG-<n>` | site(s), time, description |
+| FieldReport | `RPT-<n>` | site, time, text (SYNTHETIC trouble ticket; never names a fault) |
 | Team | enum | RAN, Field Ops, Transport, RAN Capacity, Core/Config |
 
 **Naming:** where it fits, names follow telecom conventions (3GPP network resource models, TM Forum information framework) so the model reads naturally to a carrier. These standards are borrowed for naming only, not implemented.

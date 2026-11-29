@@ -41,8 +41,9 @@ from pydantic import Field, model_validator
 from common import splits, telemetry
 from common.changes import ChangeEvent
 from common.domain import load_domain
-from common.domain.loader import FrozenModel, read_config
-from producer import manifest, milan, topology
+from common.domain.loader import FrozenModel, read_config, require_ordered
+from common.reports import FieldReport
+from producer import manifest, milan, reports, topology
 
 log = logging.getLogger("producer.injector")
 
@@ -68,10 +69,12 @@ class TypeParams(FrozenModel):
 
     @model_validator(mode="after")
     def _ordered(self) -> TypeParams:
-        for name in ("duration", "traffic_factor", "latency_factor", "ramp"):
-            lo, hi = getattr(self, name)
-            if lo > hi or lo < 0:
-                raise ValueError(f"{name}: need 0 <= low <= high, got {(lo, hi)}")
+        require_ordered(
+            **{
+                n: getattr(self, n)
+                for n in ("duration", "traffic_factor", "latency_factor", "ramp")
+            }
+        )
         if self.duration[0] < 1 or self.ramp[0] < 1:
             raise ValueError("duration and ramp are at least 1 interval")
         return self
@@ -210,6 +213,18 @@ def change_events(
     return sorted(events, key=lambda e: (e.applied_at, e.change_id))
 
 
+@dataclass(frozen=True)
+class Injection:
+    """What injecting a day range brings: its faults (ground truth: src/evaluation/ only), the
+    operational data the system may see (change events, field reports), and the fingerprint of
+    the whole schedule (to check it against the ground truth file)."""
+
+    faults: tuple[InjectedFault, ...] = ()
+    change_events: tuple[ChangeEvent, ...] = ()
+    field_reports: tuple[FieldReport, ...] = ()
+    fingerprint: str = ""  # "": nothing injected
+
+
 def for_days(
     split: splits.Split,
     days: Sequence[date],
@@ -217,13 +232,18 @@ def for_days(
     cfg: Config,
     *,
     final_eval: bool = False,
-) -> tuple[tuple[InjectedFault, ...], list[ChangeEvent], str]:
-    """The split's faults that touch `days`, the change events logged on those days, and the
-    fingerprint of the whole schedule (to check it against the ground truth file)."""
+    report_cfg: reports.Config | None = None,
+) -> Injection:
+    """The split's faults that touch `days`, with the change events and field reports logged
+    on those days (both made from the whole schedule, so a day's do not depend on the range)."""
     whole = schedule(split, index, cfg, final_eval=final_eval)
     start, end = milan.window(days)
     faults, events = in_window(whole, change_events(whole, index, cfg, split), start, end)
-    return faults, events, fingerprint(whole)
+    made = reports.generate(
+        whole, index, report_cfg or reports.load_config(), split, cfg.seeds[split]
+    )
+    logged = tuple(r for r in made if start <= r.reported_at < end)
+    return Injection(faults, tuple(events), logged, fingerprint(whole))
 
 
 def in_window(

@@ -1,0 +1,109 @@
+# SYNTHETIC field reports (src/producer/reports.py; what a report is: src/common/reports.py).
+# The wording is a customer's or field engineer's, chosen independently of the fault signatures
+# (Rule 15), and never names a fault type, so the text alone cannot give the label.
+# Every split has its own template family (openers, symptoms, vague lines): the classifier is
+# validated, and tested at M6, on wording it never saw (specs/09-evals.md).
+version: 1
+
+seed_offset: 2              # own random stream (split seed + this): never shifts the schedule
+report_share: 0.75          # share of faults that get a report at all
+vague_share: 0.25           # of those: a vague line instead of the fault's symptoms
+wrong_share: 0.15           # of those: another fault type's symptoms (a wrong first diagnosis)
+delay_intervals: [1, 6]     # a report comes this many 10-minute intervals after the onset
+decoys_per_day: [1, 3]      # reports at a random site and time, where nothing was injected
+decoy_vague_share: 0.5      # of the decoys: a vague line (else a random fault type's symptoms)
+
+families:
+  train:
+    openers:
+      - "Customer complaint near {site}: {symptom}."
+      - "Ticket from the {site} area: {symptom}."
+      - "Caller says {symptom} (around {site})."
+      - "Report logged for {site}: {symptom}."
+    vague:
+      - "something seems wrong with the network"
+      - "service is not what it should be"
+      - "a few people are unhappy with the coverage"
+    symptoms:
+      cell_outage:
+        - "no service on one side of the building"
+        - "phones show no bars when facing the square"
+        - "calls fail in one direction only"
+      site_power:
+        - "every phone around lost signal at the same moment"
+        - "the whole block has no mobile service"
+        - "all networks went dead and the street lights are out too"
+      backhaul:
+        - "data is very slow across several neighbourhoods"
+        - "apps time out all over the district"
+        - "pages crawl in a wide area, calls still connect"
+      congestion:
+        - "the network is jammed whenever it gets busy"
+        - "calls drop at the evening rush"
+        - "data slows to a crawl at lunchtime"
+      config_push:
+        - "service got worse right after the maintenance window"
+        - "quality has been slipping since this morning's update"
+        - "things degraded slowly after the engineers' visit"
+  validation:
+    openers:
+      - "Field note, {site}: {symptom}."
+      - "Shop staff near {site} report that {symptom}."
+      - "Complaint received ({site}): {symptom}."
+      - "Engineer on site at {site} notes {symptom}."
+    vague:
+      - "users mention issues but cannot say what"
+      - "the network feels unreliable today"
+      - "intermittent trouble, details unclear"
+    symptoms:
+      cell_outage:
+        - "one sector seems to be off the air"
+        - "coverage vanishes on the north side only"
+        - "a single antenna direction gives nothing"
+      site_power:
+        - "the mast is completely dark"
+        - "nobody in the area can get a signal"
+        - "the cabinet is dark and everything is down"
+      backhaul:
+        - "a big part of town has sluggish internet"
+        - "video will not load anywhere nearby"
+        - "browsing is painfully slow over many streets"
+      congestion:
+        - "too many people, the line keeps dropping"
+        - "speeds fall apart at peak hours"
+        - "it works at night but not during the day"
+      config_push:
+        - "it started going downhill after a software change"
+        - "performance has been decaying since the upgrade"
+        - "the trouble began just after planned works"
+  test:
+    openers:
+      - "Escalation from customer care, {site}: {symptom}."
+      - "Social media posts about {site} say {symptom}."
+      - "Partner network flags {site}: {symptom}."
+      - "Walk-in customer at the {site} store: {symptom}."
+    vague:
+      - "general dissatisfaction, no specifics"
+      - "people are complaining about the mobile network"
+      - "an unspecified service problem"
+    symptoms:
+      cell_outage:
+        - "a dead spot appeared on one street"
+        - "the signal is gone from one face of the tower"
+        - "only one part of the neighbourhood is unreachable"
+      site_power:
+        - "a total blackout of mobile service around the tower"
+        - "the tower went silent, generator not running"
+        - "no carrier works within a few hundred metres"
+      backhaul:
+        - "a whole region has terrible throughput"
+        - "downloads stall across a wide stretch of the city"
+        - "everything online is slow for miles"
+      congestion:
+        - "the network buckles under the crowd"
+        - "busy times make the phone unusable"
+        - "events nearby overload the service"
+      config_push:
+        - "service quality eroded after a remote change"
+        - "a recent remote tweak seems to have made it worse"
+        - "the decline lines up with last night's rollout"

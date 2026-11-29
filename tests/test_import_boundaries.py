@@ -204,6 +204,20 @@ def test_signatures_reached_through_a_helper_are_caught(tmp_path: Path) -> None:
     ]
 
 
+def test_report_generator_reaching_the_signatures_is_caught(tmp_path: Path) -> None:
+    """Milestone 4: the field-report generator sits beside the injector and, like it, never sees
+    the signatures (Rule 15), directly, through a helper, or through its symptom wording."""
+    _plant(tmp_path, "common/symptoms.py", "from common.domain.signatures import load\n")
+    _plant(tmp_path, "producer/reports.py", "from common import symptoms\n")
+    _plant(tmp_path, "producer/reports_config.yaml", "wording: fault_signatures.yaml\n")
+    assert violations(tmp_path) == [
+        "producer.reports imports common.domain.signatures (Rule 15)",
+    ]
+    assert name_violations(tmp_path) == [
+        "producer/reports_config.yaml mentions 'fault_signatures' (Rule 15)",
+    ]
+
+
 def test_correlator_reaching_evaluation_or_the_injector_is_caught(tmp_path: Path) -> None:
     _plant(tmp_path, "correlation/rank.py", "from evaluation.report import score\n")
     _plant(tmp_path, "correlation/group.py", "from common import fault_view\n")

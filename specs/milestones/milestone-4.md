@@ -25,14 +25,15 @@ As in Milestones 2 and 3, **offline first, streaming second**. Labeled incidents
 - **Done when:** `make db-migrate` applies 008 twice; integration tests show `console_writer` cannot change labels, root node or alarms, and `readonly` cannot write (S4).
 - **Result (2026-11-29):** met. `make db-migrate` twice, exit 0 both (run 1: `CREATE ROLE` console_writer + 008 applied; run 2: nothing created, 008's columns skipped). `make test-integration`: 57 passed, 0 skipped, incl. 14 human-gate tests on real incidents: console_writer changes status + human fields and appends audit rows, but cannot change labels, root, `settled`, alarms, delete incidents, rewrite or delete audit rows, or set the audit time; pipeline_writer cannot write status, a human decision or audit rows, and a new incident opens `open`; readonly writes nothing. `make up` passed the preflight with the new password. The lifecycle (`lifecycle.yaml`) reads the spec's diagram as: approve open|corrected → approved; correct open|corrected → corrected; close approved → closed; escalate open → escalated (closed and escalated final in v1). Legal transitions are enforced by the console's code (Step 6); the database enforces who writes which column and the state/action names.
 
-### Step 2 — Noisy reports (SYNTHETIC) (~2 h)
+### Step 2 — Noisy reports (SYNTHETIC) (~2 h) — *done 2026-11-29*
 - A report generator in `src/producer/` (beside the injector; Rule 15: it never reads the fault signatures): per injected fault, sometimes no report, else a human-style ticket naming a site or area and symptoms, **vague and sometimes wrong** (a wrong-symptom share and a no-detail share set in config); plus decoy reports at fault-free sites and times. Template families are split by data split (train / validation / test disjoint), so validation and test text is unseen. Written to Postgres `field_reports` by the replay (like change events) and returned by `replay.telemetry_for` offline.
-- An incident's `reported_description` = the reports on its sites within its window (by location and time, never by fault ID).
+- The attachment rule (`common.reports.reports_for`): an incident gets its sites' reports from an hour before its first alarm to an hour after its last (by location and time, never by fault ID). Its `reported_description` is filled where incidents are built: offline in Step 3, streaming in Step 5.
 - **Done when:** fixture tests show disjoint template families per split, the configured wrong and empty shares, decoys, and the location-and-time attachment; the Rule 15 boundary test covers the generator.
+- **Result (2026-11-29):** met. `tests/producer/test_reports.py` (15): families disjoint and validated (no line naming a fault type, none repeated in a family); over 3,000 fixture faults the report, vague and wrong shares land within 3 points of 0.75 / 0.25 / 0.15; decoys 1–3 per split day, never at a site and time where a fault could be seen; IDs in time order (they cannot tell a decoy); deterministic. `tests/common/test_reports.py`: attachment by site and time with a one-hour margin both sides. Rule 15 planted test for the generator. On the real validation schedule: 57 faults → 72 reports (~45 from faults, ~27 decoys; 5.1 per day). Migration 009 applied twice; `make test-integration` 58 passed.
 
 ### Step 3 — Training data and features (~2–3 h)
 - `make inject ARGS="--split train"` (the training seed exists; the baseline and the detectors stay fitted on the clean training days).
-- `src/classification/` (new package): `features.incident_features(incident, ranking, evidence, changes, report)` → one row per incident (no ground truth). The labeled frame (incidents of a split + matched fault type, `no_fault` for false incidents) is built in `src/evaluation/` and handed to training only.
+- `src/classification/` (new package): `features.incident_features(incident, ranking, evidence, changes, report)` → one row per incident (no ground truth); the report text attached by `common.reports.reports_for`. Record the share of false incidents and of real ones that get a report (does report presence alone tell them apart? if so, take the decoy settings to the user). The labeled frame (incidents of a split + matched fault type, `no_fault` for false incidents) is built in `src/evaluation/` and handed to training only.
 - **Done when:** hand-written fixtures give the expected feature row per fault type; the labeled frames for the training and validation weeks are built and their class counts recorded.
 
 ### Step 4 — Classifier, tuning, registration (~3 h)
@@ -41,7 +42,7 @@ As in Milestones 2 and 3, **offline first, streaming second**. Labeled incidents
 - **Done when:** the tuned classifier and the baseline are in MLflow with per-category mislabel rates, and the champion is registered (or the gate's refusal is recorded).
 
 ### Step 5 — Streaming labels + parity (~1.5–2 h)
-- The correlator service labels each incident on write with the champion classifier (the image gains `xgboost`; memory re-measured); `classifier_model_version` stored.
+- The correlator service labels each incident on write with the champion classifier (the image gains `xgboost`; memory re-measured); `classifier_model_version` and `reported_description` (from Postgres `field_reports`) stored.
 - `make correlate-check` also compares labels and confidences exactly.
 - **Done when:** MATCH on a validation day including labels.
 
@@ -84,4 +85,4 @@ The ops agent and its tools (M5; the console only reserves the draft slot), auto
 
 ## Status
 
-Plan confirmed by the user 2026-11-29. Step 1 done 2026-11-29. Next: Step 2 (noisy reports).
+Plan confirmed by the user 2026-11-29. Steps 1–2 done 2026-11-29. Next: Step 3 (training data and features).

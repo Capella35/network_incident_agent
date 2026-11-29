@@ -18,6 +18,7 @@ import polars as pl
 
 from common import splits
 from common.changes import ChangeEvent
+from common.reports import FieldReport
 from producer import data_prep, replay
 from streaming import baseline, features
 
@@ -40,8 +41,9 @@ class WithHistory:
     rows: pl.DataFrame  # telemetry rows of the history days, then of the requested days
     history_days: tuple[date, ...]
     n_faults: int
-    # SYNTHETIC change events of the injected days (the replay logs them).
+    # SYNTHETIC operational data of the injected days (the replay logs them).
     change_events: tuple[ChangeEvent, ...] = ()
+    field_reports: tuple[FieldReport, ...] = ()
 
 
 def history_days(data_dir: Path, first: date, cfg: features.Config | None = None) -> list[date]:
@@ -74,7 +76,11 @@ def telemetry_with_history(
     loaded = replay.telemetry_for(data_dir, [*same, *days], inject=inject)
     parts = [replay.telemetry_for(data_dir, earlier).rows] if earlier else []
     return WithHistory(
-        pl.concat([*parts, loaded.rows]), tuple(history), loaded.n_faults, loaded.change_events
+        pl.concat([*parts, loaded.rows]),
+        tuple(history),
+        loaded.n_faults,
+        loaded.change_events,
+        loaded.field_reports,
     )
 
 

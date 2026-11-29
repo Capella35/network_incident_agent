@@ -32,6 +32,9 @@ entities:
   ChangeEvent:
     id_pattern: '^CHG-[0-9]+$'
     id_template: 'CHG-{n}'
+  FieldReport:   # a SYNTHETIC human-style trouble ticket (milestone 4): operational data
+    id_pattern: '^RPT-[0-9]+$'
+    id_template: 'RPT-{n}'
 
 relations:
   - {name: parent_of, src: Core, dst: AggregationNode}

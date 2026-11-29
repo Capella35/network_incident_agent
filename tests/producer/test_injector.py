@@ -11,8 +11,9 @@ import pytest
 from common import splits
 from common.changes import ChangeEvent
 from common.domain import load_domain
-from producer import grid, kpi_model, milan, replay, topology
+from producer import grid, kpi_model, milan, replay, reports, topology
 from producer import injector as inj
+from tests.producer.conftest import node as _node
 from tests.producer.conftest import write_grid
 from tests.producer.test_kpi_model import traffic
 
@@ -23,21 +24,6 @@ T0 = datetime.combine(DAY, datetime.min.time(), UTC)  # traffic() starts at UTC 
 
 def _at(i: int) -> datetime:
     return T0 + i * inj.INTERVAL
-
-
-def _node(node_id: str, node_type: str, parent: str | None, sq: int | None = None) -> topology.Node:
-    return topology.Node(node_id, node_type, parent, 45.46, 9.19, sq)
-
-
-@pytest.fixture
-def index() -> topology.Index:
-    """CORE-1 > AGG-1 > SITE-1, SITE-2; AGG-2 > SITE-3; 3 cells per site (squares 1..9)."""
-    nodes = [_node("CORE-1", "Core", None)]
-    nodes += [_node(a, "AggregationNode", "CORE-1") for a in ("AGG-1", "AGG-2")]
-    for s, agg in ((1, "AGG-1"), (2, "AGG-1"), (3, "AGG-2")):
-        nodes.append(_node(f"SITE-{s}", "Site", agg))
-        nodes += [_node(f"CELL-{s}-{k}", "Cell", f"SITE-{s}", 3 * (s - 1) + k) for k in (1, 2, 3)]
-    return topology.Index(nodes)
 
 
 @pytest.fixture
@@ -168,14 +154,18 @@ def test_for_days_keeps_exactly_the_faults_touching_the_days(
     index: topology.Index, cfg: inj.Config
 ) -> None:
     days = splits.days(VAL)[2:4]
-    faults, events, fp = inj.for_days(VAL, days, index, cfg)
+    report_cfg = reports.load_config()
+    got = inj.for_days(VAL, days, index, cfg, report_cfg=report_cfg)
     whole = inj.schedule(VAL, index, cfg)
     start, end = milan.day_intervals(days[0])[0], milan.day_intervals(days[-1])[-1]
-    assert faults and fp == inj.fingerprint(whole)
+    assert got.faults and got.fingerprint == inj.fingerprint(whole)
     for f in whole:  # kept iff one of its intervals lies inside [start, end]
         inside = any(start <= f.onset + k * inj.INTERVAL <= end for k in range(f.duration))
-        assert (f in faults) == inside
-    assert events and all(start <= e.applied_at <= end for e in events)
+        assert (f in got.faults) == inside
+    assert got.change_events and all(start <= e.applied_at <= end for e in got.change_events)
+    # the reports logged on these days: those of the whole schedule's reports that fall in them
+    every = reports.generate(whole, index, report_cfg, VAL, cfg.seeds[VAL])
+    assert got.field_reports == tuple(r for r in every if start <= r.reported_at <= end)
 
 
 def test_window_keeps_a_kept_faults_change_from_before_the_window() -> None:

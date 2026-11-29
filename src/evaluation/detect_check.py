@@ -180,7 +180,7 @@ def _replay(data_dir: Path, producer: Any, days: list[date], run: str, *, inject
         # The injected days' change events go to Postgres, as `make replay --inject` logs them:
         # the streaming correlator reads them there.
         options=replay.ReplayOptions(
-            replay_run_id=run, inject=inject, log_changes=replay.postgres_change_logger
+            replay_run_id=run, inject=inject, log_operational=replay.postgres_operational_logger
         ),
     )
     if summary.failed or summary.dead_lettered or summary.delivered != summary.sent:

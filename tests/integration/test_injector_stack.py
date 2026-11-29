@@ -1,4 +1,5 @@
-"""Change events into the running Postgres as `pipeline_writer` (rolled back)."""
+"""Change events and field reports into the running Postgres as `pipeline_writer` (rolled
+back)."""
 
 from __future__ import annotations
 
@@ -9,8 +10,11 @@ import psycopg
 import pytest
 
 from common.changes import ChangeEvent
+from common.db import Role
+from common.reports import FieldReport
 from producer import injector as inj
-from tests.integration.conftest import unique
+from producer import reports
+from tests.integration.conftest import settings_for, unique
 
 pytestmark = pytest.mark.integration
 
@@ -31,3 +35,22 @@ def test_change_events_upsert_per_run(writer_conn: psycopg.Connection[Any]) -> N
         ).fetchall()
         raise psycopg.Rollback(outer)
     assert rows == [("CHG-1", "SITE-1"), ("CHG-2", "SITE-2")]
+
+
+def test_field_reports_upsert_per_run_and_the_console_can_read_them(
+    writer_conn: psycopg.Connection[Any],
+) -> None:
+    run = unique("it-reports")
+    t = datetime(2013, 12, 2, 9, 0, tzinfo=UTC)
+    made = [FieldReport("RPT-1", "SITE-1", t, "first"), FieldReport("RPT-2", "SITE-2", t, "x")]
+    with writer_conn.transaction(force_rollback=True):
+        reports.write_field_reports(writer_conn, run, made)
+        reports.write_field_reports(writer_conn, run, made)  # re-run: upsert, no duplicates
+        rows = writer_conn.execute(
+            "SELECT report_id, site_id, text FROM field_reports WHERE replay_run_id = %s "
+            "ORDER BY 1",
+            (run,),
+        ).fetchall()
+    assert rows == [("RPT-1", "SITE-1", "first"), ("RPT-2", "SITE-2", "x")]
+    with settings_for(Role.CONSOLE_WRITER).connect() as conn:
+        conn.execute("SELECT count(*) FROM field_reports")  # shown in the console (Step 6)
