@@ -9,6 +9,7 @@ alarm, so with `settle >= window` an alarm the window admits never finds it sett
 
 from __future__ import annotations
 
+import hashlib
 from functools import cache
 from importlib.resources import files
 from typing import Annotated, Self
@@ -51,3 +52,16 @@ class Settings(FrozenModel):
 @cache
 def load_settings() -> Settings:
     return read_config(Settings, files("correlation").joinpath("correlation.yaml"))
+
+
+# Bump when grouping or ranking code changes what incidents it makes from the same settings.
+REVISION = 1
+
+
+def correlator_version(settings: Settings) -> str:
+    """`correlation/<REVISION>-<8 hex of the settings>`: incidents (and their IDs) made by
+    different code or settings never collide (`infra/db/005_incidents.sql`). Any settings
+    change, the scoring weights included, gives new incident IDs; the YAML's `version` (its
+    schema) does not count, `REVISION` does."""
+    digest = hashlib.sha256(settings.model_dump_json().encode()).hexdigest()[:8]
+    return f"correlation/{REVISION}-{digest}"

@@ -26,7 +26,8 @@ from datetime import date, datetime
 import polars as pl
 
 from evaluation.ground_truth import Fault
-from producer import milan, topology
+from producer import milan
+from tests.factories import INDEX
 
 DAY = date(2013, 12, 2)  # first validation day
 SLOTS = milan.day_intervals(DAY)
@@ -36,24 +37,6 @@ def t(i: int) -> datetime:
     return SLOTS[i]
 
 
-def _node(node_id: str, node_type: str, parent: str | None) -> topology.Node:
-    return topology.Node(node_id, node_type, parent, 45.46, 9.19)
-
-
-INDEX = topology.Index(
-    [
-        _node("CORE-1", "Core", None),
-        _node("AGG-1", "AggregationNode", "CORE-1"),
-        _node("AGG-2", "AggregationNode", "CORE-1"),
-        _node("SITE-1", "Site", "AGG-1"),
-        _node("SITE-2", "Site", "AGG-1"),
-        _node("SITE-3", "Site", "AGG-2"),
-        _node("CELL-1-1", "Cell", "SITE-1"),
-        _node("CELL-1-2", "Cell", "SITE-1"),
-        _node("CELL-2-1", "Cell", "SITE-2"),
-        _node("CELL-3-1", "Cell", "SITE-3"),
-    ]
-)
 SITE = INDEX.cell_sites()
 
 

@@ -31,10 +31,11 @@ Correlation is built **offline first and streamed second**, as detection was. Th
 - **Done when:** `make db-migrate` applies 005 twice without error, and the boundary test passes and fails on a planted violation.
 - **Result (2026-11-29):** met. `make db-migrate` exit 0 three times on the stack (005 only "already exists, skipping" after the first); a planted `src/correlation/planted_violation.py` (`from evaluation import report`) failed `test_repo_respects_import_boundaries`, which passes again without it. The Rule 6 rule is an allowlist: only `evaluation` and `models.tune` / `promote` / `ensemble` may reach `evaluation`, transitively (`DECISIONS.md` 2026-11-29).
 
-### Step 2 — Grouping (offline) (~2 h)
+### Step 2 — Grouping (offline) (~2 h) — *done 2026-11-29*
 - `correlation.group`: alarms in time order → incidents. An alarm joins the open incident whose cells share its aggregation node and whose last alarm is at most `window` intervals earlier; otherwise it opens a new incident. An incident **settles** after `settle` quiet intervals and then takes no more alarms. Settling is the correlator's state, not the human lifecycle (`specs/07-human-gate.md`, M4).
 - Incident IDs are deterministic: `INC-<uuid5>` of (replay run, first alarm ID, correlator version), built through `domain.entity("Incident").make_id`, so a restart re-creates the same IDs.
 - **Done when:** hand-written fixtures give: a storm under one aggregation node → 1 incident; simultaneous alarms under two aggregation nodes → 2; the same cell after a gap longer than `settle` → 2; out-of-order alarms within one batch → the same result as in order.
+- **Result (2026-11-29):** met (`tests/correlation/test_group.py`: the four cases pass; also repeats count once, runs and detector versions never share an incident, IDs change with the settings). `correlation.group` is exact for one call over a set of alarms; late alarms across batches (an earlier interval after a later batch) can change an incident's first alarm, so its ID, or arrive after it settled: Step 7 decides how the streaming correlator handles them (`DECISIONS.md` 2026-11-29, M3 Step 2).
 
 ### Step 3 — Root candidates and signature scoring (~3 h)
 - Candidates: the affected cells' lowest common ancestor and every ancestor up to the core; for a single-cell incident, the cell and its site too.
@@ -103,4 +104,4 @@ Fault-category, severity and team labels (the M4 classifier; the correlator only
 
 ## Status
 
-Plan confirmed by the user 2026-11-28. Step 0 closed 2026-11-29 with its Done when not met (92% of the detector's limit, accepted by the user; `DECISIONS.md` 2026-11-29). Step 1 done 2026-11-29. Next: Step 2 (grouping, offline).
+Plan confirmed by the user 2026-11-28. Step 0 closed 2026-11-29 with its Done when not met (92% of the detector's limit, accepted by the user; `DECISIONS.md` 2026-11-29). Steps 1–2 done 2026-11-29. Next: Step 3 (root candidates and signature scoring).

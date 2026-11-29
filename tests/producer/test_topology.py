@@ -8,6 +8,7 @@ import pytest
 
 from common.domain import load_domain
 from producer import grid, topology
+from tests.factories import INDEX
 from tests.producer.conftest import write_grid
 
 
@@ -144,3 +145,14 @@ def test_run_writes_files_and_is_reproducible(tmp_path: Path) -> None:
 
 def test_run_needs_subset(tmp_path: Path) -> None:
     assert topology.main(["--data-dir", str(tmp_path)]) == 1
+
+
+def test_aggregation_node_of_a_site_and_refusal_of_other_nodes() -> None:
+    assert [INDEX.aggregation_node(s) for s in ("SITE-1", "SITE-2", "SITE-3")] == [
+        "AGG-1",
+        "AGG-1",
+        "AGG-2",
+    ]
+    for not_a_site in ("CELL-1-1", "AGG-1", "SITE-9"):
+        with pytest.raises(ValueError, match="not a site"):
+            INDEX.aggregation_node(not_a_site)

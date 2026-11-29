@@ -87,10 +87,8 @@ def km_median(times: Sequence[int], detected: Sequence[bool]) -> Median:
 def incidents(alarms: pl.DataFrame, index: topology.Index) -> pl.DataFrame:
     """Provisional M2 incidents from `detectors.alarms` rows: `incident`, `group` (aggregation
     node), `start`, `end` (exclusive), `cells` (sorted list)."""
-    group = {s: index.parent(s) or s for s in index.of_type(index.site_type)}
-    unknown = set(alarms["site_id"]) - group.keys()
-    if unknown:
-        raise ValueError(f"alarm sites not in the topology: {sorted(unknown)[:3]} (rebuilt?)")
+    # Only the alarms' sites: `aggregation_node` raises for one not in the topology (rebuilt?).
+    group = {s: index.aggregation_node(s) for s in alarms["site_id"].unique()}
     starts = (pl.col("interval_start").diff().over("group") > INTERVAL).fill_null(value=True)
     return (
         alarms.with_columns(group=pl.col("site_id").replace_strict(group, return_dtype=pl.String))

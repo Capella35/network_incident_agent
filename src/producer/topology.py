@@ -258,6 +258,14 @@ class Index:
         """The node's parent ID (None at the top of the tree)."""
         return self.nodes[node_id].parent_id
 
+    def aggregation_node(self, site_id: str) -> str:
+        """The aggregation node a site hangs off (the grouping key of an incident). Raises
+        `ValueError` if `site_id` is not a site of this topology."""
+        node = self.nodes.get(site_id)
+        if node is None or node.node_type != self.site_type or node.parent_id is None:
+            raise ValueError(f"{site_id} is not a site in the topology (rebuilt?)")
+        return node.parent_id
+
     def cells_under(self, node_id: str) -> tuple[str, ...]:
         """The cells at or below a node, sorted."""
         if self.nodes[node_id].node_type == self.cell_type:
