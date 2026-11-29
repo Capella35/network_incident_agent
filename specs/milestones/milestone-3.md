@@ -85,9 +85,10 @@ Correlation is built **offline first and streamed second**, as detection was. Th
 - **Done when:** the panels show a replayed day, and `make dashboards` regenerates them unchanged.
 - **Result (2026-11-29):** met. Generated dashboard *Correlation (milestone 3)* (`correlation.json`) + the dead-correlator alert (`correlator.yaml`, one rule, 5 min like the detector's). Through Grafana's API on run `correlate-check-2013-12-03-4510f991` / `correlation/1-5f660d48`: 7 incidents; alarms per incident 235.7 (2013-12-02, 3 incidents) and 189.25 (2013-12-03, 4); root levels 4 aggregation node, 2 site, 1 cell; 0 min of uncorrelated alarms waiting; both alerts inactive and healthy. `make dashboards` twice: identical bytes, the M1/M2 files unchanged. The correlator now also beats when Postgres confirms consumed alarms (so a beat follows every stored alarm); `make clean` keeps the champion copies while the correlator runs and removes its stopped container before the volume (its only state is Postgres rows and Kafka offsets, both kept).
 
-### Step 10 — Close-out (~1 h)
+### Step 10 — Close-out (~1 h) — *done 2026-11-29*
 - Re-check R1 (with the correlator), R3, S5, P4 and the Rule 6 boundary; record pass/fail in `BUILD_LOG.md`.
 - The Milestone 3 validation report from MLflow-tracked runs into `evals/results-log.md`; README status; the **(M3)** markers in `specs/04-correlation.md` resolved; `DECISIONS.md`; handoff → Milestone 4.
+- **Result (2026-11-29):** `make correlation-report` on `main` `c575880` (run **1c6ca70e**, `detector-evaluation`) reproduces the Step 6 confirmation run 1022c294 exactly: 3,942 alarms → 58 incidents (compression 67.97), 0.29 false incidents/day, root #1 94.7% (36/38 multi-cell; #1-2 97.4%; per fault 93.5%, 29/31), 2 misranks, both detection misses; 18 s, 811 MiB peak. Guardrails: R1, R3, S5, P4 and Rule 6 pass (`BUILD_LOG.md` 2026-11-29, step 10).
 
 ### Decisions (confirmed by the user 2026-11-28)
 | Item | Proposal | Why |
@@ -111,4 +112,4 @@ Fault-category, severity and team labels (the M4 classifier; the correlator only
 
 ## Status
 
-Plan confirmed by the user 2026-11-28. Step 0 closed 2026-11-29 with its Done when not met (92% of the detector's limit, accepted by the user; `DECISIONS.md` 2026-11-29). Steps 1–9 done 2026-11-29 (tuned: window 6, settle 6; root #1 94.7% on validation; streaming correlator restart-safe; streaming = offline parity MATCH, 7 = 7 incidents of 1,464 alarms). The milestone's Done when is met (parity Step 8 + the Step 4/6 report). Step 9: correlation dashboard + dead-correlator alert. Next: Step 10 (close-out).
+Plan confirmed by the user 2026-11-28. Step 0 closed 2026-11-29 with its Done when not met (92% of the detector's limit, accepted by the user; `DECISIONS.md` 2026-11-29). Steps 1–10 done 2026-11-29 (tuned: window 6, settle 6; root #1 94.7% on validation; streaming correlator restart-safe; streaming = offline parity MATCH, 7 = 7 incidents of 1,464 alarms). The milestone's Done when is met (parity Step 8 + the Step 4/6 report). Step 9: correlation dashboard + dead-correlator alert. Step 10 (close-out) done 2026-11-29. **Milestone 3 done 2026-11-29** (started 2026-11-28): Done when met (Step 8 parity MATCH + the report from MLflow-tracked runs, reproduced on the final code as run 1c6ca70e). The v1 bar (root #1 ≥ 80% of multi-cell incidents) is judged on test weeks at Milestone 6. Next: Milestone 4 (classifier + console).
