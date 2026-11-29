@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import mlflow
@@ -13,6 +14,7 @@ from mlflow.entities import Run
 from mlflow.exceptions import MlflowException
 from mlflow.protos.databricks_pb2 import TEMPORARILY_UNAVAILABLE
 
+from evaluation import metrics
 from models import promote, tracking, tune
 from streaming import features
 from tests.models.conftest import REFERENCE, FakeScore, logged_study, use_validation
@@ -30,6 +32,7 @@ def _n(detected: int, false_per_day: float = 0.5, *, schedule: str = "fp") -> pr
         days="2013-12-02..2013-12-15",
         fault_schedule=schedule,
         snapshot="snap",
+        grouping=metrics.PROVISIONAL_GROUPING,
     )
 
 
@@ -43,6 +46,7 @@ def _n(detected: int, false_per_day: float = 0.5, *, schedule: str = "fp") -> pr
         (_n(40, 0.0), _n(41), False, "not more"),
         (_n(42, 1.0), _n(41), True, "42 > incumbent's 41"),  # at the cap is within it
         (_n(50), _n(41, schedule="other"), False, "not comparable"),
+        (_n(50), replace(_n(41), grouping="correlation/1-abcd1234"), False, "not comparable"),
     ],
 )
 def test_gate_needs_the_cap_and_more_faults_than_the_incumbent(
@@ -54,11 +58,23 @@ def test_gate_needs_the_cap_and_more_faults_than_the_incumbent(
 
 
 def test_numbers_round_trip_through_version_tags() -> None:
-    not_reached = promote.Numbers(3, 5, 0.0, None, "d..d", "fp", "snap")
+    not_reached = promote.Numbers(
+        detected=3,
+        observable=5,
+        false_per_day=0.0,
+        km_median=None,
+        days="d..d",
+        fault_schedule="fp",
+        snapshot="snap",
+        grouping="correlation/1-x",
+    )
     for n in (_n(41), not_reached):
         assert promote.Numbers.from_tags({**n.tags(), "other": "x"}) == n
     with pytest.raises(ValueError, match="validation tag"):
         promote.Numbers.from_tags({"validation.detected": "1"})
+    # A version registered before the grouping tag was scored with the provisional M2 grouping.
+    untagged = {k: v for k, v in _n(41).tags().items() if not k.endswith("grouping")}
+    assert promote.Numbers.from_tags(untagged).grouping == metrics.PROVISIONAL_GROUPING
 
 
 @pytest.fixture

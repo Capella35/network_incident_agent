@@ -21,8 +21,8 @@ def _injected(f: ground_truth.Fault) -> injector.InjectedFault:
     return injector.InjectedFault(
         fault_id=f.fault_id,
         fault_type=f.fault_type,
-        root_node=f.cells[0],
-        root_level="Cell",
+        root_node=f.root_node,
+        root_level=INDEX.nodes[f.root_node].node_type,
         cells=f.cells,
         onset=f.onset,
         duration=(f.end - f.onset) // metrics.INTERVAL,

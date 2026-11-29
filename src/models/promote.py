@@ -41,7 +41,7 @@ REFUSED = 2  # exit code when the gate refuses (1: the run failed)
 TAG = "validation."  # prefix of the version tags holding `Numbers`
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Numbers:
     """What the gate judges, from one validation scoring."""
 
@@ -52,14 +52,19 @@ class Numbers:
     days: str  # first..last validation day
     fault_schedule: str  # ground-truth fingerprint
     snapshot: str  # data_prep.snapshot of the processed days scored
+    # How alarms became incidents: false incidents per day depend on it (M3 Step 4). Versions
+    # registered before the tag were scored with the provisional M2 grouping (`from_tags`).
+    grouping: str
 
     @property
-    def scored_on(self) -> tuple[str, str, str]:
+    def scored_on(self) -> tuple[str, str, str, str]:
         """What must match for two `Numbers` to be compared."""
-        return self.days, self.fault_schedule, self.snapshot
+        return self.days, self.fault_schedule, self.snapshot, self.grouping
 
     @classmethod
-    def of(cls, result: metrics.Result, *, fault_schedule: str, snapshot: str) -> Numbers:
+    def of(
+        cls, result: metrics.Result, *, fault_schedule: str, snapshot: str, grouping: str
+    ) -> Numbers:
         o = result.overall
         return cls(
             detected=o.detected,
@@ -69,6 +74,7 @@ class Numbers:
             days=f"{result.days[0]}..{result.days[-1]}",
             fault_schedule=fault_schedule,
             snapshot=snapshot,
+            grouping=grouping,
         )
 
     def tags(self) -> dict[str, str]:
@@ -87,6 +93,7 @@ class Numbers:
                 days=t["days"],
                 fault_schedule=t["fault_schedule"],
                 snapshot=t["snapshot"],
+                grouping=t.get("grouping", metrics.PROVISIONAL_GROUPING),
             )
         except KeyError as exc:
             raise ValueError(f"incumbent has no validation tag {exc}") from None
@@ -169,7 +176,12 @@ def promote(data_dir: Path, candidate: str) -> Decision:
     scored = tune.score_study(data_dir, study, v)
     spec = features.Spec(features.load_config(), v.reference)  # exactly what was scored
     tuned, result = scored.tuned, scored.result
-    cand = Numbers.of(result, fault_schedule=scored.fault_schedule, snapshot=v.snapshot)
+    cand = Numbers.of(  # scored with `metrics.evaluate`, so the provisional M2 grouping
+        result,
+        fault_schedule=scored.fault_schedule,
+        snapshot=v.snapshot,
+        grouping=metrics.PROVISIONAL_GROUPING,
+    )
     del v, scored  # the validation features and scores: not needed to log or register
     budget = detectors.load_config().memory_budget_mib
     peak = process.check_budget("promote", budget)

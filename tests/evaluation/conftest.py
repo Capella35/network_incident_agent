@@ -41,7 +41,8 @@ SITE = INDEX.cell_sites()
 
 
 def fault(fid: str, ftype: str, cells: tuple[str, ...], start: int, end: int) -> Fault:
-    return Fault(fid, ftype, cells, t(start), t(end))
+    """A fault rooted at its cells' lowest common ancestor."""
+    return Fault(fid, ftype, cells, t(start), t(end), INDEX.common_ancestors(cells)[0])
 
 
 FAULTS = (

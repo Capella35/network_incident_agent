@@ -161,3 +161,8 @@ def test_aggregation_node_of_a_site_and_refusal_of_other_nodes() -> None:
 def test_ancestors_run_from_the_node_to_the_top() -> None:
     assert INDEX.ancestors("CELL-1-2") == ("CELL-1-2", "SITE-1", "AGG-1", "CORE-1")
     assert INDEX.ancestors("CORE-1") == ("CORE-1",)
+
+
+def test_common_ancestors_start_at_the_lowest() -> None:
+    assert INDEX.common_ancestors(["CELL-1-1", "CELL-2-1"]) == ("AGG-1", "CORE-1")
+    assert INDEX.common_ancestors(["CELL-1-1"]) == ("CELL-1-1", "SITE-1", "AGG-1", "CORE-1")

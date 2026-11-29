@@ -98,7 +98,9 @@ def test_separates_compares_the_median_peak_with_the_normal_tail() -> None:
 def test_control_windows_shift_by_days_inside_the_span_and_avoid_faults() -> None:
     span = (t(0) - timedelta(days=1), t(0) + timedelta(days=2))  # DAY - 1 .. DAY + 1
     day = timedelta(days=1)
-    later = ground_truth.Fault("H", "backhaul", ("CELL-1-1",), t(70) + day, t(71) + day)  # A +1d
+    later = ground_truth.Fault(
+        "H", "backhaul", ("CELL-1-1",), t(70) + day, t(71) + day, "AGG-1"
+    )  # A +1d
     got = separation.control_windows([F_A], [F_A, later], span)
     assert [g.fault_id for g in got] == ["A@-1d"]
     assert (got[0].onset, got[0].end, got[0].cells) == (

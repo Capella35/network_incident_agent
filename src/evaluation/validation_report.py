@@ -21,10 +21,13 @@ import argparse
 import logging
 import sys
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 import mlflow
+import polars as pl
 from mlflow import MlflowClient
 from mlflow.entities import Run
 
@@ -64,37 +67,52 @@ def _refuse_stale(champion: tracking.Champion, now: promote.Numbers) -> None:
         )
 
 
-def _champion_result(
-    data_dir: Path, champion: tracking.Champion, v: tune.Validation
-) -> metrics.Result:
-    """The champion scored on `v`, after the checks `score` names."""
-    if not champion.package.spec.matches(features.Spec(features.load_config(), v.reference)):
-        raise ValueError(_STALE_FEATURES.format(model=tracking.MODEL, version=champion.version))
-    scored = tune.score_tuned(data_dir, champion.package.tuned, v)
-    now = promote.Numbers.of(
-        scored.result, fault_schedule=scored.fault_schedule, snapshot=v.snapshot
-    )
-    _refuse_stale(champion, now)
-    return scored.result
+@dataclass(frozen=True)
+class ChampionScore:
+    """The champion on the validation weeks: its alarms and their metrics, and the validation
+    features they came from (the scored frame itself is dropped)."""
+
+    version: str
+    validation: tune.Validation
+    alarms: pl.DataFrame  # `detectors.alarms` at its tuned threshold
+    result: metrics.Result  # with the provisional M2 grouping
+    fault_schedule: str
 
 
-def score(data_dir: Path, baseline: Run) -> Scored:
-    """Score the champion and `baseline` on the validation weeks. Raises ValueError if the
-    champion was packaged with other features than the current ones, or promoted on other
-    validation data (`_refuse_stale`); `tune.score_study` refuses a baseline tuned under another
-    features.yaml or fault schedule (not a refitted reference: open item)."""
-    # A one-off load, no copy worth keeping; the folder outlives scoring because the loaded
-    # model's bundled code (`code_paths`) is imported from it.
-    with tempfile.TemporaryDirectory() as cache:
+@contextmanager
+def champion_scored(data_dir: Path) -> Iterator[ChampionScore]:
+    """The champion scored on the validation weeks, while its loaded copy exists: the folder
+    must outlive any scoring in the block, because the loaded model's bundled code
+    (`code_paths`) is imported from it. Raises ValueError if it was packaged with other features
+    than the current ones, or promoted on other validation data (`_refuse_stale`)."""
+    with tempfile.TemporaryDirectory() as cache:  # a one-off load, no copy worth keeping
         champion = tracking.load_champion(MlflowClient(), cache=Path(cache))
         version = champion.version
         if champion.package.spec.config != features.load_config():  # before any data is read
             raise ValueError(_STALE_FEATURES.format(model=tracking.MODEL, version=version))
         v = tune.load_validation(data_dir)
-        promoted = _champion_result(data_dir, champion, v)
-        del champion  # its model and reference: not needed while the baseline scores
-        base = tune.score_study(data_dir, baseline, v)
-    return Scored(version, promoted, base.result, base.fault_schedule, v.snapshot)
+        if not champion.package.spec.matches(features.Spec(features.load_config(), v.reference)):
+            raise ValueError(_STALE_FEATURES.format(model=tracking.MODEL, version=version))
+        scored = tune.score_tuned(data_dir, champion.package.tuned, v)
+        now = promote.Numbers.of(
+            scored.result,
+            fault_schedule=scored.fault_schedule,
+            snapshot=v.snapshot,
+            grouping=metrics.PROVISIONAL_GROUPING,
+        )
+        _refuse_stale(champion, now)
+        result = ChampionScore(version, v, scored.alarms, scored.result, scored.fault_schedule)
+        del champion, scored  # the model and the scored frame: not held while the caller works
+        yield result
+
+
+def score(data_dir: Path, baseline: Run) -> Scored:
+    """Score the champion (`champion_scored`) and `baseline` on the validation weeks;
+    `tune.score_study` refuses a baseline tuned under another features.yaml or fault schedule
+    (not a refitted reference: open item)."""
+    with champion_scored(data_dir) as c:
+        base = tune.score_study(data_dir, baseline, c.validation)
+    return Scored(c.version, c.result, base.result, base.fault_schedule, c.validation.snapshot)
 
 
 def render(results: dict[str, metrics.Result], provenance: dict[str, str]) -> str:
@@ -126,7 +144,7 @@ def run(data_dir: Path) -> str:
     md = render(
         results,
         {
-            "Split": "validation (tuning used these days: optimistic until Milestone 6)",
+            "Split": report.VALIDATION_SPLIT,
             "Days": f"{s.champion.days[0]} .. {s.champion.days[-1]} ({len(s.champion.days)})",
             "Fault schedule": f"SYNTHETIC, fingerprint {s.fault_schedule[:8]}, "
             f"injector seed {injector.load_config().seeds[splits.Split.VALIDATION]} "

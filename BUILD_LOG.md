@@ -20,6 +20,25 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-11-29 — Milestone 3, step 4: correlation report (first real numbers)
+
+**What was built (branch `m3/step-4-correlation-report`, from `main` after PR #18 was merged at the user's request):**
+- `src/evaluation/correlation_report.py` + `make correlation-report`: champion alarms → messages (`scoring.stamp`) → `correlation.pipeline.correlate` → `measure` (root #1 / #1-2 on multi-cell incidents, compression, false incidents/day, merges, splits; overall and per fault type) → Markdown + one MLflow run (role `correlation-report`).
+- `src/correlation/pipeline.py` (`Correlated`, `correlate`): the one correlator path.
+- `ground_truth.Fault.root_node`; `metrics.PROVISIONAL_GROUPING`; `promote.Numbers.grouping` (required, keyword-only dataclass); `validation_report.champion_scored` (context manager); `report.pct`, `report.VALIDATION_SPLIT`; `scoring.stamp`; `Index.common_ancestors`.
+- Tests: `tests/evaluation/test_correlation_report.py` (hand-checked 1-day fixture), `tests/correlation/test_pipeline.py`, gate grouping cases, topology.
+
+**Tests run and results:**
+- `make check`: 593 passed + 1 skipped, 91.34% coverage.
+- Done when: the fixture's every number matched the hand count on the first run. Real run `a0f7933c` (22 s, peak 767 MiB): 3,942 alarms → 81 incidents, compression 48.67, 0.29 false/day (= provisional M2), **root #1 86.2%** (50/58 multi-cell; #1-2 98.3%), merges 0%, **splits 63.4%** (26/41); backhaul 12/12 and site power 34/35 at #1, config push 4/8, congestion 0/3. Logged in `evals/results-log.md`.
+- `make validation-report` after the refactor reproduces its numbers (run `c3837fcb`: 41/57 at 0.29/day; z-score 37/57 at 0.86/day).
+- Reviewed: `/simplify` (4 reviewers): the pipeline moved into `correlation/` (Step 7/8 call the same code), run ID a parameter, alarm stamping shared with the job, `Numbers.grouping` required, `Counts.rates()` shared by Markdown and MLflow, shared `pct` / split note; skipped: avoiding the second telemetry build (would cost every tuning run memory; measured instead), a shared MLflow logging helper (two reports, different artifacts), moving `champion_scored` (two callers), a repo-wide CLI runner. `/code-review` medium: 2 important — fixed (the validation feature frame held during the evidence build; new files to stage), plus nits fixed (baseline now scored while the champion's code folder exists, matched compression named apart, LCA helper shared as `Index.common_ancestors`, `Numbers` keyword-only).
+
+**Decisions made:** `DECISIONS.md` 2026-11-29 (M3 Step 4).
+
+**Open items:**
+- Splits 63%: the 1-interval window (Step 6). Config push 4/8, congestion 0/3 at #1 (Step 5).
+
 ## 2026-11-29 — Milestone 3, step 3: root candidates and signature scoring
 
 **What was built (branch `m3/step-3-root-ranking`, from `main` after PR #17 was merged at the user's request):**

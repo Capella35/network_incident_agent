@@ -107,7 +107,7 @@ def rank(incident: Incident, alarms: Sequence[AlarmMessage], inputs: Inputs) -> 
         pl.col("cell_id").is_in(inputs.index.cells_under(incident.aggregation_node)),
     )
     case = _Case(incident, onsets, inputs.evidence, _stats(span), inputs.index, inputs.changes)
-    nodes = _candidate_nodes(incident, inputs.index)  # deepest first
+    nodes = inputs.index.common_ancestors(incident.affected_cells)  # deepest first
     # A stable sort: equal scores keep the deeper candidate first.
     candidates = sorted(
         (_candidate(n, case, inputs.settings) for n in nodes), key=lambda c: -c.score
@@ -134,12 +134,6 @@ def violations(top: Candidate, incident: Incident, inputs: Inputs) -> tuple[str,
         ):
             found.append(f"{fault.name} without a change event on an affected site by onset")
     return tuple(found)
-
-
-def _candidate_nodes(incident: Incident, index: Index) -> list[str]:
-    """The affected cells' lowest common ancestor and its ancestors, deepest first."""
-    first, *rest = (index.ancestors(c) for c in incident.affected_cells)
-    return [n for n in first if all(n in chain for chain in rest)]
 
 
 def _stats(span: pl.DataFrame) -> dict[str, _Stats]:
