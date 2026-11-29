@@ -11,7 +11,7 @@ The project lives in `~/Projects/network_incident_agent` (moved 2026-11-14). Kee
 Milan traffic replay + fault injector → **Kafka** (`telemetry.raw`) → **Spark Structured Streaming** (windowed features + promoted detector) → Kafka `alarms` → **correlator** (topology rules + graph ranking) → incident + root node → **XGBoost** classifier → **PostgreSQL** → **Grafana** (KPIs, health), **Streamlit** console (human approve/correct/close), **ops agent** (Groq API, read-only tools). **MLflow** tracks every model run, holds the registry, and runs the promotion gate. Everything starts with `docker compose up`. Full diagram and component table: `specs/00-overview.md`.
 
 ## Status and commands
-Milestone 1 done (2026-11-19 → 2026-11-22); Milestone 2 done (2026-11-23 → 2026-11-28; `specs/milestones/milestone-2.md`). Milestone 3 (correlation + root cause) next; its plan is not written yet. Python 3.11, managed with `uv`; exact versions pinned in `uv.lock` (never edit it by hand; use `uv add`).
+Milestone 1 done (2026-11-19 → 2026-11-22); Milestone 2 done (2026-11-23 → 2026-11-28; `specs/milestones/milestone-2.md`). Milestone 3 (correlation + root cause) in progress (`specs/milestones/milestone-3.md`; Steps 0–1 done 2026-11-29). Python 3.11, managed with `uv`; exact versions pinned in `uv.lock` (never edit it by hand; use `uv add`).
 
 | Task | Command |
 |---|---|
@@ -51,7 +51,7 @@ Milestone 1 done (2026-11-19 → 2026-11-22); Milestone 2 done (2026-11-23 → 2
 
 Host ports, all on `127.0.0.1`: Postgres 5433 (5432 is often taken by a local Postgres), MLflow 5001, Grafana 3000 (user `admin`), Kafka 9092.
 
-Planned, not built yet: Milestone 3 and everything after (correlation, classifier, console, agent). Don't claim it works until it exists.
+Planned, not built yet: the rest of Milestone 3 (grouping, ranking, streaming correlator; `src/correlation/` has only its config so far) and everything after (classifier, console, agent). Don't claim it works until it exists.
 
 **Laptop limit:** 8 GB RAM total. Keep containers memory-capped; Spark runs only under its Compose profile.
 

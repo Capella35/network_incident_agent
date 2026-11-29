@@ -37,6 +37,17 @@ RULES = (
     # detectors, correlator, classifier, and agent get telemetry via `replay.telemetry_for`,
     # which returns rows and counts, never the faults.
     Rule("producer.injector", allowed_in=("producer", "evaluation"), why="Rule 6"),
+    # Beyond tuning and promotion (which get numbers back), nothing reaches evaluation/ at all,
+    # not even through a helper: incidents open only from detector output, and the classifier,
+    # agent and console never see it. Modules, not all of models/: the job imports models/, so a
+    # new import there is reported where it is made. (The injector rule above stays direct: the
+    # correlator's offline evidence comes from `replay.telemetry_for`, which uses it.)
+    Rule(
+        "evaluation",
+        allowed_in=("evaluation", "models.tune", "models.promote", "models.ensemble"),
+        why="Rule 6",
+        transitive=True,
+    ),
 )
 
 
@@ -172,7 +183,9 @@ def test_planted_violations_are_caught(tmp_path: Path) -> None:
     _plant(tmp_path, "producer/replay.py", "from producer import injector\n")  # allowed
     assert violations(tmp_path) == [
         "agent.tools imports evaluation.ground_truth (Rule 6)",
+        "agent.tools imports evaluation (Rule 6)",
         "models.detector imports evaluation.ground_truth (Rule 6)",
+        "models.detector imports evaluation (Rule 6)",
         "models.tune imports producer.injector (Rule 6)",
         "producer.injector imports common.domain.signatures (Rule 15)",
         "producer.other imports common.domain.signatures (Rule 15)",
@@ -188,6 +201,30 @@ def test_signatures_reached_through_a_helper_are_caught(tmp_path: Path) -> None:
     _plant(tmp_path, "evaluation/metrics.py", "from evaluation import ground_truth\n")
     assert violations(tmp_path) == [  # tune -> metrics -> ground_truth is allowed (direct only)
         "producer.injector imports common.domain.signatures (Rule 15)",
+    ]
+
+
+def test_correlator_reaching_evaluation_or_the_injector_is_caught(tmp_path: Path) -> None:
+    _plant(tmp_path, "correlation/rank.py", "from evaluation.report import score\n")
+    _plant(tmp_path, "correlation/group.py", "from common import fault_view\n")
+    _plant(tmp_path, "common/fault_view.py", "from evaluation import matching\n")
+    _plant(tmp_path, "correlation/faults.py", "from producer.injector import schedule\n")
+    _plant(tmp_path, "correlation/evidence.py", "from producer.replay import telemetry_for\n")  # ok
+    _plant(tmp_path, "producer/replay.py", "from producer import injector\n")
+    _plant(tmp_path, "agent/tools.py", "from evaluation import report\n")
+    _plant(tmp_path, "models/tune.py", "from evaluation.report import score\n")  # allowed
+    _plant(tmp_path, "models/tracking.py", "from evaluation import report\n")
+    _plant(tmp_path, "correlation/correlation.yaml", "faults: ground_truth/validation.parquet\n")
+    assert violations(tmp_path) == [
+        "agent.tools imports evaluation (Rule 6)",
+        "common.fault_view imports evaluation (Rule 6)",
+        "correlation.faults imports producer.injector (Rule 6)",
+        "correlation.group imports evaluation (Rule 6)",  # through common.fault_view
+        "correlation.rank imports evaluation (Rule 6)",
+        "models.tracking imports evaluation (Rule 6)",
+    ]
+    assert name_violations(tmp_path) == [
+        "correlation/correlation.yaml mentions 'ground_truth' (Rule 6)",
     ]
 
 

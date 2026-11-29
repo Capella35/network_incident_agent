@@ -1,0 +1,52 @@
+-- Milestone 3, step 1. Incidents opened by the correlator (src/correlation/) from detector
+-- alarms only, never from ground truth (Rule 6), with their ranked root candidates in the
+-- SYNTHETIC topology. Only the fields M3 fills (specs/04-correlation.md, incident record):
+-- labels, report text, agent draft, human status and audit trail come with their milestones.
+-- Idempotent: runs on a fresh volume (docker-entrypoint-initdb.d) and via `make db-migrate`.
+
+\set ON_ERROR_STOP on
+
+CREATE TABLE IF NOT EXISTS incidents (
+    incident_id            text        PRIMARY KEY,  -- INC-<uuid5 of run, first alarm, correlator>
+    replay_run_id          text        NOT NULL,
+    -- Data time (interval starts), not wall time, so offline and streaming correlation agree.
+    opened_at              timestamptz NOT NULL,     -- the first alarm's interval
+    updated_at             timestamptz NOT NULL CHECK (updated_at >= opened_at),  -- latest change
+    settled                boolean     NOT NULL,     -- takes no more alarms (not the human status)
+    affected_cells         text[]      NOT NULL CHECK (cardinality(affected_cells) > 0),
+    root_node_id           text        NOT NULL,     -- the top-ranked candidate
+    root_node_level        text        NOT NULL,     -- its topology level (common.domain)
+    -- Ranked, best first: [{"node_id", "score", "signature"}, ...]
+    root_candidates        jsonb       NOT NULL CHECK (jsonb_typeof(root_candidates) = 'array'),
+    -- The root is candidate #1. Not `=`: an empty list or a missing node_id gives NULL, which a
+    -- CHECK lets through.
+    CHECK (root_node_id IS NOT DISTINCT FROM root_candidates -> 0 ->> 'node_id'),
+    constraint_violations  text[]      NOT NULL DEFAULT '{}',  -- recorded, never hidden
+    detector_model_version text        NOT NULL,     -- e.g. detector/1
+    correlator_version     text        NOT NULL,
+    stored_at              timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (incident_id, correlator_version)  -- the target of incident_alarms' foreign key
+);
+CREATE INDEX IF NOT EXISTS incidents_run_opened_idx ON incidents (replay_run_id, opened_at);
+
+-- Each alarm is in one incident per correlator version (incident IDs include the version, so
+-- a re-run under a new version keeps the old incidents). No foreign key to alarms: the
+-- detector sends an alarm to Kafka before it stores it in Postgres (src/streaming/job.py),
+-- so the correlator can see it first.
+CREATE TABLE IF NOT EXISTS incident_alarms (
+    incident_id        text NOT NULL,
+    correlator_version text NOT NULL,
+    alarm_id           text NOT NULL,
+    PRIMARY KEY (incident_id, alarm_id),
+    UNIQUE (alarm_id, correlator_version),
+    FOREIGN KEY (incident_id, correlator_version)
+        REFERENCES incidents (incident_id, correlator_version)
+);
+
+COMMENT ON TABLE incidents IS
+    'Correlator incidents from detector alarms; topology SYNTHETIC, faults on injected replays SYNTHETIC.';
+
+-- An open incident changes as alarms join and when it settles; nothing deletes incidents.
+GRANT SELECT, INSERT, UPDATE ON incidents TO pipeline_writer;
+GRANT SELECT, INSERT ON incident_alarms TO pipeline_writer;
+GRANT SELECT ON incidents, incident_alarms TO readonly;
