@@ -11,7 +11,7 @@ The project lives in `~/Projects/network_incident_agent` (moved 2026-11-14). Kee
 Milan traffic replay + fault injector → **Kafka** (`telemetry.raw`) → **Spark Structured Streaming** (windowed features + promoted detector) → Kafka `alarms` → **correlator** (topology rules + graph ranking) → incident + root node → **XGBoost** classifier → **PostgreSQL** → **Grafana** (KPIs, health), **Streamlit** console (human approve/correct/close), **ops agent** (Groq API, read-only tools). **MLflow** tracks every model run, holds the registry, and runs the promotion gate. Everything starts with `docker compose up`. Full diagram and component table: `specs/00-overview.md`.
 
 ## Status and commands
-Milestone 1 done (2026-11-19 → 2026-11-22); Milestone 2 done (2026-11-23 → 2026-11-28; `specs/milestones/milestone-2.md`). Milestone 3 done (2026-11-28 → 2026-11-29; `specs/milestones/milestone-3.md`). Milestone 4 (classifier + console) not planned yet. Python 3.11, managed with `uv`; exact versions pinned in `uv.lock` (never edit it by hand; use `uv add`).
+Milestone 1 done (2026-11-19 → 2026-11-22); Milestone 2 done (2026-11-23 → 2026-11-28; `specs/milestones/milestone-2.md`). Milestone 3 done (2026-11-28 → 2026-11-29; `specs/milestones/milestone-3.md`). Milestone 4 (classifier + console) in progress (`specs/milestones/milestone-4.md`; plan confirmed and Step 1 done 2026-11-29). Python 3.11, managed with `uv`; exact versions pinned in `uv.lock` (never edit it by hand; use `uv add`).
 
 | Task | Command |
 |---|---|
@@ -39,7 +39,7 @@ Milestone 1 done (2026-11-19 → 2026-11-22); Milestone 2 done (2026-11-23 → 2
 | **Milestone 2 validation report:** the registered champion vs the latest tuned z-score study on the validation weeks, overall and per fault type; one MLflow run in `detector-evaluation` (stack running) | `make validation-report` |
 | Start / stop the local stack (Kafka, Postgres, MLflow, Grafana); needs `.env` | `make up` / `make down` (`make ps`, `make logs`) |
 | Load the synthetic topology into Postgres | `make db-topology` |
-| Apply schema changes after `001_init.sql` to the running database (idempotent) | `make db-migrate` |
+| Create missing DB roles and set their passwords (`infra/db/000_roles.sh`), then apply schema changes after `001_init.sql` to the running database (idempotent) | `make db-migrate` |
 | Integration tests against the running stack (not in CI) | `make test-integration` |
 | One-off Spark smoke job in the detector image | `make spark-smoke` |
 | Start / stop the Spark detector job on `detector@champion` (Spark profile; Kafka `telemetry.raw` → alarms to Kafka `alarms` + Postgres; stack running) | `make detect` / `make detect-stop` |

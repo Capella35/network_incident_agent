@@ -46,7 +46,9 @@ CREATE TABLE IF NOT EXISTS incident_alarms (
 COMMENT ON TABLE incidents IS
     'Correlator incidents from detector alarms; topology SYNTHETIC, faults on injected replays SYNTHETIC.';
 
--- An open incident changes as alarms join and when it settles; nothing deletes incidents.
-GRANT SELECT, INSERT, UPDATE ON incidents TO pipeline_writer;
+-- Nothing deletes incidents. The pipeline's INSERT and UPDATE on `incidents` are column grants in
+-- 008_human_gate.sql (never status or the human fields), the only write grants it has there:
+-- a table-wide grant here would reopen them on every `make db-migrate` until 008 runs.
+GRANT SELECT ON incidents TO pipeline_writer;
 GRANT SELECT, INSERT ON incident_alarms TO pipeline_writer;
 GRANT SELECT ON incidents, incident_alarms TO readonly;

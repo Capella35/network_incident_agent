@@ -8,9 +8,11 @@ from typing import Any, Protocol
 
 import psycopg
 import pytest
+from psycopg.types.json import Jsonb
 
 from common import kafka
 from common.db import DbConfigError, DbSettings, Role
+from common.domain import load_domain
 from producer import replay
 
 ck = pytest.importorskip("confluent_kafka")
@@ -80,12 +82,50 @@ def consume(topic: str, expected: int, max_wait_s: int = 60) -> list[tuple[int, 
     return got
 
 
+# What Postgres raises for a write a role may not make (readonly also runs read-only transactions).
+REFUSED = (psycopg.errors.InsufficientPrivilege, psycopg.errors.ReadOnlySqlTransaction)
+
+
+def settings_for(role: Role) -> DbSettings:
+    """The stack's connection settings for `role`; skips the test without credentials."""
+    try:
+        return DbSettings.from_env(role)
+    except DbConfigError as exc:
+        pytest.skip(f"stack credentials not in the environment: {exc}")
+
+
 @pytest.fixture
 def writer_conn() -> Iterator[psycopg.Connection[Any]]:
     """A `pipeline_writer` connection; tests wrap writes in a transaction they roll back."""
-    try:
-        settings = DbSettings.from_env(Role.PIPELINE_WRITER)
-    except DbConfigError as exc:
-        pytest.skip(f"stack credentials not in the environment: {exc}")
-    with settings.connect() as conn:
+    with settings_for(Role.PIPELINE_WRITER).connect() as conn:
         yield conn
+
+
+_INSERT_INCIDENT = (
+    "INSERT INTO incidents (incident_id, replay_run_id, opened_at, updated_at, settled,"
+    " affected_cells, root_node_id, root_node_level, root_candidates, detector_model_version,"
+    " correlator_version) VALUES (%s, %s, '2013-12-03 10:00+00', '2013-12-03 10:20+00', false,"
+    " %s, %s, %s, %s, 'detector/1', %s)"
+)
+
+
+def incident_id() -> str:
+    return load_domain().entity("Incident").make_id(uuid=uuid.uuid4())
+
+
+def ranked(*nodes: str) -> list[dict[str, Any]]:
+    """Root candidates in `nodes` order, as the correlator stores them."""
+    return [{"node_id": n, "score": 1.0, "signature": None} for n in nodes]
+
+
+def insert_incident(
+    conn: psycopg.Connection[Any], *, root: str, candidates: list[dict[str, Any]], version: str
+) -> str:
+    """Insert a test incident of a fresh run as the pipeline does (the caller rolls it back)."""
+    new_id = incident_id()
+    level = load_domain().topology_types()[0].name
+    conn.execute(
+        _INSERT_INCIDENT,
+        (new_id, unique("run"), ["c1", "c2"], root, level, Jsonb(candidates), version),
+    )
+    return new_id

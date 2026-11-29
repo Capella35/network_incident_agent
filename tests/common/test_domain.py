@@ -174,3 +174,35 @@ def test_severity_orders_by_rank_not_alphabet() -> None:
 def test_list_shaped_section_is_a_clear_error() -> None:
     with pytest.raises(ValueError, match="must be a mapping"):
         parse_named({"faults": [{"name": "cell_outage"}]}, "faults", Fault)
+
+
+def test_lifecycle_follows_the_human_gate_diagram() -> None:
+    life = load_domain().lifecycle
+    assert life.initial == "open"
+    moves = {name: (set(a.from_), a.to) for name, a in life.actions.items()}
+    assert moves == {
+        "approve": ({"open", "corrected"}, "approved"),
+        "correct": ({"open", "corrected"}, "corrected"),
+        "close": ({"approved"}, "closed"),
+        "escalate": ({"open"}, "escalated"),
+    }  # closed and escalated are final in v1
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "match"),
+    [
+        ("to: closed}", "to: archived}", "unknown states"),
+        (
+            "states: [open, approved, corrected, closed, escalated]",
+            "states: [open, approved, corrected, closed, escalated, open]",
+            "duplicate states",
+        ),
+        ("  escalate: {from: [open], to: escalated}\n", "", "no action leads to"),
+        ("initial: open", "initial: draft", "unknown states"),
+        ("  approve: {from:", "  approve: {name: x, from:", "must not set 'name'"),
+    ],
+)
+def test_rejects_bad_lifecycle(domain_copy: Path, old: str, new: str, match: str) -> None:
+    replace_once(domain_copy / "lifecycle.yaml", old, new)
+    with pytest.raises(DomainError, match=match):
+        load_domain_from(domain_copy)
