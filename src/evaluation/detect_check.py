@@ -46,7 +46,7 @@ from common.db import DbConfigError, DbSettings, Role, insert_into
 from evaluation import metrics, report
 from models import cli
 from producer import milan, replay
-from streaming import job, offline, scoring
+from streaming import features, job, offline, scoring
 
 if TYPE_CHECKING:
     from mlflow import MlflowClient
@@ -177,7 +177,11 @@ def _replay(data_dir: Path, producer: Any, days: list[date], run: str, *, inject
         days[-1],
         producer,
         replay.Pacer(speed=0),
-        options=replay.ReplayOptions(replay_run_id=run, inject=inject),
+        # The injected days' change events go to Postgres, as `make replay --inject` logs them:
+        # the streaming correlator reads them there.
+        options=replay.ReplayOptions(
+            replay_run_id=run, inject=inject, log_changes=replay.postgres_change_logger
+        ),
     )
     if summary.failed or summary.dead_lettered or summary.delivered != summary.sent:
         raise CheckError(
@@ -185,6 +189,31 @@ def _replay(data_dir: Path, producer: Any, days: list[date], run: str, *, inject
             f"{summary.delivered}, failed {summary.failed}, dead-lettered {summary.dead_lettered}"
         )
     return summary.sent
+
+
+def replay_day(
+    data_dir: Path,
+    checkpoint: Path,
+    day: date,
+    cfg: features.Config,
+    *,
+    prefix: str,
+    timeout_s: float,
+) -> str:
+    """Replay a validation `day` after its history (`plan`) under a new run ID `<prefix>-<day>-
+    <hex>`, then wait until the detector job has committed past it; returns the run ID. Raises
+    CheckError (a failed row, a gap in the history, the job not catching up)."""
+    from confluent_kafka import Producer as KafkaProducer
+
+    splits.require(day, splits.Split.VALIDATION)  # Rule 7
+    steps = plan(day, offline.history_days(data_dir, day, cfg))
+    run = f"{prefix}-{day}-{uuid.uuid4().hex[:8]}"
+    producer = KafkaProducer(replay.kafka_config(kafka.bootstrap_servers()))
+    sent = _replay(data_dir, producer, steps.clean, run, inject=False)
+    sent += _replay(data_dir, producer, steps.injected, run, inject=True)
+    log.info("replayed %d rows as %s; waiting for the detector", sent, run)
+    wait_for_stream(checkpoint, job.topic_end_offsets(), timeout_s)
+    return run
 
 
 def _render_result(result: metrics.Result, day: date) -> str:
@@ -224,20 +253,13 @@ def run_check(
     data_dir: Path, checkpoint: Path, day: date, scorer: scoring.Scorer, *, timeout_s: float
 ) -> Report:
     """`checkpoint`: the detector job's (read-only)."""
-    from confluent_kafka import Producer as KafkaProducer
-
-    splits.require(day, splits.Split.VALIDATION)  # Rule 7
-    steps = plan(day, offline.history_days(data_dir, day, scorer.spec.config))
-    run = f"detect-check-{day}-{uuid.uuid4().hex[:8]}"
-    producer = KafkaProducer(replay.kafka_config(kafka.bootstrap_servers()))
-    sent = _replay(data_dir, producer, steps.clean, run, inject=False)
-    sent += _replay(data_dir, producer, steps.injected, run, inject=True)
-    log.info("replayed %d rows as %s; waiting for the detector", sent, run)
-    wait_for_stream(checkpoint, job.topic_end_offsets(), timeout_s)
+    run = replay_day(
+        data_dir, checkpoint, day, scorer.spec.config, prefix="detect-check", timeout_s=timeout_s
+    )
     with DbSettings.from_env(Role.READONLY).connect() as conn:
         streamed = streamed_alarms(conn, run, day)
     # Loaded only now, the same rule as the replay's, so it never sits beside the replay's copy.
-    rows = offline.telemetry_with_history(data_dir, [day], inject=True).rows
+    rows = offline.telemetry_with_history(data_dir, [day], inject=True, cfg=scorer.spec.config).rows
     frame = offline.features_of(rows, [day], scorer.spec.reference, scorer.spec.config)
     offline_ = scorer.alarms(frame, run)
     differences = compare(streamed, offline_)

@@ -372,7 +372,7 @@ def run(
     return send(items, producer, summary, pacer)
 
 
-def _postgres_change_logger(run_id: str, events: Sequence[ChangeEvent]) -> None:
+def postgres_change_logger(run_id: str, events: Sequence[ChangeEvent]) -> None:
     with DbSettings.from_env(Role.PIPELINE_WRITER).connect() as conn:
         injector.write_change_events(conn, run_id, events)
 
@@ -408,7 +408,7 @@ def main(argv: list[str] | None = None) -> int:
         replay_run_id=args.run_id,
         final_eval=args.final_eval,
         inject=args.inject,
-        log_changes=_postgres_change_logger,
+        log_changes=postgres_change_logger,
     )
     try:
         summary = run(

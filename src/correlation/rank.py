@@ -16,6 +16,7 @@ classifier's (M4). Predicates read `evidence.COLUMNS` over the incident's span.
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import math
 from collections.abc import Callable, Sequence
@@ -142,6 +143,9 @@ def rank(incident: Incident, alarms: Sequence[AlarmMessage], inputs: Inputs) -> 
     onsets: dict[str, datetime] = {}
     for a in sorted(alarms, key=lambda a: a.interval_start):
         onsets.setdefault(a.cell_id, a.interval_start)
+    # A fixed row order: a mean over a group (`_degradation_after_change`) adds floats in row
+    # order, and offline and streaming rows arrive in different orders (exact parity, Step 8).
+    inputs = dataclasses.replace(inputs, evidence=inputs.evidence.sort("interval_start", "cell_id"))
     span = inputs.evidence.filter(
         pl.col("interval_start").is_between(incident.opened_at, incident.updated_at),
         pl.col("cell_id").is_in(inputs.index.cells_under(incident.aggregation_node)),
