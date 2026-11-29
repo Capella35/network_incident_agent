@@ -20,20 +20,20 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import signal
 import sys
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal, Protocol
+from typing import Any, Protocol
 
 import psycopg
 from confluent_kafka import KafkaError, KafkaException
 from psycopg import sql
 from pydantic import ValidationError
 
-from common import kafka, telemetry
+from common import kafka, process, telemetry
 from common.db import DbConfigError, DbSettings, Role, insert_into
+from common.kafka import Consumer, Message
 from common.telemetry import TelemetryMessage
 
 log = logging.getLogger("producer.sink")
@@ -51,21 +51,6 @@ class SinkError(RuntimeError):
 
 
 # --- Kafka-side protocols (fakes in unit tests) --------------------------------------------
-
-
-class Message(Protocol):
-    def error(self) -> Any: ...
-    def value(self) -> bytes | None: ...
-    def key(self) -> bytes | None: ...
-    def topic(self) -> str | None: ...
-    def partition(self) -> int | None: ...
-    def offset(self) -> int | None: ...
-
-
-class Consumer(Protocol):
-    def consume(self, num_messages: int, timeout: float) -> Sequence[Message]: ...
-    def commit(self, *, asynchronous: Literal[False]) -> object: ...
-    def close(self) -> None: ...
 
 
 class Writer(Protocol):
@@ -317,15 +302,7 @@ def main(argv: list[str] | None = None) -> int:
     from confluent_kafka import Consumer as KafkaConsumer
     from confluent_kafka import Producer as KafkaProducer
 
-    stopping = False
-
-    def request_stop(signum: int, _frame: object) -> None:
-        nonlocal stopping
-        log.info("signal %d: finishing the current batch, then stopping", signum)
-        stopping = True
-
-    signal.signal(signal.SIGTERM, request_stop)
-    signal.signal(signal.SIGINT, request_stop)
+    stopping = process.stop_on_signals(log)
 
     bootstrap = kafka.bootstrap_servers()
     consumer = KafkaConsumer(consumer_config(bootstrap, args.group_id))
@@ -337,7 +314,7 @@ def main(argv: list[str] | None = None) -> int:
                 PgWriter(conn),
                 KafkaProducer(kafka.producer_config(bootstrap, client_id="telemetry-sink-dlq")),
                 LoopSettings(batch_size=args.batch_size, idle_exit=args.idle_exit),
-                stop=lambda: stopping,
+                stop=stopping,
             )
     except (psycopg.OperationalError, SinkError) as exc:
         log.error("%s (uncommitted messages will be re-delivered on the next start)", exc)

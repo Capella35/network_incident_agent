@@ -186,7 +186,8 @@ services:
       GF_NEWS_NEWS_FEED_ENABLED: "false"
       # Go runtime: collect garbage before the container limit, not after (2026-11-22: at 384m
       # with no GOMEMLIMIT, Grafana was OOM-killed 3 times while the dashboard was in use).
-      GOMEMLIMIT: 480MiB
+      # ~100 MiB under the 512m limit for non-heap memory (was 480 of 640).
+      GOMEMLIMIT: 400MiB
       # Only the PostgreSQL data source is used. Each other backend plugin ran as its own
       # process (~25-35 MB each, ~380 MB in total), and the preinstalled apps run background work.
       GF_PLUGINS_PREINSTALL_DISABLED: "true"
@@ -210,7 +211,8 @@ services:
       start_period: 20s
     deploy:
       resources:
-        limits: { memory: 640m }
+        # 640 -> 512 MiB for the correlator (M3 Step 7, the user's choice): peak ~405 MiB.
+        limits: { memory: 512m }
 
   # The Spark detector job (milestone 2, step 8; src/streaming/job.py). Off by default: only
   # under the `spark` profile (make detect / make spark-smoke). Built from infra/spark/Dockerfile.
@@ -257,6 +259,43 @@ services:
     deploy:
       resources:
         limits: { memory: 1536m }
+
+  # The streaming correlator (milestone 3, step 7; src/correlation/service.py): Kafka `alarms` ->
+  # incidents in Postgres. Plain Python in the detector image (the same pinned libraries and the
+  # same champion copy for the fitted reference); no ports. Under the `spark` profile with the
+  # detector it follows (make correlate).
+  correlator:
+    <<: *base
+    restart: on-failure:3
+    build: *detector-build  # so `make correlate` (up --build) rebuilds the shared image
+    image: *detector-image
+    profiles: ["spark"]
+    entrypoint: ["python", "-m", "correlation.service"]
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      mlflow:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_DISABLE_AGENT_HINT: "1"
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:-netops}
+      PIPELINE_WRITER_PASSWORD: ${PIPELINE_WRITER_PASSWORD:?set PIPELINE_WRITER_PASSWORD in .env}
+      READONLY_PASSWORD: ${READONLY_PASSWORD:?set READONLY_PASSWORD in .env}
+      POLARS_MAX_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      MALLOC_ARENA_MAX: "2"
+    volumes:
+      - model-cache:/models-cache
+    deploy:
+      resources:
+        limits: { memory: 384m }  # R1; Grafana gave 128 MiB (above)
 
   # Milestone 2 step 9 (make detect-check): the parity check, one-off, in the detector image, so
   # the offline side runs the same code and libraries as the job. Reads data/ (read-only: the

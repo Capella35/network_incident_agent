@@ -11,7 +11,7 @@ The project lives in `~/Projects/network_incident_agent` (moved 2026-11-14). Kee
 Milan traffic replay + fault injector → **Kafka** (`telemetry.raw`) → **Spark Structured Streaming** (windowed features + promoted detector) → Kafka `alarms` → **correlator** (topology rules + graph ranking) → incident + root node → **XGBoost** classifier → **PostgreSQL** → **Grafana** (KPIs, health), **Streamlit** console (human approve/correct/close), **ops agent** (Groq API, read-only tools). **MLflow** tracks every model run, holds the registry, and runs the promotion gate. Everything starts with `docker compose up`. Full diagram and component table: `specs/00-overview.md`.
 
 ## Status and commands
-Milestone 1 done (2026-11-19 → 2026-11-22); Milestone 2 done (2026-11-23 → 2026-11-28; `specs/milestones/milestone-2.md`). Milestone 3 (correlation + root cause) in progress (`specs/milestones/milestone-3.md`; Steps 0–6 done 2026-11-29). Python 3.11, managed with `uv`; exact versions pinned in `uv.lock` (never edit it by hand; use `uv add`).
+Milestone 1 done (2026-11-19 → 2026-11-22); Milestone 2 done (2026-11-23 → 2026-11-28; `specs/milestones/milestone-2.md`). Milestone 3 (correlation + root cause) in progress (`specs/milestones/milestone-3.md`; Steps 0–7 done 2026-11-29). Python 3.11, managed with `uv`; exact versions pinned in `uv.lock` (never edit it by hand; use `uv add`).
 
 | Task | Command |
 |---|---|
@@ -43,6 +43,7 @@ Milestone 1 done (2026-11-19 → 2026-11-22); Milestone 2 done (2026-11-23 → 2
 | Integration tests against the running stack (not in CI) | `make test-integration` |
 | One-off Spark smoke job in the detector image | `make spark-smoke` |
 | Start / stop the Spark detector job on `detector@champion` (Spark profile; Kafka `telemetry.raw` → alarms to Kafka `alarms` + Postgres; stack running) | `make detect` / `make detect-stop` |
+| Start / stop the streaming correlator (Kafka `alarms` → Postgres `incidents` / `incident_alarms`; writes an incident once final; needs `make detect` and `make sink`; state rebuilt from Postgres on start) | `make correlate` / `make correlate-stop` |
 | Remove the detector job and its checkpoint (needed after a promotion or a state-layout change: the checkpoint is pinned to both; the job then re-scores the whole topic, ~18 min for ~1.26M rows on 2026-11-28) | `make detect-reset` |
 | Milestone 2 Definition of done: replay a validation day, streamed alarms == offline scoring with the detector version the job pinned (IDs, exact scores, report); in the detector image; `make detect` running; stores the day's totals in `detection_reports` for Grafana | `make detect-check ARGS="--day 2013-12-03"` |
 | Remove caches and logs; with the stack up also MLflow runs beyond `models/retention.yaml` (registered and `evals/results-log.md`-cited runs kept; then `mlflow gc`, permanent) and, if the detector is stopped, its checkpoint and local champion copies | `make clean` (`make clean-plan` lists the runs first) |
@@ -53,7 +54,7 @@ Milestone 1 done (2026-11-19 → 2026-11-22); Milestone 2 done (2026-11-23 → 2
 
 Host ports, all on `127.0.0.1`: Postgres 5433 (5432 is often taken by a local Postgres), MLflow 5001, Grafana 3000 (user `admin`), Kafka 9092.
 
-Planned, not built yet: the rest of Milestone 3 (streaming correlator, parity, dashboard, close-out) and everything after (classifier, console, agent). Don't claim it works until it exists.
+Planned, not built yet: the rest of Milestone 3 (parity check, dashboard, close-out) and everything after (classifier, console, agent). Don't claim it works until it exists.
 
 **Laptop limit:** 8 GB RAM total. Keep containers memory-capped; Spark runs only under its Compose profile.
 

@@ -1,6 +1,7 @@
-"""The correlator end to end: alarms -> incidents (`group`) -> ranked roots (`rank`). One
-function for every caller (the offline report and tuning, and the streaming service, M3 Step 7),
-so their incidents can only differ by their input."""
+"""The correlator end to end, offline: alarms -> incidents (`group`) -> ranked roots (`rank`),
+for the report and tuning. The streaming service (`correlation.service`) calls the same `group`
+and `rank`, but ranks only final incidents, each with its own evidence window; Step 8's parity
+check proves both give the same incidents (`DECISIONS.md` 2026-11-29, M3 Step 7)."""
 
 from __future__ import annotations
 

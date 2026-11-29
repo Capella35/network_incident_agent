@@ -1,0 +1,21 @@
+# Streaming correlator settings (src/correlation/service.py; milestone 3, step 7). Grouping and
+# scoring settings are correlation.yaml's: the service and the offline report share them.
+version: 1
+
+# An incident is written once it is settled at the watermark: the run's latest alarm interval
+# minus this many intervals. Alarms reach the correlator out of order: during a fast replay one
+# Kafka partition ran ~1 day of data behind another (M2 Step 9), so the margin is a day. A live
+# feed (no replay skew) could use far less.
+lateness_intervals: 144
+
+# A run whose alarms and the detector have both been quiet this long (wall seconds) is finished:
+# every incident is written at the run's last telemetry interval, settled or not. Alarms that
+# arrive for it later start new incidents.
+idle_flush_seconds: 60
+
+# An incident waits this long (wall seconds) for its evidence rows in telemetry_raw (the sink can
+# lag); then it is ranked with the rows present, and the gap is recorded as a violation.
+evidence_wait_seconds: 300
+
+batch_size: 200        # Kafka messages per poll
+poll_timeout_seconds: 1.0

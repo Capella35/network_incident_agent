@@ -67,11 +67,12 @@ Correlation is built **offline first and streamed second**, as detection was. Th
 - **Done when:** the grid table is in MLflow and `evals/results-log.md`, and the chosen config is committed with the reason.
 - **Result (2026-11-29):** met. Grid runs `9e6ec630` + `f260495b` (windows extended once at the user's choice); chosen **window 6, settle 6, weights 1/1/1** (`correlation/1-5f660d48`, `correlation.yaml`): root #1 94.7% of multi-cell incidents (per fault 93.5%), splits 63% → 29%, no merges, 0.29 false/day (validation, optimistic). Objective kept per incident (the user's choice), per-fault rate reported beside it.
 
-### Step 7 — Streaming correlator service (~2–3 h)
+### Step 7 — Streaming correlator service (~2–3 h) — *done 2026-11-29*
 - `correlation.service` + Compose service `correlator` (same Python image as the tools, pinned; memory-capped, ~256 MiB; ports none; `127.0.0.1` only if one is ever needed). Consumes Kafka `alarms`, keeps open incidents per replay run in memory, writes incidents and `incident_alarms` to Postgres as `pipeline_writer`, and commits Kafka offsets only after the database commit.
 - Evidence (streaming): fixed, parameterized queries on Postgres `telemetry_raw` and `change_events` for an incident's cells and window, as `readonly`. The sink must be running (`make sink`).
 - Restart: open incidents are rebuilt from Postgres (`settled = false`) and the uncommitted alarms are re-read; deterministic IDs and an upsert make the re-run harmless. `make correlate` / `make correlate-stop`; a heartbeat row per batch.
 - **Done when:** a replayed validation day gives incidents in Postgres, and SIGKILL plus restart mid-day gives the same incidents, each once.
+- **Result (2026-11-29):** met, on the final image: replayed validation days 2013-12-02..03 (run `step7-final-004135`, injected), SIGKILL at 701 of 1,448 alarms (0 incidents written), restart rebuilt all 1,448 pending alarms from Postgres; the stored incidents equal a from-scratch correlation of every stored alarm (6 = 6 IDs, same membership, same ranked candidates), each alarm once. Correlator 182 MiB of 384 (peak ~298 seen), 0 OOM. Design chosen by the user: an incident is written only once final (watermark of one day, or the run finished); 384 MiB taken from Grafana (`DECISIONS.md` 2026-11-29, M3 Step 7).
 
 ### Step 8 — Parity check (~1.5 h) — *the milestone's Done when*
 - `make correlate-check ARGS="--day 2013-12-03"`: replay the day (with its history, as `make detect-check` does), wait for the correlator to settle the day's incidents, and correlate the same streamed alarms offline. Compare incident IDs, alarm membership, root candidates and scores (exact), and constraint violations.
@@ -108,4 +109,4 @@ Fault-category, severity and team labels (the M4 classifier; the correlator only
 
 ## Status
 
-Plan confirmed by the user 2026-11-28. Step 0 closed 2026-11-29 with its Done when not met (92% of the detector's limit, accepted by the user; `DECISIONS.md` 2026-11-29). Steps 1–6 done 2026-11-29 (tuned: window 6, settle 6; root #1 94.7% on validation). Next: Step 7 (streaming correlator service).
+Plan confirmed by the user 2026-11-28. Step 0 closed 2026-11-29 with its Done when not met (92% of the detector's limit, accepted by the user; `DECISIONS.md` 2026-11-29). Steps 1–7 done 2026-11-29 (tuned: window 6, settle 6; root #1 94.7% on validation; streaming correlator restart-safe). Next: Step 8 (parity check).
