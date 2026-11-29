@@ -20,6 +20,32 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-11-29 — Milestone 3, step 9: dashboard and health
+
+**What was built (branch `m3/step-9-dashboard`, from `main` after PR #23 was merged at the user's request):**
+- `common.grafana`: dashboard *Correlation (milestone 3)* (`infra/grafana/dashboards/correlation.json`): alarm storm vs incidents per hour, alarms per incident per local day, incidents by root level, the run's incidents table; correlator health: uncorrelated alarms waiting (stat), the dead-correlator alert's state, latest heartbeats. Variables `run` and `version`.
+- Dead-correlator alert (`infra/grafana/provisioning/alerting/correlator.yaml`, one rule, `dead_correlator_minutes: 5` in `grafana.yaml`). Shared builders for both components: `_dead_rules`, `dead_title`, `_health_row`, `_runs_sql` (the detector's generated files are byte-identical).
+- `infra/db/007_correlator_alert.sql`: index `alarms (stored_at)` for the alert's per-minute query.
+- `correlation.service.serve`: a heartbeat also when Postgres confirms consumed alarms (after the commit check), so a beat follows every stored alarm.
+- `Makefile` `clean-stack`: keeps the checkpoint and champion copies while the detector **or** the correlator runs; removes the stopped correlator container before the `model-cache` volume.
+- Tests: `tests/common/test_grafana.py` (both rules parametrized, distinct groups/UIDs, the correlation dashboard's run/version filter, labels, Rule 6), `tests/correlation/test_service.py` (beat after the alarm is stored; beat when one alarm is stored and another never is), `tests/integration/test_grafana.py` (every generated dashboard's queries run through Grafana; the correlation panels have rows for the newest run; both rules provisioned and healthy).
+
+**Tests run and results:**
+- `make check`: 634 passed + 1 skipped, 90.12% coverage. `make test-integration`: 43 passed (30.6 s). A first run right after restarting the detector, correlator and Grafana had 1 timeout in the M1 network-KPI panel test (15 s limit; 156 s total); rerun alone it passed.
+- `make db-migrate`: 007 applied, then skipped as existing on a second run.
+- **Done when met:** through Grafana's API on run `correlate-check-2013-12-03-4510f991` / `correlation/1-5f660d48`: 20 hours with alarms, 6 with incidents opened; alarms per incident 235.7 (2013-12-02, 3 incidents) and 189.25 (2013-12-03, 4 incidents) = 1,464 alarms; root levels 4 aggregation node, 2 site, 1 cell; incidents table 7 rows; 0 min waiting; *Dead correlator* and *Dead detector* inactive, health ok. `make dashboards` again: identical bytes (sha1 `5b659e83`); the M1/M2 dashboards and the detector rule unchanged against `main`.
+- Stack: correlator rebuilt with the detector stopped (memory), 219 MiB of 384; detector 541 MiB after restart.
+- Guardrails touched: R1 pass (correlator under its cap), S4 pass (panels and alert on the readonly data source, tested), Rule 6 pass (no ground truth in panel SQL, tested), Rule 9 pass (SYNTHETIC labels), Rule 12 pass (no new ports).
+- Reviewed: `/simplify` (4 reviewers): index for the alert's query; the 10-min threshold replaced by a beat on confirmation (5 min); rule identity from the component, not the title; shared health row, runs query and run/version filter; health row placed below the data panels; typed and generator-derived tests. `/code-review` medium: 2 important fixed (`make clean` failed on the stopped correlator's container holding the volume; no beat if a consumed alarm is never stored) and 3 nits fixed (Done-when test skips a non-validation newest run; the dashboard says which range it opens on; the alert's known gap documented).
+- Note: `make -n clean-stack` executes its `$(MAKE)` line; it ran the running-services check (detector and correlator were up, so it only printed). Not used again.
+
+**Decisions made:** (also in DECISIONS.md)
+- One dashboard (data time + wall-clock health); one alert rule at 5 min with a beat on confirmation; `make clean` and the correlator.
+
+**Open items:**
+- Known gap: the dead-correlator alert fires on alarms stored while the correlator was never started (a detector-only session).
+- Step 10 (close-out).
+
 ## 2026-11-29 — Milestone 3, step 8: parity check (the milestone's Done when)
 
 **What was built (branch `m3/step-8-parity`, from `main` after PR #22 was merged at the user's request):**

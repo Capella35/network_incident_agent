@@ -79,10 +79,11 @@ Correlation is built **offline first and streamed second**, as detection was. Th
 - **Done when:** MATCH on a validation day; the check's numbers are recorded.
 - **Result (2026-11-29):** met on the final image: `make correlate-check ARGS="--day 2013-12-03"` → **MATCH**, run `correlate-check-2013-12-03-4510f991` (history 2013-11-26..12-01 clean, 2013-12-02..03 injected: 165,888 rows, 8 SYNTHETIC faults, 9 change events); 1,464 alarms → 7 streamed = 7 offline incidents, same IDs, sorted membership, ranked candidates with exact scores, and violations; correlator `correlation/1-5f660d48` (its heartbeat version checked), 172 MiB of 384, 0 OOM. Offline evidence comes from the data files, not `telemetry_raw`, so the check also proves the sink delivered the evidence. The run before it reported a MISMATCH that was the check's own bug (streamed alarm IDs not sorted), fixed and tested.
 
-### Step 9 — Dashboard and health (~1 h)
+### Step 9 — Dashboard and health (~1 h) — *done 2026-11-29*
 - Generated Grafana panels (`common.grafana`): **alarm storm vs incidents** (alarms and incidents per hour; compression ratio per day), incidents by root level, and correlator heartbeats. A dead-correlator alert like the detector's, only if it stays a one-rule addition.
 - `make clean` covers the correlator's state (nothing beyond Postgres rows and Kafka offsets is expected).
 - **Done when:** the panels show a replayed day, and `make dashboards` regenerates them unchanged.
+- **Result (2026-11-29):** met. Generated dashboard *Correlation (milestone 3)* (`correlation.json`) + the dead-correlator alert (`correlator.yaml`, one rule, 5 min like the detector's). Through Grafana's API on run `correlate-check-2013-12-03-4510f991` / `correlation/1-5f660d48`: 7 incidents; alarms per incident 235.7 (2013-12-02, 3 incidents) and 189.25 (2013-12-03, 4); root levels 4 aggregation node, 2 site, 1 cell; 0 min of uncorrelated alarms waiting; both alerts inactive and healthy. `make dashboards` twice: identical bytes, the M1/M2 files unchanged. The correlator now also beats when Postgres confirms consumed alarms (so a beat follows every stored alarm); `make clean` keeps the champion copies while the correlator runs and removes its stopped container before the volume (its only state is Postgres rows and Kafka offsets, both kept).
 
 ### Step 10 — Close-out (~1 h)
 - Re-check R1 (with the correlator), R3, S5, P4 and the Rule 6 boundary; record pass/fail in `BUILD_LOG.md`.
@@ -110,4 +111,4 @@ Fault-category, severity and team labels (the M4 classifier; the correlator only
 
 ## Status
 
-Plan confirmed by the user 2026-11-28. Step 0 closed 2026-11-29 with its Done when not met (92% of the detector's limit, accepted by the user; `DECISIONS.md` 2026-11-29). Steps 1–8 done 2026-11-29 (tuned: window 6, settle 6; root #1 94.7% on validation; streaming correlator restart-safe; streaming = offline parity MATCH, 7 = 7 incidents of 1,464 alarms). The milestone's Done when is met (parity Step 8 + the Step 4/6 report). Next: Step 9 (dashboard and health), then Step 10 (close-out).
+Plan confirmed by the user 2026-11-28. Step 0 closed 2026-11-29 with its Done when not met (92% of the detector's limit, accepted by the user; `DECISIONS.md` 2026-11-29). Steps 1–9 done 2026-11-29 (tuned: window 6, settle 6; root #1 94.7% on validation; streaming correlator restart-safe; streaming = offline parity MATCH, 7 = 7 incidents of 1,464 alarms). The milestone's Done when is met (parity Step 8 + the Step 4/6 report). Step 9: correlation dashboard + dead-correlator alert. Next: Step 10 (close-out).

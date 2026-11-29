@@ -15,7 +15,8 @@ from typing import Any
 
 import pytest
 
-from common import grafana
+from common import grafana, splits
+from producer import milan
 
 pytestmark = pytest.mark.integration
 
@@ -127,24 +128,78 @@ def test_panel_query_returns_stored_rows() -> None:
     assert all(v is not None and v >= 0 for _, _, v in points)
 
 
-@pytest.mark.parametrize("uid", [grafana.DETECTION_UID, grafana.DETECTOR_HEALTH_UID])
-def test_detection_dashboards_provisioned_and_their_queries_run(uid: str) -> None:
+VALIDATION_FROM, VALIDATION_TO = (
+    t.isoformat() for t in milan.window(splits.bounds()[splits.Split.VALIDATION])
+)
+
+
+def _panel_results(uid: str, run: str, version: str) -> dict[str, Any]:
+    """Each SQL target of the provisioned dashboard `uid`, run through Grafana for one run and
+    correlator version over the validation weeks: (panel title, refId) -> query result."""
     status, doc = _api(f"/api/dashboards/uid/{uid}")
     assert status == 200 and doc["meta"]["provisioned"] is True
+    out = {}
     for panel in doc["dashboard"]["panels"]:
         for target in panel.get("targets", []):
-            sql = target["rawSql"].replace("$run", "no-such-run")
-            status, result = _query(sql, "2013-12-01T00:00:00Z", "2013-12-16T00:00:00Z")
+            sql = target["rawSql"].replace("$run", run).replace("$version", version)
+            status, result = _query(sql, VALIDATION_FROM, VALIDATION_TO)
             assert status == 200, (panel["title"], result)
+            out[panel["title"], target["refId"]] = result
+    return out
 
 
-def test_dead_detector_rule_provisioned_and_healthy() -> None:
-    status, rule = _api(f"/api/v1/provisioning/alert-rules/{grafana.DEAD_DETECTOR_UID}")
+@pytest.mark.parametrize(
+    "uid", [grafana.DETECTION_UID, grafana.DETECTOR_HEALTH_UID, grafana.CORRELATION_UID]
+)
+def test_generated_dashboards_provisioned_and_their_queries_run(uid: str) -> None:
+    _panel_results(uid, "no-such-run", "no-such-version")
+
+
+def test_correlation_panels_show_the_latest_replayed_run() -> None:
+    """Milestone 3 Step 9's Done when: every data panel has rows for the newest run with
+    incidents (the health panels read wall-clock tables and are checked above)."""
+    status, runs = _query(grafana._INCIDENT_RUNS, "now-1h", "now")  # the dashboard's default
+    assert status == 200, runs
+    if not _rows(runs):
+        pytest.skip("no incidents: replay a day with make detect, sink and correlate running")
+    run = _rows(runs)[0][0]
+    status, versions = _query(grafana._VERSIONS.replace("$run", run), "now-1h", "now")
+    assert status == 200, versions
+    version = _rows(versions)[0][0]
+    status, inside = _query(
+        # as the panels do: the dashboard variable, substituted
+        "SELECT count(*) FROM incidents WHERE replay_run_id = '$run' "
+        "AND $__timeFilter(opened_at)".replace("$run", run),
+        VALIDATION_FROM,
+        VALIDATION_TO,
+    )
+    assert status == 200, inside
+    if not _rows(inside)[0][0]:
+        pytest.skip(f"the newest run {run} has no incidents on validation days: replay one")
+    results = _panel_results(grafana.CORRELATION_UID, run, version)
+    panels = grafana._correlation_panels()
+    titles = {p["title"] for p in panels}
+    data = {k: v for k, v in results.items() if k[0] in titles}
+    empty = [k for k, v in data.items() if not _rows(v)]
+    assert len(data) == sum(len(p["targets"]) for p in panels) and not empty, (run, version, empty)
+
+
+@pytest.mark.parametrize(
+    ("uid", "title", "sql"),
+    [
+        (grafana.DEAD_DETECTOR_UID, grafana.dead_title("detector"), grafana.UNSCORED_MINUTES_SQL),
+        (
+            grafana.DEAD_CORRELATOR_UID,
+            grafana.dead_title("correlator"),
+            grafana.UNCORRELATED_MINUTES_SQL,
+        ),
+    ],
+)
+def test_dead_component_rule_provisioned_and_healthy(uid: str, title: str, sql: str) -> None:
+    status, rule = _api(f"/api/v1/provisioning/alert-rules/{uid}")
     assert status == 200, rule
-    assert rule["data"][0]["model"]["rawSql"] == grafana.UNSCORED_MINUTES_SQL
+    assert rule["data"][0]["model"]["rawSql"] == sql
     status, rules = _api("/api/prometheus/grafana/api/v1/rules")
     assert status == 200
-    (found,) = [
-        r for g in rules["data"]["groups"] for r in g["rules"] if r["name"] == "Dead detector"
-    ]
+    (found,) = [r for g in rules["data"]["groups"] for r in g["rules"] if r["name"] == title]
     assert found["health"] in {"ok", "unknown"}, found  # "unknown" before its first evaluation

@@ -11,7 +11,7 @@ The project lives in `~/Projects/network_incident_agent` (moved 2026-11-14). Kee
 Milan traffic replay + fault injector → **Kafka** (`telemetry.raw`) → **Spark Structured Streaming** (windowed features + promoted detector) → Kafka `alarms` → **correlator** (topology rules + graph ranking) → incident + root node → **XGBoost** classifier → **PostgreSQL** → **Grafana** (KPIs, health), **Streamlit** console (human approve/correct/close), **ops agent** (Groq API, read-only tools). **MLflow** tracks every model run, holds the registry, and runs the promotion gate. Everything starts with `docker compose up`. Full diagram and component table: `specs/00-overview.md`.
 
 ## Status and commands
-Milestone 1 done (2026-11-19 → 2026-11-22); Milestone 2 done (2026-11-23 → 2026-11-28; `specs/milestones/milestone-2.md`). Milestone 3 (correlation + root cause) in progress (`specs/milestones/milestone-3.md`; Steps 0–8 done 2026-11-29). Python 3.11, managed with `uv`; exact versions pinned in `uv.lock` (never edit it by hand; use `uv add`).
+Milestone 1 done (2026-11-19 → 2026-11-22); Milestone 2 done (2026-11-23 → 2026-11-28; `specs/milestones/milestone-2.md`). Milestone 3 (correlation + root cause) in progress (`specs/milestones/milestone-3.md`; Steps 0–9 done 2026-11-29). Python 3.11, managed with `uv`; exact versions pinned in `uv.lock` (never edit it by hand; use `uv add`).
 
 | Task | Command |
 |---|---|
@@ -50,12 +50,12 @@ Milestone 1 done (2026-11-19 → 2026-11-22); Milestone 2 done (2026-11-23 → 2
 | Remove caches and logs; with the stack up also MLflow runs beyond `models/retention.yaml` (registered and `evals/results-log.md`-cited runs kept; then `mlflow gc`, permanent) and, if the detector is stopped, its checkpoint and local champion copies | `make clean` (`make clean-plan` lists the runs first) |
 | Replay processed days into Kafka `telemetry.raw` (stack running); `--inject` adds the days' split's SYNTHETIC faults and logs their change events | `make replay ARGS="--start 2013-11-04 [--end …] [--speed 0] [--run-id …] [--inject]"` |
 | Kafka `telemetry.raw` → Postgres `telemetry_raw` (runs until Ctrl-C) | `make sink` (`ARGS="--idle-exit 10"` to stop when drained) |
-| Regenerate Grafana dashboards (network KPIs, detection, detector health) and the dead-detector alert rule from `kpis.yaml` / `common/grafana.yaml` (never edit the JSON/YAML by hand; restart Grafana for a changed rule) | `make dashboards` |
+| Regenerate Grafana dashboards (network KPIs, detection, detector health, correlation) and the dead-detector / dead-correlator alert rules from `kpis.yaml` / `common/grafana.yaml` (never edit the JSON/YAML by hand; restart Grafana for a changed rule) | `make dashboards` |
 | Milestone 1 Definition of done: replay twice, compare Kafka key order + Postgres rows | `make replay-check ARGS="--start 2013-11-04 --end 2013-11-10"` |
 
 Host ports, all on `127.0.0.1`: Postgres 5433 (5432 is often taken by a local Postgres), MLflow 5001, Grafana 3000 (user `admin`), Kafka 9092.
 
-Planned, not built yet: the rest of Milestone 3 (dashboard, close-out) and everything after (classifier, console, agent). Don't claim it works until it exists.
+Planned, not built yet: the rest of Milestone 3 (close-out) and everything after (classifier, console, agent). Don't claim it works until it exists.
 
 **Laptop limit:** 8 GB RAM total. Keep containers memory-capped; Spark runs only under its Compose profile.
 

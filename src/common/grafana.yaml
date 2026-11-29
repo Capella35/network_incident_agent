@@ -6,6 +6,11 @@ version: 1
 # about a minute), while a live detector writes a heartbeat per micro-batch (trigger 10 s, at
 # most one local day of rows per batch), so a live one never leaves telemetry waiting this long.
 dead_detector_minutes: 5
+# Dead-correlator alert (milestone 3, step 9): alarms stored in Postgres with no correlator
+# heartbeat after them for this many minutes. The correlator beats on every batch with alarms,
+# every incident write, and every offset commit (once Postgres holds the alarms it consumed), so a
+# live one beats within about a second of each stored alarm (src/correlation/service.py).
+dead_correlator_minutes: 5
 # How often Grafana evaluates the rule, and how long it must hold before it fires.
 alert_every_seconds: 60
 alert_for_minutes: 1

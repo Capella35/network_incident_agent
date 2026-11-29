@@ -15,6 +15,10 @@ Milestone 2 (step 10): the dead-detector alert (`grafana.yaml`; specs/03-detecti
 health dashboard read `telemetry_raw.ingested_at` and `detector_heartbeats`; the detection
 dashboard reads `alarms`, and `detection_reports` (totals that `make detect-check` scored
 against the SYNTHETIC ground truth; Grafana never sees fault labels, Rule 6).
+
+Milestone 3 (step 9): the correlation dashboard reads `incidents` / `incident_alarms` (alarm
+storm vs incidents, compression, root levels) and `correlator_heartbeats`, with the
+dead-correlator alert beside it.
 """
 
 from __future__ import annotations
@@ -43,6 +47,8 @@ NETWORK_KPIS_UID = "netops-network-kpis"
 DETECTION_UID = "netops-detection"
 DETECTOR_HEALTH_UID = "netops-detector-health"
 DEAD_DETECTOR_UID = "netops-dead-detector"
+CORRELATION_UID = "netops-correlation"
+DEAD_CORRELATOR_UID = "netops-dead-correlator"
 FOLDER = "Network Incident Agent"  # provisioning/dashboards/netops.yaml
 
 # Which KPIs the milestone-1 panel shows (validated against kpis.yaml on build).
@@ -245,6 +251,7 @@ def network_kpis_dashboard() -> dict[str, Any]:
 
 class Health(FrozenModel):
     dead_detector_minutes: PositiveInt
+    dead_correlator_minutes: PositiveInt
     alert_every_seconds: PositiveInt
     alert_for_minutes: PositiveInt
 
@@ -267,42 +274,42 @@ UNSCORED_MINUTES_SQL = (
 )
 
 
-def dead_detector_rules() -> dict[str, Any]:
-    """Grafana alert provisioning (one rule): telemetry flows, the detector does not report.
-    Shown on the detector-health dashboard; no contact point is configured (local only)."""
+def dead_title(component: str) -> str:
+    """The alert rule's title, which the health dashboards' alert lists match on."""
+    return f"Dead {component}"
+
+
+def _dead_rules(
+    component: str, *, uid: str, sql: str, minutes: int, summary: str, dashboard_uid: str
+) -> dict[str, Any]:
+    """Grafana alert provisioning (one rule, group `<component>-health`): `sql` (one value, in
+    minutes) above `minutes`. Shown on `dashboard_uid`; no contact point (local only)."""
     health = load_health()
-    query = _target("A", UNSCORED_MINUTES_SQL, "table")
     threshold = {
         "refId": "B",
         "datasource": {"type": "__expr__", "uid": "__expr__"},
         "type": "threshold",
         "expression": "A",
-        "conditions": [{"evaluator": {"type": "gt", "params": [health.dead_detector_minutes]}}],
+        "conditions": [{"evaluator": {"type": "gt", "params": [minutes]}}],
     }
     rule = {
-        "uid": DEAD_DETECTOR_UID,
-        "title": "Dead detector",
+        "uid": uid,
+        "title": dead_title(component),
         "condition": "B",
         "data": [
             {
                 "refId": "A",
                 "relativeTimeRange": {"from": 600, "to": 0},
                 "datasourceUid": DATASOURCE_UID,
-                "model": query,
+                "model": _target("A", sql, "table"),
             },
             {"refId": "B", "datasourceUid": "__expr__", "model": threshold},
         ],
         "noDataState": "OK",
         "execErrState": "Error",
         "for": f"{health.alert_for_minutes}m",
-        "annotations": {
-            "summary": (
-                f"Telemetry has waited over {health.dead_detector_minutes} min with no detector "
-                "heartbeat: is the Spark job running (make detect)?"
-            ),
-            "dashboardUId": DETECTOR_HEALTH_UID,
-        },
-        "labels": {"component": "detector"},
+        "annotations": {"summary": summary, "dashboardUId": dashboard_uid},
+        "labels": {"component": component},
         "isPaused": False,
     }
     return {
@@ -310,7 +317,7 @@ def dead_detector_rules() -> dict[str, Any]:
         "groups": [
             {
                 "orgId": 1,
-                "name": "detector-health",
+                "name": f"{component}-health",
                 "folder": FOLDER,
                 "interval": f"{health.alert_every_seconds}s",
                 "rules": [rule],
@@ -319,8 +326,27 @@ def dead_detector_rules() -> dict[str, Any]:
     }
 
 
-# Runs that raised alarms, newest first (read on dashboard load, not on every refresh).
-_RUNS = "SELECT replay_run_id FROM alarms GROUP BY 1 ORDER BY max(stored_at) DESC"
+def dead_detector_rules() -> dict[str, Any]:
+    """Telemetry flows, the detector does not report."""
+    minutes = load_health().dead_detector_minutes
+    return _dead_rules(
+        "detector",
+        uid=DEAD_DETECTOR_UID,
+        sql=UNSCORED_MINUTES_SQL,
+        minutes=minutes,
+        summary=f"Telemetry has waited over {minutes} min with no detector heartbeat: is the "
+        "Spark job running (make detect)?",
+        dashboard_uid=DETECTOR_HEALTH_UID,
+    )
+
+
+def _runs_sql(table: str) -> str:
+    """Replay runs with rows in `table`, newest first (read on dashboard load, not on every
+    refresh)."""
+    return f"SELECT replay_run_id FROM {table} GROUP BY 1 ORDER BY max(stored_at) DESC"  # noqa: S608 - a table name from this module
+
+
+_RUNS = _runs_sql("alarms")
 _SYNTHETIC = "Faults are SYNTHETIC (validation weeks); incidents use the provisional M2 grouping."
 _BARS = {"unit": "none", "custom": {"drawStyle": "bars", "fillOpacity": 60}}
 
@@ -391,34 +417,34 @@ def detection_dashboard() -> dict[str, Any]:
     )
 
 
-def detector_health_dashboard() -> dict[str, Any]:
-    health = load_health()
-    waiting = _sql_panel(
+def _health_row(
+    component: str, waiting: str, sql: str, minutes: int, y: int
+) -> list[dict[str, Any]]:
+    """A stat of `sql` (the dead-`component` alert's value, red above `minutes`) titled
+    `waiting`, and the alert's state, side by side at row `y`."""
+    stat = _sql_panel(
         "stat",
-        "Unscored telemetry waiting (minutes)",
-        {"A": UNSCORED_MINUTES_SQL},
-        grid=(0, 0, 8, 6),
-        description=f"The dead-detector alert fires above {health.dead_detector_minutes} min "
+        waiting,
+        {"A": sql},
+        grid=(0, y, 8, 6),
+        description=f"The dead-{component} alert fires above {minutes} min "
         "(src/common/grafana.yaml).",
         fmt="table",
     )
-    waiting["fieldConfig"]["defaults"]["thresholds"] = {
+    stat["fieldConfig"]["defaults"]["thresholds"] = {
         "mode": "absolute",
-        "steps": [
-            {"color": "green", "value": None},
-            {"color": "red", "value": health.dead_detector_minutes},
-        ],
+        "steps": [{"color": "green", "value": None}, {"color": "red", "value": minutes}],
     }
     alert = {
         "type": "alertlist",
-        "title": "Dead-detector alert",
-        "gridPos": {"h": 6, "w": 16, "x": 8, "y": 0},
+        "title": f"Dead-{component} alert",
+        "gridPos": {"h": 6, "w": 16, "x": 8, "y": y},
         "options": {
             "viewMode": "list",
             "groupMode": "default",
             "maxItems": 10,
             "sortOrder": 1,
-            "alertName": "Dead detector",
+            "alertName": dead_title(component),
             "stateFilter": {
                 "firing": True,
                 "pending": True,
@@ -428,6 +454,17 @@ def detector_health_dashboard() -> dict[str, Any]:
             },
         },
     }
+    return [stat, alert]
+
+
+def detector_health_dashboard() -> dict[str, Any]:
+    row = _health_row(
+        "detector",
+        "Unscored telemetry waiting (minutes)",
+        UNSCORED_MINUTES_SQL,
+        load_health().dead_detector_minutes,
+        0,
+    )
     flow = _sql_panel(
         "timeseries",
         "Telemetry stored vs rows scored, per minute (wall clock)",
@@ -458,8 +495,159 @@ def detector_health_dashboard() -> dict[str, Any]:
         "Detector health (milestone 2)",
         "Is the Spark detector keeping up with the telemetry? Wall-clock time.",
         time_range={"from": "now-1h", "to": "now"},
-        panels=[waiting, alert, flow, heartbeats],
+        panels=[*row, flow, heartbeats],
         refresh="30s",  # the alert itself is evaluated every alert_every_seconds
+    )
+
+
+# --- Milestone 3, step 9: correlation and correlator health -----------------------------------
+
+# Minutes the oldest alarm stored after the latest correlator heartbeat has waited (0 if none):
+# what the dead-correlator alert fires on. The correlator beats when a batch brings alarms or it
+# writes incidents; an alarm the detector stores just after the correlator's last batch is
+# covered by the beat when Postgres confirms it (src/correlation/service.py). Known gap: alarms
+# stored while the correlator was never started (a detector-only session, `make detect-check`)
+# fire it until the correlator runs once.
+UNCORRELATED_MINUTES_SQL = (
+    "SELECT coalesce(extract(epoch FROM now() - min(stored_at)) / 60, 0) AS uncorrelated_minutes\n"
+    "FROM alarms\n"
+    "WHERE stored_at > coalesce((SELECT max(at) FROM correlator_heartbeats), '-infinity')"
+)
+
+
+def dead_correlator_rules() -> dict[str, Any]:
+    """Alarms flow, the correlator does not report."""
+    minutes = load_health().dead_correlator_minutes
+    return _dead_rules(
+        "correlator",
+        uid=DEAD_CORRELATOR_UID,
+        sql=UNCORRELATED_MINUTES_SQL,
+        minutes=minutes,
+        summary=f"Alarms have waited over {minutes} min with no correlator heartbeat: is the "
+        "correlator running (make correlate)?",
+        dashboard_uid=CORRELATION_UID,
+    )
+
+
+# Runs with incidents, newest first; then the run's correlator versions, newest first.
+_INCIDENT_RUNS = _runs_sql("incidents")
+_VERSIONS = (
+    "SELECT correlator_version FROM incidents WHERE replay_run_id = '$run' "
+    "GROUP BY 1 ORDER BY max(stored_at) DESC"
+)
+_RUN_INCIDENTS = "replay_run_id = '$run' AND correlator_version = '$version'"
+_CORRELATION_LABEL = (
+    "Topology SYNTHETIC; faults on injected replays SYNTHETIC; root candidates ranked by the "
+    "correlator from detector alarms only."
+)
+
+
+def _local_day(column: str) -> str:
+    """SQL: the local (network) midnight of `column`, as a timestamptz."""
+    tz = telemetry.LOCAL_TZ.key
+    return f"date_trunc('day', {column} AT TIME ZONE '{tz}') AT TIME ZONE '{tz}'"
+
+
+def _correlation_panels() -> list[dict[str, Any]]:
+    storm = _sql_panel(
+        "timeseries",
+        "Alarm storm vs incidents per hour (replay run $run)",
+        {
+            "A": "SELECT $__timeGroupAlias(interval_start, '1h'), count(*) AS alarms\n"
+            "FROM alarms\n"
+            "WHERE replay_run_id = '$run' AND $__timeFilter(interval_start)\n"
+            "GROUP BY 1 ORDER BY 1",
+            "B": "SELECT $__timeGroupAlias(opened_at, '1h'), count(*) AS incidents_opened\n"
+            f"FROM incidents\nWHERE {_RUN_INCIDENTS} AND $__timeFilter(opened_at)\n"
+            "GROUP BY 1 ORDER BY 1",
+        },
+        grid=(0, 0, 24, 9),
+        description="Alarms the detector raised and incidents the correlator opened from them "
+        "(by the first alarm's interval). " + _CORRELATION_LABEL,
+    )
+    compression = _sql_panel(
+        "timeseries",
+        "Compression: alarms per incident, per local day",
+        {
+            "A": f"SELECT {_local_day('opened_at')} AS time,\n"
+            "  count(*)::float / count(DISTINCT incident_id) AS alarms_per_incident\n"
+            "FROM incidents JOIN incident_alarms USING (incident_id, correlator_version)\n"
+            f"WHERE {_RUN_INCIDENTS} AND $__timeFilter(opened_at)\n"
+            "GROUP BY 1 ORDER BY 1"
+        },
+        grid=(0, 9, 12, 8),
+        description="Alarms of the incidents opened that day / those incidents (an incident "
+        "counts on the day it opened).",
+        defaults=_BARS,
+    )
+    by_level = _sql_panel(
+        "barchart",
+        "Incidents by root level",
+        {
+            "A": "SELECT root_node_level AS level, count(*) AS incidents\n"
+            f"FROM incidents\nWHERE {_RUN_INCIDENTS} AND $__timeFilter(opened_at)\n"
+            "GROUP BY 1 ORDER BY 2 DESC"
+        },
+        grid=(12, 9, 12, 8),
+        description="Topology level of each incident's #1 root candidate (SYNTHETIC topology).",
+        fmt="table",
+    )
+    incidents = _sql_panel(
+        "table",
+        "Incidents (replay run $run, $version)",
+        {
+            "A": "SELECT incident_id, opened_at, updated_at,\n"
+            "  cardinality(affected_cells) AS cells, root_node_id, root_node_level, settled,\n"
+            "  constraint_violations\n"
+            f"FROM incidents\nWHERE {_RUN_INCIDENTS} AND $__timeFilter(opened_at)\n"
+            "ORDER BY opened_at"
+        },
+        grid=(0, 17, 24, 8),
+        description=_CORRELATION_LABEL,
+        fmt="table",
+    )
+    return [storm, compression, by_level, incidents]
+
+
+def _correlator_health_panels(y: int) -> list[dict[str, Any]]:
+    """Wall-clock panels (no time filter), from row `y`."""
+    heartbeats = _sql_panel(
+        "table",
+        "Latest correlator heartbeats (wall clock)",
+        {
+            "A": "SELECT at, job_id, batch_id, correlator_version, alarms_read,\n"
+            "  incidents_written, alarms_pending\n"
+            "FROM correlator_heartbeats ORDER BY at DESC LIMIT 20"
+        },
+        grid=(0, y + 6, 24, 8),
+        fmt="table",
+    )
+    row = _health_row(
+        "correlator",
+        "Uncorrelated alarms waiting (minutes, wall clock)",
+        UNCORRELATED_MINUTES_SQL,
+        load_health().dead_correlator_minutes,
+        y,
+    )
+    return [*row, heartbeats]
+
+
+def correlation_dashboard() -> dict[str, Any]:
+    data = _correlation_panels()
+    below = max(p["gridPos"]["y"] + p["gridPos"]["h"] for p in data)
+    return _dashboard(
+        CORRELATION_UID,
+        "Correlation (milestone 3)",
+        "Alarms grouped into incidents with a ranked root node, and the correlator's health. "
+        "Opens on the validation weeks (data time): pick the time range of another run. "
+        + _CORRELATION_LABEL,
+        time_range=_time_range(splits.bounds()[splits.Split.VALIDATION][0], 14, telemetry.LOCAL_TZ),
+        panels=[*data, *_correlator_health_panels(below)],
+        variables=[
+            query_var("run", "Replay run", _INCIDENT_RUNS, refresh=1),
+            query_var("version", "Correlator version", _VERSIONS, refresh=1),
+        ],
+        refresh="1m",  # historical data: changes only during a replay
     )
 
 
@@ -476,8 +664,9 @@ DASHBOARDS = {
     "network-kpis.json": network_kpis_dashboard,
     "detection.json": detection_dashboard,
     "detector-health.json": detector_health_dashboard,
+    "correlation.json": correlation_dashboard,
 }
-ALERT_RULES = {"detector.yaml": dead_detector_rules}
+ALERT_RULES = {"detector.yaml": dead_detector_rules, "correlator.yaml": dead_correlator_rules}
 
 
 def main(argv: list[str] | None = None) -> int:

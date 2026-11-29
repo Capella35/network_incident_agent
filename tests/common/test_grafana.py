@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -116,24 +118,59 @@ def test_main_writes_dashboards_and_rules(tmp_path: Path) -> None:
     assert yaml.safe_load((tmp_path / "alerting" / "detector.yaml").read_text())["groups"]
 
 
-def test_dead_detector_rule_fires_on_waiting_telemetry_from_config() -> None:
+@pytest.mark.parametrize(
+    ("rules", "sql", "minutes", "dashboard", "reads"),
+    [
+        (
+            grafana.dead_detector_rules,
+            grafana.UNSCORED_MINUTES_SQL,
+            grafana.load_health().dead_detector_minutes,
+            grafana.DETECTOR_HEALTH_UID,
+            ("telemetry_raw", "ingested_at", "detector_heartbeats"),
+        ),
+        (
+            grafana.dead_correlator_rules,
+            grafana.UNCORRELATED_MINUTES_SQL,
+            grafana.load_health().dead_correlator_minutes,
+            grafana.CORRELATION_UID,
+            ("FROM alarms", "stored_at", "correlator_heartbeats"),
+        ),
+    ],
+)
+def test_dead_component_rule_fires_on_waiting_input_from_config(
+    rules: Callable[[], dict[str, Any]],
+    sql: str,
+    minutes: int,
+    dashboard: str,
+    reads: tuple[str, ...],
+) -> None:
     health = grafana.load_health()
-    (group,) = grafana.dead_detector_rules()["groups"]
+    (group,) = rules()["groups"]
     assert (
         group["folder"] == grafana.FOLDER and group["interval"] == f"{health.alert_every_seconds}s"
     )
     (rule,) = group["rules"]
+    component = rule["labels"]["component"]
+    assert group["name"] == f"{component}-health" and rule["title"] == grafana.dead_title(component)
     assert rule["for"] == f"{health.alert_for_minutes}m" and rule["noDataState"] == "OK"
+    assert rule["annotations"]["dashboardUId"] == dashboard
     query, threshold = (d["model"] for d in rule["data"])
-    assert query["rawSql"] == grafana.UNSCORED_MINUTES_SQL
+    assert query["rawSql"] == sql
     assert query["datasource"] == grafana.DATASOURCE  # the readonly role (S4)
     assert threshold["conditions"][0]["evaluator"] == {
         "type": "gt",
-        "params": [health.dead_detector_minutes],
+        "params": [minutes],
     }
     assert rule["condition"] == threshold["refId"]
-    for table in ("telemetry_raw", "ingested_at", "detector_heartbeats"):
-        assert table in grafana.UNSCORED_MINUTES_SQL
+    for part in reads:
+        assert part in sql
+
+
+def test_alert_rule_uids_and_groups_are_distinct() -> None:
+    groups = [g for b in grafana.ALERT_RULES.values() for g in b()["groups"]]
+    rules = [r for g in groups for r in g["rules"]]
+    assert len({g["name"] for g in groups}) == len(groups)
+    assert len({r["uid"] for r in rules}) == len(rules) == len(grafana.ALERT_RULES)
 
 
 def test_detection_dashboard_labels_synthetic_faults_and_reads_only_totals() -> None:
@@ -155,3 +192,27 @@ def test_health_dashboard_shows_the_alert_and_its_value() -> None:
     stat = next(p for p in dash["panels"] if p["type"] == "stat")
     assert stat["targets"][0]["rawSql"] == grafana.UNSCORED_MINUTES_SQL
     assert [p["id"] for p in dash["panels"]] == list(range(1, len(types) + 1))
+
+
+def test_correlation_dashboard_reads_one_run_and_version_and_labels_synthetic() -> None:
+    dash = grafana.correlation_dashboard()
+    start = splits.bounds()[splits.Split.VALIDATION][0]  # local midnight: 23:00 UTC before
+    assert dash["time"]["from"] == f"{start - timedelta(days=1)}T23:00:00.000Z"
+    assert [v["name"] for v in dash["templating"]["list"]] == ["run", "version"]
+    incident_sqls = [
+        t["rawSql"]
+        for p in dash["panels"]
+        for t in p.get("targets", [])
+        if "incidents" in t["rawSql"] and "correlator_heartbeats" not in t["rawSql"]
+    ]
+    assert len(incident_sqls) == 4
+    for q in incident_sqls:  # never mixes runs or correlator versions
+        assert "replay_run_id = '$run'" in q and "correlator_version = '$version'" in q
+    assert "SYNTHETIC" in dash["description"]  # Rule 9
+    sqls = " ".join(t["rawSql"] for p in dash["panels"] for t in p.get("targets", []))
+    assert "ground_truth" not in sqls and "fault_id" not in sqls  # Rule 6
+    alert = next(p for p in dash["panels"] if p["type"] == "alertlist")
+    assert alert["options"]["alertName"] == grafana.dead_title("correlator")
+    stat = next(p for p in dash["panels"] if p["type"] == "stat")
+    assert stat["targets"][0]["rawSql"] == grafana.UNCORRELATED_MINUTES_SQL
+    assert [p["id"] for p in dash["panels"]] == list(range(1, len(dash["panels"]) + 1))

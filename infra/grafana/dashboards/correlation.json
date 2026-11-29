@@ -1,0 +1,349 @@
+{
+  "description": "Alarms grouped into incidents with a ranked root node, and the correlator's health. Opens on the validation weeks (data time): pick the time range of another run. Topology SYNTHETIC; faults on injected replays SYNTHETIC; root candidates ranked by the correlator from detector alarms only.",
+  "editable": false,
+  "graphTooltip": 1,
+  "panels": [
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "netops-postgres"
+      },
+      "description": "Alarms the detector raised and incidents the correlator opened from them (by the first alarm's interval). Topology SYNTHETIC; faults on injected replays SYNTHETIC; root candidates ranked by the correlator from detector alarms only.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "netops-postgres"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(interval_start, '1h'), count(*) AS alarms\nFROM alarms\nWHERE replay_run_id = '$run' AND $__timeFilter(interval_start)\nGROUP BY 1 ORDER BY 1",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "netops-postgres"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(opened_at, '1h'), count(*) AS incidents_opened\nFROM incidents\nWHERE replay_run_id = '$run' AND correlator_version = '$version' AND $__timeFilter(opened_at)\nGROUP BY 1 ORDER BY 1",
+          "refId": "B"
+        }
+      ],
+      "title": "Alarm storm vs incidents per hour (replay run $run)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "netops-postgres"
+      },
+      "description": "Alarms of the incidents opened that day / those incidents (an incident counts on the day it opened).",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 60
+          },
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 9
+      },
+      "id": 2,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "netops-postgres"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT date_trunc('day', opened_at AT TIME ZONE 'Europe/Rome') AT TIME ZONE 'Europe/Rome' AS time,\n  count(*)::float / count(DISTINCT incident_id) AS alarms_per_incident\nFROM incidents JOIN incident_alarms USING (incident_id, correlator_version)\nWHERE replay_run_id = '$run' AND correlator_version = '$version' AND $__timeFilter(opened_at)\nGROUP BY 1 ORDER BY 1",
+          "refId": "A"
+        }
+      ],
+      "title": "Compression: alarms per incident, per local day",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "netops-postgres"
+      },
+      "description": "Topology level of each incident's #1 root candidate (SYNTHETIC topology).",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 9
+      },
+      "id": 3,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "netops-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT root_node_level AS level, count(*) AS incidents\nFROM incidents\nWHERE replay_run_id = '$run' AND correlator_version = '$version' AND $__timeFilter(opened_at)\nGROUP BY 1 ORDER BY 2 DESC",
+          "refId": "A"
+        }
+      ],
+      "title": "Incidents by root level",
+      "type": "barchart"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "netops-postgres"
+      },
+      "description": "Topology SYNTHETIC; faults on injected replays SYNTHETIC; root candidates ranked by the correlator from detector alarms only.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 17
+      },
+      "id": 4,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "netops-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT incident_id, opened_at, updated_at,\n  cardinality(affected_cells) AS cells, root_node_id, root_node_level, settled,\n  constraint_violations\nFROM incidents\nWHERE replay_run_id = '$run' AND correlator_version = '$version' AND $__timeFilter(opened_at)\nORDER BY opened_at",
+          "refId": "A"
+        }
+      ],
+      "title": "Incidents (replay run $run, $version)",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "netops-postgres"
+      },
+      "description": "The dead-correlator alert fires above 5 min (src/common/grafana.yaml).",
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 5
+              }
+            ]
+          },
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 8,
+        "x": 0,
+        "y": 25
+      },
+      "id": 5,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "netops-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT coalesce(extract(epoch FROM now() - min(stored_at)) / 60, 0) AS uncorrelated_minutes\nFROM alarms\nWHERE stored_at > coalesce((SELECT max(at) FROM correlator_heartbeats), '-infinity')",
+          "refId": "A"
+        }
+      ],
+      "title": "Uncorrelated alarms waiting (minutes, wall clock)",
+      "type": "stat"
+    },
+    {
+      "gridPos": {
+        "h": 6,
+        "w": 16,
+        "x": 8,
+        "y": 25
+      },
+      "id": 6,
+      "options": {
+        "alertName": "Dead correlator",
+        "groupMode": "default",
+        "maxItems": 10,
+        "sortOrder": 1,
+        "stateFilter": {
+          "error": true,
+          "firing": true,
+          "noData": true,
+          "normal": true,
+          "pending": true
+        },
+        "viewMode": "list"
+      },
+      "title": "Dead-correlator alert",
+      "type": "alertlist"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "netops-postgres"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 31
+      },
+      "id": 7,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "netops-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT at, job_id, batch_id, correlator_version, alarms_read,\n  incidents_written, alarms_pending\nFROM correlator_heartbeats ORDER BY at DESC LIMIT 20",
+          "refId": "A"
+        }
+      ],
+      "title": "Latest correlator heartbeats (wall clock)",
+      "type": "table"
+    }
+  ],
+  "refresh": "1m",
+  "schemaVersion": 39,
+  "tags": [
+    "netops",
+    "synthetic-topology"
+  ],
+  "templating": {
+    "list": [
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "netops-postgres"
+        },
+        "definition": "SELECT replay_run_id FROM incidents GROUP BY 1 ORDER BY max(stored_at) DESC",
+        "label": "Replay run",
+        "name": "run",
+        "query": "SELECT replay_run_id FROM incidents GROUP BY 1 ORDER BY max(stored_at) DESC",
+        "refresh": 1,
+        "sort": 0,
+        "type": "query"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "netops-postgres"
+        },
+        "definition": "SELECT correlator_version FROM incidents WHERE replay_run_id = '$run' GROUP BY 1 ORDER BY max(stored_at) DESC",
+        "label": "Correlator version",
+        "name": "version",
+        "query": "SELECT correlator_version FROM incidents WHERE replay_run_id = '$run' GROUP BY 1 ORDER BY max(stored_at) DESC",
+        "refresh": 1,
+        "sort": 0,
+        "type": "query"
+      }
+    ]
+  },
+  "time": {
+    "from": "2013-12-01T23:00:00.000Z",
+    "to": "2013-12-15T23:00:00.000Z"
+  },
+  "timezone": "utc",
+  "title": "Correlation (milestone 3)",
+  "uid": "netops-correlation",
+  "version": 1
+}

@@ -244,15 +244,41 @@ def test_the_commit_waits_until_postgres_holds_the_consumed_alarms() -> None:
     store.unstored = {a.alarm_id}  # the detector sent it but has not stored it yet
     consumer = FakeConsumer([[FakeKafkaMessage(value_=a.to_json())], []])
     polls = iter([False, False, True])
+    calls = 0
 
     def stop() -> bool:
-        done = next(polls)
-        store.unstored = set()  # stored by the second poll
-        return done
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            store.unstored = set()  # stored by the second poll
+        return next(polls)
 
     store.busy_at = clock()  # keep the run open
-    svc.serve(consumer, c, CFG, stop=stop)
+    assert svc.serve(consumer, c, CFG, stop=stop) == 2
     assert consumer.events == ["commit", "close"]  # one commit, on the poll after it was stored
+    # the second beat comes with that commit, after the alarm was stored (dead-correlator alert)
+    assert [b.alarms_read for b in store.beats] == [1, 0]
+
+
+def test_a_beat_follows_each_stored_alarm_even_if_another_is_never_stored() -> None:
+    store, clock = FakeStore(), Clock()
+    c = _correlator(store, clock)
+    a, b = alarm("CELL-1-1", 0), alarm("CELL-1-1", 1)
+    store.unstored = {a.alarm_id, b.alarm_id}
+    consumer = FakeConsumer([[FakeKafkaMessage(value_=m.to_json()) for m in (a, b)], [], []])
+    polls = iter([False, False, False, True])
+    calls = 0
+
+    def stop() -> bool:
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            store.unstored = {b.alarm_id}  # `a` stored after the first poll, `b` never
+        return next(polls)
+
+    store.busy_at = clock()  # keep the run open
+    assert svc.serve(consumer, c, CFG, stop=stop) == 2  # the batch, then `a` confirmed
+    assert consumer.events == ["close"]  # never committed: `b` is not in Postgres
 
 
 def test_invalid_messages_are_skipped() -> None:

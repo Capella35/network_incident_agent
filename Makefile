@@ -157,7 +157,7 @@ test-integration: env-check  ## Integration tests against the running stack (not
 	@$(LOAD_ENV) uv run pytest -m integration -p no:cacheprovider
 
 # Guardrail R3. Container logs rotate on their own (x-base: json-file, 3 x 10 MB per service).
-clean:  ## Caches + logs; with the stack up also MLflow runs beyond retention and (detector stopped) its checkpoint; data/ never touched
+clean:  ## Caches + logs; with the stack up also MLflow runs beyond retention and (detector and correlator stopped) the checkpoint; data/ never touched
 	rm -rf .pytest_cache .mypy_cache .ruff_cache .coverage htmlcov logs
 	find . \( -path ./.venv -o -path ./data -o -path ./.git \) -prune -o \
 		\( -name __pycache__ -type d -o -name '*.log' -type f \) -exec rm -rf {} +
@@ -166,12 +166,14 @@ clean:  ## Caches + logs; with the stack up also MLflow runs beyond retention an
 	else echo "stack not running: detector checkpoint and MLflow runs left as they are"; fi
 
 # A running detector keeps its checkpoint: removing it mid-run loses its state and forces a full
-# re-score (make detect-stop first, or make detect-reset).
-clean-stack: env-check  ## The stack part of make clean: checkpoint + champion copies (detector stopped), MLflow runs beyond models/retention.yaml, mlflow gc
-	@if $(COMPOSE) --profile spark ps --status running --status restarting --status paused --status created \
-			--services 2>/dev/null | grep -qx detector; then \
-		echo "detector running: its checkpoint is kept (make detect-stop, then make clean)"; \
-	else $(MAKE) --no-print-directory detect-reset && docker volume rm --force netops_model-cache; fi
+# re-score (make detect-stop first, or make detect-reset). The correlator has no state of its own
+# beyond Postgres rows and its Kafka offsets (both kept), but it mounts the champion copies too.
+clean-stack: env-check  ## The stack part of make clean: checkpoint + champion copies (detector and correlator stopped), MLflow runs beyond models/retention.yaml, mlflow gc
+	@if running=$$($(COMPOSE) --profile spark ps --status running --status restarting --status paused --status created \
+			--services 2>/dev/null | grep -xE 'detector|correlator'); then \
+		echo "$$(echo $$running) running: checkpoint and champion copies kept (make detect-stop and make correlate-stop, then make clean)"; \
+	else $(MAKE) --no-print-directory detect-reset && $(COMPOSE) --profile spark rm --force correlator \
+		&& docker volume rm --force netops_model-cache; fi
 	@$(LOAD_ENV) uv run python -m models.prune
 	@# the store URI is the mlflow service's --backend-store-uri (infra/docker-compose.yml)
 	$(COMPOSE) exec -T mlflow sh -c 'MLFLOW_TRACKING_URI=http://localhost:5000 mlflow gc --backend-store-uri sqlite:////mlflow/mlflow.db'
