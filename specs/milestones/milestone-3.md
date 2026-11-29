@@ -74,9 +74,10 @@ Correlation is built **offline first and streamed second**, as detection was. Th
 - **Done when:** a replayed validation day gives incidents in Postgres, and SIGKILL plus restart mid-day gives the same incidents, each once.
 - **Result (2026-11-29):** met, on the final image: replayed validation days 2013-12-02..03 (run `step7-final-004135`, injected), SIGKILL at 701 of 1,448 alarms (0 incidents written), restart rebuilt all 1,448 pending alarms from Postgres; the stored incidents equal a from-scratch correlation of every stored alarm (6 = 6 IDs, same membership, same ranked candidates), each alarm once. Correlator 182 MiB of 384 (peak ~298 seen), 0 OOM. Design chosen by the user: an incident is written only once final (watermark of one day, or the run finished); 384 MiB taken from Grafana (`DECISIONS.md` 2026-11-29, M3 Step 7).
 
-### Step 8 — Parity check (~1.5 h) — *the milestone's Done when*
+### Step 8 — Parity check (~1.5 h) — *the milestone's Done when* — *done 2026-11-29*
 - `make correlate-check ARGS="--day 2013-12-03"`: replay the day (with its history, as `make detect-check` does), wait for the correlator to settle the day's incidents, and correlate the same streamed alarms offline. Compare incident IDs, alarm membership, root candidates and scores (exact), and constraint violations.
 - **Done when:** MATCH on a validation day; the check's numbers are recorded.
+- **Result (2026-11-29):** met on the final image: `make correlate-check ARGS="--day 2013-12-03"` → **MATCH**, run `correlate-check-2013-12-03-4510f991` (history 2013-11-26..12-01 clean, 2013-12-02..03 injected: 165,888 rows, 8 SYNTHETIC faults, 9 change events); 1,464 alarms → 7 streamed = 7 offline incidents, same IDs, sorted membership, ranked candidates with exact scores, and violations; correlator `correlation/1-5f660d48` (its heartbeat version checked), 172 MiB of 384, 0 OOM. Offline evidence comes from the data files, not `telemetry_raw`, so the check also proves the sink delivered the evidence. The run before it reported a MISMATCH that was the check's own bug (streamed alarm IDs not sorted), fixed and tested.
 
 ### Step 9 — Dashboard and health (~1 h)
 - Generated Grafana panels (`common.grafana`): **alarm storm vs incidents** (alarms and incidents per hour; compression ratio per day), incidents by root level, and correlator heartbeats. A dead-correlator alert like the detector's, only if it stays a one-rule addition.
@@ -109,4 +110,4 @@ Fault-category, severity and team labels (the M4 classifier; the correlator only
 
 ## Status
 
-Plan confirmed by the user 2026-11-28. Step 0 closed 2026-11-29 with its Done when not met (92% of the detector's limit, accepted by the user; `DECISIONS.md` 2026-11-29). Steps 1–7 done 2026-11-29 (tuned: window 6, settle 6; root #1 94.7% on validation; streaming correlator restart-safe). Next: Step 8 (parity check).
+Plan confirmed by the user 2026-11-28. Step 0 closed 2026-11-29 with its Done when not met (92% of the detector's limit, accepted by the user; `DECISIONS.md` 2026-11-29). Steps 1–8 done 2026-11-29 (tuned: window 6, settle 6; root #1 94.7% on validation; streaming correlator restart-safe; streaming = offline parity MATCH, 7 = 7 incidents of 1,464 alarms). The milestone's Done when is met (parity Step 8 + the Step 4/6 report). Next: Step 9 (dashboard and health), then Step 10 (close-out).

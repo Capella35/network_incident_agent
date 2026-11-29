@@ -20,6 +20,27 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-11-29 — Milestone 3, step 8: parity check (the milestone's Done when)
+
+**What was built (branch `m3/step-8-parity`, from `main` after PR #22 was merged at the user's request):**
+- `src/evaluation/correlate_check.py` + `make correlate-check` (Compose `correlate-check`, sharing `detect-check`'s settings through a YAML anchor): checks that the running correlator's heartbeat version is the current settings', replays the day with its history, waits for the detector's commit log and then for the correlator (`PgStore.unwritten`: no pending alarm of the run), reads the streamed incidents, correlates the run's stored alarms offline (`pipeline.correlate`, evidence from the data files) and compares IDs, sorted membership, ranked candidates (exact) and violations.
+- Shared: `detect_check.replay_day` (Rule 7 guard, plan, clean + injected replay, wait for the stream), `replay.postgres_change_logger` (now public; the check's replay logs its change events), `offline.WithHistory.change_events`, `telemetry_with_history(..., cfg=)` (history days follow the detector package's feature config), `PgStore.alarms`.
+- `rank.rank` sorts the evidence by `(interval_start, cell_id)` before computing, so float means don't depend on row order (`DECISIONS.md` 2026-11-29, M3 Step 8).
+- Tests: `tests/evaluation/test_correlate_check.py` (9: comparison, report, wait finished / empty / timeout, version refused, empty run, streamed IDs sorted).
+
+**Tests run and results:**
+- `make check`: 627 passed + 1 skipped, 90.05% coverage. `make test-integration`: 40 passed (before the last fix, which touches only the check's unit-tested read-back).
+- **Done when met:** `make correlate-check ARGS="--day 2013-12-03"` → **MATCH** on the final image: run `correlate-check-2013-12-03-4510f991`, 165,888 rows replayed (2013-11-26..12-01 clean history, 2013-12-02..03 injected, 8 SYNTHETIC faults, 9 change events), 1,464 alarms → 7 streamed = 7 offline incidents. Correlator `correlation/1-5f660d48`, 172 MiB of 384, 0 OOM; detector 974 MiB of 1.5 GiB.
+- History of runs: the first run (code before the review) → MATCH 7 = 7. The final rebuild was interrupted when Claude Code stopped its background tasks for low memory (the detector was OOM-killed, exit 137); restarted at the user's word. The next run → MISMATCH, "alarm_ids differ" on 6 of 7 incidents: the check's own bug (the review fix meant to sort streamed alarm IDs in Python but did not), fixed with a test; then MATCH.
+- Reviewed: `/simplify` (4 reviewers) + `/code-review` medium. Fixed: the check's replay did not log change events (the stream ranked without them); the correlator version came from the check's image, not the running correlator; evidence row order changed float means; a run with no alarms hung the check; history days could use another feature config than the replay; the database collation could order alarm IDs differently; missing tests. Not done: a preflight probe that the services run (the version check fails fast instead, and the wait times out naming the open alarms).
+
+**Decisions made:** (also in DECISIONS.md)
+- Offline evidence from the data files; exact comparison; evidence sorted in `rank` without a `REVISION` bump; the running correlator's version checked; the check's replay logs change events.
+
+**Open items:**
+- Memory: the stack, an image build and this session together exceed the 8 GB laptop (two background-task kills this milestone). Build images with the detector stopped when possible.
+- Step 9 (dashboard and health), Step 10 (close-out).
+
 ## 2026-11-29 — Milestone 3, step 7: streaming correlator service
 
 **What was built (branch `m3/step-7-streaming-correlator`, from `main` after PR #21 was merged at the user's request):**

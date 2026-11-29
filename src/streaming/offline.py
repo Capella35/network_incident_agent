@@ -17,6 +17,7 @@ from pathlib import Path
 import polars as pl
 
 from common import splits
+from common.changes import ChangeEvent
 from producer import data_prep, replay
 from streaming import baseline, features
 
@@ -39,6 +40,8 @@ class WithHistory:
     rows: pl.DataFrame  # telemetry rows of the history days, then of the requested days
     history_days: tuple[date, ...]
     n_faults: int
+    # SYNTHETIC change events of the injected days (the replay logs them).
+    change_events: tuple[ChangeEvent, ...] = ()
 
 
 def history_days(data_dir: Path, first: date, cfg: features.Config | None = None) -> list[date]:
@@ -59,17 +62,20 @@ def split_history(history: list[date], split: splits.Split | None) -> tuple[list
 
 
 def telemetry_with_history(
-    data_dir: Path, days: list[date], *, inject: bool = False
+    data_dir: Path, days: list[date], *, inject: bool = False, cfg: features.Config | None = None
 ) -> WithHistory:
-    """Telemetry for `days` plus up to `level.days` processed days before them, injected as
-    described in the module docstring. Same contract and errors as `features_for`."""
+    """Telemetry for `days` plus up to `level.days` (of `cfg`, default `features.yaml`)
+    processed days before them, injected as described in the module docstring. Same contract and
+    errors as `features_for`."""
     _require_consecutive(days)
     split = splits.split_of(days[0])
-    history = history_days(data_dir, days[0])
+    history = history_days(data_dir, days[0], cfg)
     earlier, same = split_history(history, split)
     loaded = replay.telemetry_for(data_dir, [*same, *days], inject=inject)
     parts = [replay.telemetry_for(data_dir, earlier).rows] if earlier else []
-    return WithHistory(pl.concat([*parts, loaded.rows]), tuple(history), loaded.n_faults)
+    return WithHistory(
+        pl.concat([*parts, loaded.rows]), tuple(history), loaded.n_faults, loaded.change_events
+    )
 
 
 def features_for(data_dir: Path, days: list[date], *, inject: bool = False) -> OfflineFeatures:

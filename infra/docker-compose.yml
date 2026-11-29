@@ -303,7 +303,7 @@ services:
   # job's checkpoint (read-only: which offsets it has committed), and Postgres as `readonly`;
   # sends the replay to Kafka and stores the day's totals in `detection_reports` (Step 10).
   # Needs `make detect` running.
-  detect-check:
+  detect-check: &parity-check
     build: *detector-build
     image: *detector-image
     profiles: ["spark"]
@@ -338,6 +338,14 @@ services:
     deploy:
       resources:
         limits: { memory: 1g }
+
+  # Milestone 3 step 8 (make correlate-check): the correlator's parity check, set up as
+  # detect-check (same image, data, checkpoint, writable champion-copy volume and limits); the
+  # writer password logs the replay's change events (as `make replay --inject`). Needs `make
+  # detect`, `make correlate` and `make sink` running.
+  correlate-check:
+    <<: *parity-check
+    entrypoint: ["python", "-m", "evaluation.correlate_check"]
 
 volumes:
   spark-checkpoints:

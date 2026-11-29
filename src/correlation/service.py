@@ -364,15 +364,14 @@ class PgStore:
         )
         return [r[0] for r in rows]
 
+    def alarms(self, run: str) -> list[AlarmMessage]:
+        """Every stored alarm of `run`."""
+        rows = self.reader.execute(_SELECT_ALARMS, (run,)).fetchall()
+        return [AlarmMessage(**dict(zip(_ALARM_COLUMNS, r, strict=True))) for r in rows]
+
     def unwritten(self, run: str, version: str) -> tuple[list[AlarmMessage], set[str]]:
         written = {r[0] for r in self.reader.execute(_WRITTEN, (version, run))}
-        rows = self.reader.execute(_SELECT_ALARMS, (run,)).fetchall()
-        stored = [
-            AlarmMessage(**dict(zip(_ALARM_COLUMNS, r, strict=True)))
-            for r in rows
-            if r[0] not in written
-        ]
-        return stored, written
+        return [a for a in self.alarms(run) if a.alarm_id not in written], written
 
     def stored_ids(self, alarm_ids: Iterable[str]) -> set[str]:
         ids = list(alarm_ids)

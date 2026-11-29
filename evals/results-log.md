@@ -73,6 +73,10 @@ Read: the root ranking is strong where a fault takes cells down together (backha
 
 Chosen and committed in `correlation.yaml`: **window 6, settle 6, weights 1/1/1** (`correlation/1-5f660d48`): the best root #1 rate both per incident and per fault, no merges; from window 9 unrelated faults start to merge and both rates fall. Settle 6 = the smallest tried (same incidents as 12, 18, 36; shortest streaming state). Confirmation report run **1022c294** with the tuned settings: 3,942 alarms → 58 incidents (compression 67.97), 0.29 false/day; root #1 per type: backhaul 8/8, config push 5/5, site power 23/24, congestion 0/1; 2 misranks left, both *missed* (detector never alarmed on some cells: congestion SITE-8, site power SITE-36), none from grouping or scoring.
 
+## Milestone 3 parity check (2026-11-29)
+
+`make correlate-check ARGS="--day 2013-12-03"` (validation, SYNTHETIC faults, schedule 62d292f4): replay run `correlate-check-2013-12-03-4510f991` (165,888 rows: 6 clean history days + 2013-12-02..03 injected, 8 faults, 9 change events). Streaming correlator `correlation/1-5f660d48` vs `correlation.pipeline.correlate` over the same 1,464 stored alarms, evidence from the data files: **MATCH**, 7 = 7 incidents; IDs, membership, ranked candidates (exact scores) and violations identical. Correlator 172 MiB of 384, 0 OOM. Not a quality number: it proves the streaming path gives the offline numbers above.
+
 ## Agent results
 
 | Date | Split | LLM model | Agent config | Questions | Correct % | Hallucinated-entity % | Constraint-violation % | Ruled-out accuracy % | Unverified % | Tokens used |

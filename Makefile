@@ -1,5 +1,5 @@
 .PHONY: help setup lint format typecheck test check data topology calibrate baseline features candidates evaluate validation-report correlation-report tune-correlation train union diagnose separation promote rollback inject clean clean-stack clean-plan \
-	env-check up down ps logs spark-smoke detect detect-stop correlate correlate-stop detect-check detect-reset db-migrate db-topology replay sink replay-check dashboards \
+	env-check up down ps logs spark-smoke detect detect-stop correlate correlate-stop correlate-check detect-check detect-reset db-migrate db-topology replay sink replay-check dashboards \
 	test-integration
 
 # Local stack. .env is read by Compose and sourced for Python; its values are never printed.
@@ -127,6 +127,9 @@ correlate-stop: env-check  ## Stop the streaming correlator (its state is rebuil
 
 detect-check: env-check  ## Milestone 2 Definition of done: replay a validation day, streamed alarms == offline (ARGS="--day 2013-12-03"; make detect first)
 	$(COMPOSE) --profile spark run --rm --build detect-check $(ARGS)
+
+correlate-check: env-check  ## Milestone 3 Definition of done: replay a validation day, streamed incidents == offline correlation (ARGS="--day 2013-12-03"; make detect, correlate, sink first)
+	$(COMPOSE) --profile spark run --rm --build correlate-check $(ARGS)
 
 detect-reset: env-check  ## Remove the detector job and its checkpoint (needed after a promotion); then make detect
 	$(COMPOSE) --profile spark rm --stop --force detector
