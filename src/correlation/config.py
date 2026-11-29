@@ -1,0 +1,53 @@
+"""The correlator's settings (`correlation.yaml`): grouping window, settle time, scoring weights.
+
+Times are gaps in data time between interval starts, counted in telemetry intervals
+(`common.telemetry.INTERVAL`, 10 minutes), so offline and streaming correlation of the same
+alarms agree. An alarm `k` intervals after an open incident's last alarm joins it if
+`k <= window`; the incident settles once data time is more than `settle` intervals past its last
+alarm, so with `settle >= window` an alarm the window admits never finds it settled.
+"""
+
+from __future__ import annotations
+
+from functools import cache
+from importlib.resources import files
+from typing import Annotated, Self
+
+from pydantic import Field, PositiveInt, model_validator
+
+from common.domain.loader import FrozenModel, read_config
+
+# Finite: an infinite weight times a zero term is NaN, and NaN scores sort arbitrarily.
+Weight = Annotated[float, Field(ge=0, allow_inf_nan=False)]
+
+
+class Weights(FrozenModel):
+    """Weights of a root candidate's score terms (milestone 3, Step 3)."""
+
+    signature: Weight
+    coverage: Weight
+    purity: Weight
+
+    @model_validator(mode="after")
+    def _not_all_zero(self) -> Self:
+        if self.signature + self.coverage + self.purity == 0:
+            raise ValueError("at least one weight must be positive: all candidates would tie")
+        return self
+
+
+class Settings(FrozenModel):
+    window: PositiveInt  # max gap (intervals) from an incident's last alarm to one that joins
+    settle: PositiveInt  # gap (intervals) beyond which an incident takes no more alarms
+    weights: Weights
+
+    @model_validator(mode="after")
+    def _settle_covers_window(self) -> Self:
+        # Otherwise an alarm inside the window could find its incident already settled.
+        if self.settle < self.window:
+            raise ValueError(f"settle ({self.settle}) must be >= window ({self.window})")
+        return self
+
+
+@cache
+def load_settings() -> Settings:
+    return read_config(Settings, files("correlation").joinpath("correlation.yaml"))

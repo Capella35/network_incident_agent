@@ -24,11 +24,12 @@ Correlation is built **offline first and streamed second**, as detection was. Th
 - **Done when:** a full re-score of the topic stays below 90% of the detector's limit with 0 OOM kills, and `make detect-check ARGS="--day 2013-12-03"` still MATCHes.
 - **Result (2026-11-28 → 2026-11-29): not met, accepted by the user.** Kept `MALLOC_ARENA_MAX=2`: peak 1,410 MiB anon + swap = **92%** of the limit (from 98%), 0 OOM kills. The memory is process overhead (JVM ~365 MiB beyond its heap, Python driver and worker), not Spark state, so the planned state levers do not reach it: `maxBatchesToRetainInMemory=1` changed nothing (97%), so smaller Arrow batches and RocksDB were not tried; serial GC 93%; a 384 MB heap is refused by Spark (minimum 450 MiB usable). Measurements: `BUILD_LOG.md` 2026-11-28, M3 step 0; reason: `DECISIONS.md` 2026-11-29.
 
-### Step 1 — Package, config, incident tables, Rule 6 boundary (~1–1.5 h)
+### Step 1 — Package, config, incident tables, Rule 6 boundary (~1–1.5 h) — *done 2026-11-29*
 - `src/correlation/` (via the `new-package` skill); `correlation.yaml` (versioned, `read_config`): grouping window, settle time, scoring weights, all defaults tuned in Step 6 on validation weeks only.
 - Migration `005_incidents.sql`: `incidents` (the M3 fields of the incident record in `specs/04-correlation.md`: `incident_id`, `replay_run_id`, `opened_at`, `updated_at`, `settled`, `affected_cells`, `root_node_id`, `root_node_level`, `root_candidates` JSONB, `constraint_violations`, `detector_model_version`, `correlator_version`) and `incident_alarms` (`incident_id`, `alarm_id`). Fields later stages fill (labels, report text, draft, human status, audit trail) are added by their own milestones' migrations, not now.
 - `tests/test_import_boundaries.py`: `correlation` must not import `evaluation` or read ground-truth files (by import and by file name, as for Rules 6 and 15).
 - **Done when:** `make db-migrate` applies 005 twice without error, and the boundary test passes and fails on a planted violation.
+- **Result (2026-11-29):** met. `make db-migrate` exit 0 three times on the stack (005 only "already exists, skipping" after the first); a planted `src/correlation/planted_violation.py` (`from evaluation import report`) failed `test_repo_respects_import_boundaries`, which passes again without it. The Rule 6 rule is an allowlist: only `evaluation` and `models.tune` / `promote` / `ensemble` may reach `evaluation`, transitively (`DECISIONS.md` 2026-11-29).
 
 ### Step 2 — Grouping (offline) (~2 h)
 - `correlation.group`: alarms in time order → incidents. An alarm joins the open incident whose cells share its aggregation node and whose last alarm is at most `window` intervals earlier; otherwise it opens a new incident. An incident **settles** after `settle` quiet intervals and then takes no more alarms. Settling is the correlator's state, not the human lifecycle (`specs/07-human-gate.md`, M4).
@@ -102,4 +103,4 @@ Fault-category, severity and team labels (the M4 classifier; the correlator only
 
 ## Status
 
-Plan confirmed by the user 2026-11-28. Step 0 closed 2026-11-29 with its Done when not met (92% of the detector's limit, accepted by the user; `DECISIONS.md` 2026-11-29). Next: Step 1.
+Plan confirmed by the user 2026-11-28. Step 0 closed 2026-11-29 with its Done when not met (92% of the detector's limit, accepted by the user; `DECISIONS.md` 2026-11-29). Step 1 done 2026-11-29. Next: Step 2 (grouping, offline).

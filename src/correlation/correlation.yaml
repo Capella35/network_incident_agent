@@ -1,0 +1,16 @@
+# Alarm correlator settings (src/correlation/config.py; specs/milestones/milestone-3.md).
+# Starting values, not tuned: Milestone 3 Step 6 tunes them on validation weeks only (Rule 7).
+version: 1
+# An alarm joins an open incident under the same aggregation node if that incident's last alarm
+# is at most this many 10-minute intervals earlier. 1 = the provisional M2 grouping's gap.
+window: 1
+# An incident settles once data time is more than this many intervals past its last alarm,
+# and then takes no more alarms. Must be >= window.
+settle: 6
+# Root-candidate score = weighted sum of: the best-matching fault signature's predicates,
+# coverage (share of the candidate's cells alarming), purity (share of the incident's cells
+# under the candidate).
+weights:
+  signature: 1.0
+  coverage: 1.0
+  purity: 1.0

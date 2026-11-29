@@ -20,6 +20,24 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-11-29 — Milestone 3, step 1: package, config, incident tables, Rule 6 boundary
+
+**What was built (branch `m3/step-1-incident-tables`, on `m3/step-0-detector-memory`):**
+- `src/correlation/` (wheel + mypy): `config.py` + `correlation.yaml` (versioned, `read_config`): `window` 1, `settle` 6 (intervals of data time, untuned; Step 6 tunes them), weights signature / coverage / purity 1.0.
+- `infra/db/005_incidents.sql`: `incidents` (the M3 fields of the incident record; root = candidate #1 enforced) and `incident_alarms` (one incident per alarm per correlator version); `pipeline_writer` SELECT/INSERT/UPDATE, `readonly` SELECT.
+- `tests/test_import_boundaries.py`: Rule 6 allowlist for `evaluation` (transitive) + planted-violation test; `tests/correlation/test_config.py`; `tests/integration/test_incidents_schema.py` (6 cases on the stack).
+
+**Tests run and results:**
+- `make check`: 554 passed + 1 skipped, 91.33% coverage. `make test-integration`: 37 passed (31 + 6 new).
+- Done when: `make db-migrate` exit 0 three times (005 "already exists, skipping" after the first); planted `src/correlation/planted_violation.py` (`from evaluation import report`) → `test_repo_respects_import_boundaries` failed with `correlation.planted_violation imports evaluation (Rule 6)`; removed → passes.
+- Reviewed: `/simplify` (4 reviewers): Rule 6 rule made an allowlist; unused `alarm_id` index dropped; root = candidate #1 CHECK added; pydantic-only test cases and a README duplicate removed; skipped: dropping the all-zero-weights check (Step 6's search can sample it), the `detector_model_version` rename (the spec's name). `/code-review` medium: 2 important fixed (the root CHECK passed on NULL; an alarm could be in two incidents), 3 nits fixed (settle/window semantics stated, weights finite, allowlist by module), 1 nit skipped (CHECK on `root_node_level` would copy domain names into SQL; cell de-duplication is the writer's job in Steps 2–3). The incident tables (empty) were dropped and re-created on the stack after the review changed the schema.
+
+**Decisions made:** `DECISIONS.md` 2026-11-29 (M3 Step 1).
+
+**Open items:**
+- The correlator version string (in incident IDs and `correlator_version`) is defined in Step 2.
+- Writers must de-duplicate `affected_cells` (Steps 2–3).
+
 ## 2026-11-28 → 2026-11-29 — Milestone 3, step 0: detector memory headroom (closed, Done when not met)
 
 **What was built (uncommitted, branch `m3/step-0-detector-memory`):**
