@@ -203,6 +203,7 @@ def test_alarm_and_heartbeat_fields_are_the_table_columns() -> None:
 
 
 @pytest.mark.parametrize("error", [OSError("read-only file system"), ValueError("no champion")])
+@pytest.mark.usefixtures("local_mlflow")  # job.run builds an MlflowClient: never the default store
 def test_a_champion_that_cannot_be_loaded_exits_1_with_one_line(
     error: Exception, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

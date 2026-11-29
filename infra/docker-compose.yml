@@ -244,6 +244,9 @@ services:
       POLARS_MAX_THREADS: "1"
       OMP_NUM_THREADS: "1"
       OPENBLAS_NUM_THREADS: "1"
+      # glibc keeps up to 8 malloc arenas per core per process; two caps the native memory the
+      # JVM and the Python processes hold after a busy batch (M3 Step 0, measured).
+      MALLOC_ARENA_MAX: "2"
     ports:
       - "127.0.0.1:4040:4040"  # Spark UI
     volumes:
