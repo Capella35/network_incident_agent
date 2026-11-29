@@ -1,11 +1,13 @@
 # 04 — Correlation and root cause
 
-Groups the alarm storm into **one incident** and ranks the most likely **root node**. Built in Milestone 3 (`milestones/milestone-3.md`). Drawn from `PROJECT.md` → What is being built (item 6) and `01-domain-model.md`; details still open are marked **(M3)**.
+Groups the alarm storm into **one incident** and ranks the most likely **root node**. Built in Milestone 3 (`milestones/milestone-3.md`). Drawn from `PROJECT.md` → What is being built (item 6) and `01-domain-model.md`. The details left open here were settled in Milestone 3 (2026-11-29) and are described below.
 
 ## Behavior
 - The correlator (`src/correlation/`) groups alarms **in time** and **across the topology graph** (cell → site → aggregation node → core) into one incident.
 - **Incidents open only from detector output, never from ground truth** (Rule 6).
-- **Root-node ranking:** candidates are the affected cells' common ancestors; each is scored with the fault signatures (`01-domain-model.md` §4), and the ranked list is stored (`root_candidates`). Scoring function and grouping windows **(M3)**.
+- **Grouping** (`correlation.group`, settings in `src/correlation/correlation.yaml`): alarms of one replay run and detector version, on cells under the **same aggregation node**, chain into one incident while each is at most `window` = 6 intervals (one hour) after the incident's last alarm; a longer gap opens a new incident. An incident **settles** (takes no more alarms) once data time is more than `settle` = 6 intervals past its last alarm. Incident IDs are deterministic (run, first alarm, correlator version). Tuned on the validation weeks (Milestone 3 Step 6; `DECISIONS.md` 2026-11-29).
+- **Root-node ranking** (`correlation.rank`): candidates are the affected cells' lowest common ancestor and every ancestor up to the core (for a single cell: the cell, its site, …). Score = `signature × match + coverage × coverage + purity × purity`, weights 1/1/1: *match* is the best of the fault signatures (`01-domain-model.md` §4) whose fault type may have the candidate's level as root, in [0, 1], over KPI values against the training-week seasonal baseline plus change events; *coverage* is the share of the candidate's cells alarming; *purity* the share of the incident's cells under it. Ties go to the deeper candidate. The ranked list is stored (`root_candidates`), each with its best-matching signature.
+- **Streaming = offline:** the streaming correlator (`correlation.service`, Kafka `alarms` → Postgres) calls the same functions and writes an incident only once final (settled at a one-day watermark, or the run finished); `make correlate-check` proves the incidents identical to the offline correlation (Milestone 3 Step 8).
 - **Consistency constraints** (`01-domain-model.md` §4) are checked on every incident: every affected cell is a descendant of the root node, and the fault type's root level matches.
 - **Alarm-to-incident compression ratio** is reported (Definition of done) and shown on the "alarm storm vs. incidents" dashboard.
 
@@ -14,17 +16,17 @@ Correct root node ranked **#1 in ≥ 80%** of multi-cell incidents (`00-overview
 
 ## Incident record
 
-The record every later stage reads and adds to (classifier: labels; agent: draft; console: human decisions). Fields marked **TODO** were inferred.
+The record every later stage reads and adds to (classifier: labels; agent: draft; console: human decisions). Fields marked **TODO** were inferred. Milestone 3 stores the correlator's fields in Postgres `incidents` / `incident_alarms` (`infra/db/005_incidents.sql`): `incident_id`, `opened_at`, alarm membership, `affected_cells`, `root_node_id`, `root_node_level`, `root_candidates`, `detector_model_version`, plus `replay_run_id`, `updated_at`, `settled`, `constraint_violations` and `correlator_version`. Labels, report text, evidence, the agent draft and the human fields come with their milestones.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `incident_id` | string | Unique incident ID |
-| `opened_at` | timestamp | When the correlator opened the incident (from detector output only) |
-| `alarm_ids` | list[string] | Cell alarms grouped into this incident |
+| `opened_at` | timestamp | The first alarm's interval (data time, so offline and streaming agree; from detector output only) |
+| `alarm_ids` | list[string] | Cell alarms grouped into this incident (table `incident_alarms`) |
 | `affected_cells` | list[string] | Cells in the incident (blast radius) |
 | `root_node_id` | string | Top-ranked root node (cell, site, aggregation node, or core) |
-| `root_node_level` | enum | `cell` / `site` / `aggregation` / `core` |
-| `root_candidates` | list[{node_id, score}] | TODO (inferred): ranked root-node candidates |
+| `root_node_level` | enum | The root's topology entity type from `common.domain`: `Cell` / `Site` / `AggregationNode` / `Core` |
+| `root_candidates` | list[{node_id, score, signature}] | Ranked root-node candidates, best first; `signature` = the best-matching fault type's signature, or none |
 | `fault_category` | enum | `cell_outage` / `site_power` / `backhaul` / `congestion` / `config_push` / `no_fault` |
 | `severity` | enum | `minor` / `major` / `critical` |
 | `owning_team` | enum | `RAN` / `Field Ops` / `Transport` / `RAN Capacity` / `Core/Config` |

@@ -20,6 +20,30 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-11-29 — Milestone 3, step 10: close-out (Milestone 3 done)
+
+**What was done (branch `m3/step-10-close-out`, from `main` after PR #24 was merged at the user's request):**
+- The Milestone 3 validation report re-run on the final code and recorded (`evals/results-log.md`).
+- `specs/04-correlation.md`: the **(M3)** markers resolved (grouping and ranking rules, streaming = offline, the incident fields M3 stores; `root_node_level` values are the domain's entity types, `root_candidates` carries the signature).
+- README status (Milestones 1–3 done), milestone file, `DECISIONS.md` (Milestone 3 done), `CLAUDE.md`, handoff → Milestone 4.
+- No code changes.
+
+**Tests run and results:**
+- `make correlation-report` on `main` `c575880`: run **1c6ca70e** (MLflow `detector-evaluation`), identical to the Step 6 confirmation run 1022c294: 3,942 alarms → 58 incidents (compression 67.97), 4 false (0.29/day; the M2 grouping of the same alarms: 0.29), root #1 94.7% (36/38 multi-cell; #1-2 97.4%; per fault 93.5%, 29/31); per type backhaul 8/8, config push 5/5, site power 23/24, congestion 0/1; 2 misranks, both *missed* (detection). 18.3 s, 811 MiB peak RSS. Validation, SYNTHETIC faults and topology, tuned on the same weeks: optimistic until the test weeks at M6.
+- Guardrails (Milestone 3: none new; re-checked):
+  - **R1 pass** (with a recorded event). Caps sum to 4,736 MiB in a 5.29 GiB Docker VM on the 8 GB laptop. Snapshot with the stack idle: correlator 220 MiB / 384, detector 605 MiB / 1.5 GiB, Kafka 433 / 1024, Grafana 229 / 512, Postgres 167 / 512, MLflow 141 / 768; no OOMKilled flag. Under load: the Step 8 parity run had the correlator at 172 / 384 (Step 7 peak ~298) and the detector at 974 MiB / 1.5 GiB; Step 0 measured the detector's full re-score at 92% of its limit (Done when not met, accepted). Event: during Step 8 the detector exited 137 while an image build ran under host memory pressure (it restarted once). Claude Code also stopped background shells for low host memory three times this milestone; builds now run with the detector stopped.
+  - **R3 pass.** `make clean` covers the correlator (Step 9: champion copies kept while it runs; its stopped container removed before the volume; its state is Postgres rows and Kafka offsets). Disk: 233 GiB, 91% used (19 GiB free); Docker build cache 27.8 GB (11.6 GB reclaimable), images 22 GB: `docker builder prune` is the user's call.
+  - **S5 pass.** Every Compose image and Dockerfile base pinned to an exact version (postgres 18.7-alpine3.23, apache/kafka 4.3.2, mlflow v3.17.2, grafana 13.2.6, uv 0.13.8, temurin 17.0.21.1_2, python 3.11.17-slim-bookworm); `uv lock --check` consistent (90 packages).
+  - **P4 pass.** `git ls-files data/` = README, manifest template, manifest only; `data/processed` ignored.
+  - **Rule 6 pass.** `tests/test_import_boundaries.py` 9 passed, incl. planted correlation → evaluation / injector imports refused.
+
+**Decisions made:** (also in DECISIONS.md)
+- Milestone 3 done; the spec now states the M3 rules.
+
+**Open items:**
+- Milestone 4 (classifier + console): its detailed plan is to be written with the user before it starts.
+- Disk 91% (build cache), the real `make clean` (MLflow runs), congestion detection (1/12), and the carried items in the handoff.
+
 ## 2026-11-29 — Milestone 3, step 9: dashboard and health
 
 **What was built (branch `m3/step-9-dashboard`, from `main` after PR #23 was merged at the user's request):**
