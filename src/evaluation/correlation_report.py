@@ -19,6 +19,8 @@ the champion's fitted baseline. Incidents are matched to faults with the M2 rule
   grouping's figure for the same alarms;
 - **merge rate** (matched incidents matching 2+ faults) and **split rate** (matched faults
   matched by 2+ incidents; faults with onset in the measured days).
+Every misranked multi-cell incident is diagnosed (Step 5): merge, split, missed (detection), or
+scoring, with the true root's rank and each candidate's predicate results (`misranks.csv`).
 One run in the MLflow experiment `detector-evaluation` (role `correlation-report`). Validation
 days only (Rule 7); tuning and reporting share them, so the numbers are optimistic until M6.
 """
@@ -32,6 +34,7 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import astuple, dataclass
 from datetime import date
+from enum import StrEnum
 from pathlib import Path
 
 import mlflow
@@ -45,7 +48,7 @@ from correlation import evidence
 from correlation.config import correlator_version, load_settings
 from correlation.group import Incident
 from correlation.pipeline import Correlated, correlate
-from correlation.rank import Inputs
+from correlation.rank import Candidate, Inputs
 from evaluation import ground_truth, metrics, report, validation_report
 from evaluation.ground_truth import Fault
 from models import cli, detectors, tracking
@@ -96,6 +99,35 @@ def _rate(part: int, whole: int) -> float | None:
     return part / whole if whole else None
 
 
+class Cause(StrEnum):
+    """Why a multi-cell incident's #1 candidate is not its fault's root (Step 5)."""
+
+    MERGE = "merge"  # grouping: the incident also matched another fault
+    SPLIT = "split"  # grouping: some of the fault's cells are in another incident
+    MISSED = "missed"  # detection: some of the fault's cells are in no incident
+    SCORING = "scoring"  # the fault's cells are all there; the ranking chose another node
+
+
+@dataclass(frozen=True)
+class Misrank:
+    """One multi-cell incident whose #1 candidate is not the graded fault's root node."""
+
+    incident_id: str
+    fault_id: str
+    fault_type: str
+    cause: Cause
+    true_root: str
+    true_level: str
+    true_rank: int | None  # 1-based position among the candidates; None: not a candidate
+    top: str
+    top_level: str
+    top_signature: str | None
+    # The fault is matched by 2+ incidents; also true for a scoring misrank whose incident holds
+    # every cell while another incident holds some of them again (cause = the ranking's fault).
+    split: bool
+    predicates: str  # each candidate's signature matches, coverage, purity, score (`_predicates`)
+
+
 @dataclass(frozen=True)
 class CorrelationResult:
     days: tuple[date, ...]
@@ -104,6 +136,7 @@ class CorrelationResult:
     false_incidents: int
     overall: Counts
     by_type: dict[str, Counts]  # every real fault type, sorted by name
+    misranks: tuple[Misrank, ...]  # in incident order
 
     @property
     def compression(self) -> float | None:
@@ -121,14 +154,18 @@ def measure(
     start, end = milan.window(days)
     rows = {t: Counts() for t in sorted(f.name for f in load_domain().faults.values() if f.is_real)}
     matched = [(c, _matches(c.incident, faults)) for c in correlated]
-    for c, found in matched:
-        if found:
-            graded = _graded(c.incident, found)
-            rows[graded.fault_type] += _incident_counts(c, graded, merge=len(found) >= SEVERAL)
+    graded = [(c, found, _graded(c.incident, found)) for c, found in matched if found]
+    for c, found, fault in graded:
+        rows[fault.fault_type] += _incident_counts(c, fault, merge=len(found) >= SEVERAL)
     hits = Counter(f.fault_id for _, found in matched for f in found)
+    held: dict[str, set[str]] = {}  # fault -> the cells its matching incidents hold
+    for c, found in matched:
+        for f in found:
+            held.setdefault(f.fault_id, set()).update(c.incident.affected_cells)
     for f in faults:
         if start <= f.onset < end and hits[f.fault_id]:
             rows[f.fault_type] += Counts(faults=1, splits=int(hits[f.fault_id] >= SEVERAL))
+    diagnosed = (_misrank(c, found, fault, hits=hits, held=held) for c, found, fault in graded)
     return CorrelationResult(
         days=tuple(days),
         alarms=sum(len(c.incident.alarm_ids) for c in correlated),
@@ -136,6 +173,7 @@ def measure(
         false_incidents=sum(not found for _, found in matched),
         overall=sum(rows.values(), Counts()),
         by_type=rows,
+        misranks=tuple(m for m in diagnosed if m is not None),
     )
 
 
@@ -160,9 +198,56 @@ def _incident_counts(c: Correlated, graded: Fault, *, merge: bool) -> Counts:
         alarms=len(c.incident.alarm_ids),
         merges=int(merge),
         multi_cell=int(multi),
-        root_first=int(multi and candidates[0] == graded.root_node),
+        root_first=int(multi and c.ranking.root.node_id == graded.root_node),
         root_top2=int(multi and graded.root_node in candidates[:2]),
     )
+
+
+def _misrank(
+    c: Correlated,
+    found: Sequence[Fault],
+    graded: Fault,
+    *,
+    hits: Counter[str],
+    held: dict[str, set[str]],
+) -> Misrank | None:
+    """The diagnosis of a misranked multi-cell incident; None if it is not one. `hits`: how many
+    incidents match each fault; `held`: the cells they hold. A merge is named first, even with
+    all of the fault's cells present: the other fault's cells raise the candidates' common
+    ancestor, so grouping changed what could rank first."""
+    top = c.ranking.root
+    if len(graded.cells) < SEVERAL or top.node_id == graded.root_node:
+        return None
+    missing = set(graded.cells) - set(c.incident.affected_cells)
+    if len(found) >= SEVERAL:
+        cause = Cause.MERGE
+    elif missing & held[graded.fault_id]:  # another incident holds some of them
+        cause = Cause.SPLIT
+    elif missing:
+        cause = Cause.MISSED
+    else:
+        cause = Cause.SCORING
+    ids = [x.node_id for x in c.ranking.candidates]
+    return Misrank(
+        incident_id=c.incident.incident_id,
+        fault_id=graded.fault_id,
+        fault_type=graded.fault_type,
+        cause=cause,
+        true_root=graded.root_node,
+        true_level=graded.root_level,
+        true_rank=ids.index(graded.root_node) + 1 if graded.root_node in ids else None,
+        top=top.node_id,
+        top_level=top.level,
+        top_signature=top.signature,
+        split=hits[graded.fault_id] >= SEVERAL,
+        predicates="; ".join(_predicates(x) for x in c.ranking.candidates),
+    )
+
+
+def _predicates(x: Candidate) -> str:
+    """`node: fault=match, ...; coverage; purity -> score` for one candidate."""
+    sigs = ", ".join(f"{f}={m:.2f}" for f, m in x.matches) or "no signature applies"
+    return f"{x.node_id}: {sigs}; coverage {x.coverage:.2f}; purity {x.purity:.2f} -> {x.score:.2f}"
 
 
 def render(
@@ -198,7 +283,36 @@ def render(
             f"| {report.pct(r['root_first_rate'])} | {report.pct(r['root_top2_rate'])} "
             f"| {report.pct(r['merge_rate'])} | {c.faults} | {report.pct(r['split_rate'])} |"
         )
-    return "\n".join(lines) + "\n"
+    return "\n".join([*lines, "", *_misrank_lines(result.misranks)]) + "\n"
+
+
+def _misrank_lines(misranks: Sequence[Misrank]) -> list[str]:
+    """The diagnosis: counts per cause, then one row per misranked multi-cell incident."""
+    causes = Counter(m.cause for m in misranks)
+    return [
+        "## Misranked multi-cell incidents",
+        "",
+        "Cause: merge (also matched another fault), split (some of the fault's cells in another "
+        "incident), missed (some in no incident: detection), scoring (all its cells, another "
+        "node ranked first). "
+        + ", ".join(f"{c}: {causes[c]}" for c in Cause)
+        + f"; total {len(misranks)}.",
+        "",
+        "| Incident | Fault | Type | Cause | True root (rank) | #1 (signature) | Fault split |",
+        "|---|---|---|---|---|---|---|",
+        *(
+            f"| {m.incident_id} | {m.fault_id} | {m.fault_type} | {m.cause} "
+            f"| {m.true_root} {m.true_level} ({m.true_rank or 'not a candidate'}) "
+            f"| {m.top} {m.top_level} ({m.top_signature or 'none'}) "
+            f"| {'yes' if m.split else 'no'} |"
+            for m in misranks
+        ),
+    ]
+
+
+def misranks_csv(result: CorrelationResult) -> str:
+    """Every misranked multi-cell incident with each candidate's predicate results."""
+    return report.rows_csv(result.misranks, Misrank)
 
 
 def mlflow_metrics(result: CorrelationResult) -> dict[str, float]:
@@ -276,6 +390,7 @@ def run(data_dir: Path) -> str:
             }
         )
         mlflow.log_text(md, "report.md")
+        mlflow.log_text(misranks_csv(result), "misranks.csv")
     return md
 
 

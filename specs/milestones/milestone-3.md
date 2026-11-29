@@ -57,9 +57,10 @@ Correlation is built **offline first and streamed second**, as detection was. Th
 - **Done when:** every number is checked by hand on a 1-day fixture, and a real run on the validation weeks is recorded in MLflow and `evals/results-log.md`.
 - **Result (2026-11-29):** met. Hand-checked 1-day fixture (`tests/evaluation/test_correlation_report.py`: 5 faults, 7 incidents, every count and rate worked out in its docstring). Real run `a0f7933c` (`evals/results-log.md`): 3,942 alarms → 81 incidents (48.7 per incident), 0.29 false incidents/day (= the provisional M2 grouping), **root #1 86.2%** of 58 multi-cell incidents (#1-2 98.3%), merges 0%, **splits 63.4%** of 41 matched faults; config push 4/8 and congestion 0/3 at #1. Untuned correlator, validation weeks: optimistic.
 
-### Step 5 — Diagnose misranked incidents (~1 h)
+### Step 5 — Diagnose misranked incidents (~1 h) — *done 2026-11-29*
 - Per multi-cell incident whose root is wrong: fault type, true root vs top candidate (their levels), each candidate's predicate results, and whether the cause is grouping (a merge or a split) or scoring. This decides what Step 6 tunes.
 - **Done when:** the diagnosis is recorded in `BUILD_LOG.md` with counts per cause.
+- **Result (2026-11-29):** met. Run `749265a4`: 8 of 58 multi-cell incidents misranked: split 4, missed 4, merge 0, scoring 0 (`BUILD_LOG.md`; cause rules in `DECISIONS.md`). Step 6 therefore tunes grouping.
 
 ### Step 6 — Tune grouping and scoring on validation weeks (~1.5–2 h)
 - A small grid over `window`, `settle`, and the scoring weights (`splits.require(day, Split.VALIDATION)`), with a fixed number of points and a wall-clock limit (as R4). Objective: root #1 rate on multi-cell incidents, subject to false incidents ≤ 1.0/day; merge and split rates reported for each point.
@@ -106,4 +107,4 @@ Fault-category, severity and team labels (the M4 classifier; the correlator only
 
 ## Status
 
-Plan confirmed by the user 2026-11-28. Step 0 closed 2026-11-29 with its Done when not met (92% of the detector's limit, accepted by the user; `DECISIONS.md` 2026-11-29). Steps 1–4 done 2026-11-29 (first real numbers: `evals/results-log.md`). Next: Step 5 (diagnose misranked incidents).
+Plan confirmed by the user 2026-11-28. Step 0 closed 2026-11-29 with its Done when not met (92% of the detector's limit, accepted by the user; `DECISIONS.md` 2026-11-29). Steps 1–5 done 2026-11-29 (diagnosis: split 4, missed 4, merge 0, scoring 0). Next: Step 6 (tune grouping).

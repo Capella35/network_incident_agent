@@ -63,7 +63,7 @@ def _correlated(
         detector_model_version="detector/1",
         correlator_version="correlation/test",
     )
-    candidates = tuple(Candidate(n, "", 0.0, None) for n in ranked)
+    candidates = tuple(Candidate(n, "", 0.0, None, (), 0.0, 0.0) for n in ranked)
     return Correlated(incident, Ranking(candidates, ()))
 
 
@@ -161,3 +161,48 @@ def test_detector_alarm_rows_are_stamped_grouped_and_ranked() -> None:
     assert {m.alarm_id for m in batch} == {
         a for c in got for a in c.incident.alarm_ids
     }  # IDs as the streaming job stamps them (`scoring.stamp`)
+
+
+def test_misranked_multi_cell_incidents_are_diagnosed() -> None:
+    """I7 holds all of FA's cells but ranks AGG-1 above FA's root SITE-1: scoring; FA is also
+    split (I1, I7). The other multi-cell incidents (I1, I2) rank their root first."""
+    r = cr.measure(CORRELATED, FAULTS, days=[DAY])
+    (m,) = r.misranks
+    assert (m.incident_id, m.fault_id, m.cause, m.true_root, m.true_rank, m.top, m.split) == (
+        "INC-I7",
+        "FA",
+        cr.Cause.SCORING,
+        "SITE-1",
+        2,
+        "AGG-1",
+        True,
+    )
+    md = cr.render(r, {}, m2_false_per_day=0.0)
+    assert "merge: 0, split: 0, missed: 0, scoring: 1; total 1." in md
+    assert "| INC-I7 | FA | site_power | scoring | SITE-1 Site (2) | AGG-1  (none) | yes |" in md
+    assert cr.misranks_csv(r).splitlines()[0].startswith("incident_id,fault_id,fault_type,cause")
+
+
+def test_merge_split_and_missed_cells_are_told_apart() -> None:
+    """M matches FB and FE (merge). P holds only CELL-1-1 of FA: missed while no other incident
+    holds FA's other cell, split once Q (CELL-1-2) does."""
+    merged = _correlated("M", ("CELL-1-1", "CELL-1-2", "CELL-2-1"), 3, (40, 41), ("CORE-1",))
+    partial = _correlated("P", ("CELL-1-1",), 1, (12, 12), ("CELL-1-1", "SITE-1"))
+    rest = _correlated("Q", ("CELL-1-2",), 1, (13, 13), ("CELL-1-2", "SITE-1"))
+    alone = cr.measure((merged, partial), FAULTS, days=[DAY])
+    assert [(m.fault_id, m.cause, m.true_rank) for m in alone.misranks] == [
+        ("FB", cr.Cause.MERGE, None),
+        ("FA", cr.Cause.MISSED, 2),
+    ]
+    both = cr.measure((partial, rest), FAULTS, days=[DAY])
+    assert [m.cause for m in both.misranks] == [cr.Cause.SPLIT, cr.Cause.SPLIT]
+    # A second incident on the same cell holds none of the missing cell: still missed.
+    again = _correlated("R", ("CELL-1-1",), 1, (14, 14), ("CELL-1-1", "SITE-1"))
+    repeat = cr.measure((partial, again), FAULTS, days=[DAY])
+    assert [(m.cause, m.split) for m in repeat.misranks] == [(cr.Cause.MISSED, True)] * 2
+
+
+def test_misranks_csv_has_a_header_when_nothing_is_misranked() -> None:
+    r = cr.measure(CORRELATED[:1], FAULTS, days=[DAY])  # I1 ranks its root first
+    assert r.misranks == ()
+    assert cr.misranks_csv(r).startswith("incident_id,fault_id,fault_type,cause,")

@@ -99,7 +99,7 @@ def test_control_windows_shift_by_days_inside_the_span_and_avoid_faults() -> Non
     span = (t(0) - timedelta(days=1), t(0) + timedelta(days=2))  # DAY - 1 .. DAY + 1
     day = timedelta(days=1)
     later = ground_truth.Fault(
-        "H", "backhaul", ("CELL-1-1",), t(70) + day, t(71) + day, "AGG-1"
+        "H", "backhaul", ("CELL-1-1",), t(70) + day, t(71) + day, "AGG-1", "AggregationNode"
     )  # A +1d
     got = separation.control_windows([F_A], [F_A, later], span)
     assert [g.fault_id for g in got] == ["A@-1d"]

@@ -14,9 +14,11 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
-from dataclasses import asdict
+from collections.abc import Sequence
+from dataclasses import asdict, fields
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import mlflow
 import polars as pl
@@ -106,9 +108,15 @@ def comparison_table(results: dict[str, metrics.Result]) -> str:
     return "\n".join([*head, *(_comparison_row(n, r) for n, r in results.items())]) + "\n"
 
 
+def rows_csv(rows: Sequence[Any], row_type: type[Any]) -> str:
+    """`row_type` dataclass rows as CSV, one column per field (the header even with no rows)."""
+    columns = [f.name for f in fields(row_type)]
+    return pl.DataFrame([asdict(r) for r in rows], schema=columns, orient="row").write_csv()
+
+
 def outcomes_csv(result: metrics.Result) -> str:
-    """Per-fault outcomes as CSV, the MLflow artifact next to a report."""
-    return pl.DataFrame([asdict(o) for o in result.outcomes]).write_csv()
+    """Every scored fault's outcome as CSV."""
+    return rows_csv(result.outcomes, metrics.FaultOutcome)
 
 
 def _summary_metrics(s: metrics.Summary, suffix: str = "") -> dict[str, float]:
