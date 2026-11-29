@@ -28,6 +28,7 @@ days only (Rule 7); tuning and reporting share them, so the numbers are optimist
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import logging
 import sys
 from collections import Counter
@@ -45,7 +46,7 @@ from common.alarms import AlarmMessage
 from common.domain import load_domain
 from common.telemetry import INTERVAL
 from correlation import evidence
-from correlation.config import correlator_version, load_settings
+from correlation.config import Settings, correlator_version, load_settings
 from correlation.group import Incident
 from correlation.pipeline import Correlated, correlate
 from correlation.rank import Candidate, Inputs
@@ -80,6 +81,8 @@ class Counts:
     root_top2: int = 0  # of those, the root node is #1 or #2
     faults: int = 0  # faults (onset in the days) matched by >= 1 incident
     splits: int = 0  # of those, matched by 2+ incidents
+    multi_faults: int = 0  # of those, on >= 2 cells
+    multi_faults_first: int = 0  # of those, every matching incident ranks the root #1
 
     def __add__(self, other: Counts) -> Counts:
         return Counts(*(a + b for a, b in zip(astuple(self), astuple(other), strict=True)))
@@ -92,6 +95,8 @@ class Counts:
             "root_top2_rate": _rate(self.root_top2, self.multi_cell),
             "merge_rate": _rate(self.merges, self.incidents),
             "split_rate": _rate(self.splits, self.faults),
+            # Per fault, not per incident: splitting a fault cannot add right answers.
+            "fault_root_first_rate": _rate(self.multi_faults_first, self.multi_faults),
         }
 
 
@@ -164,7 +169,7 @@ def measure(
             held.setdefault(f.fault_id, set()).update(c.incident.affected_cells)
     for f in faults:
         if start <= f.onset < end and hits[f.fault_id]:
-            rows[f.fault_type] += Counts(faults=1, splits=int(hits[f.fault_id] >= SEVERAL))
+            rows[f.fault_type] += _fault_counts(f, matched, splits=hits[f.fault_id] >= SEVERAL)
     diagnosed = (_misrank(c, found, fault, hits=hits, held=held) for c, found, fault in graded)
     return CorrelationResult(
         days=tuple(days),
@@ -200,6 +205,21 @@ def _incident_counts(c: Correlated, graded: Fault, *, merge: bool) -> Counts:
         multi_cell=int(multi),
         root_first=int(multi and c.ranking.root.node_id == graded.root_node),
         root_top2=int(multi and graded.root_node in candidates[:2]),
+    )
+
+
+def _fault_counts(
+    f: Fault, matched: Sequence[tuple[Correlated, Sequence[Fault]]], *, splits: bool
+) -> Counts:
+    """A matched fault's row: one fault, maybe split, and, on >= 2 cells, whether every
+    incident matching it ranks its root #1."""
+    multi = len(f.cells) >= SEVERAL
+    first = all(c.ranking.root.node_id == f.root_node for c, found in matched if f in found)
+    return Counts(
+        faults=1,
+        splits=int(splits),
+        multi_faults=int(multi),
+        multi_faults_first=int(multi and first),
     )
 
 
@@ -270,18 +290,20 @@ def render(
         "",
         "Rates: root #1 and #1-2 of multi-cell incidents; merges of matched incidents; splits of "
         "matched faults; matched compression = alarms / incidents of the row (false incidents "
-        "left out). A row is the type of the fault an incident is graded against.",
+        "left out); faults root #1 = matched multi-cell faults whose every incident ranks the root "
+        "#1. A row is the type of the fault an incident is graded against.",
         "",
         "| Fault type | Incidents | Matched compression | Multi-cell | Root #1 | Root #1-2 "
-        "| Merges | Faults matched | Splits |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Merges | Faults matched | Splits | Multi-cell faults | Faults root #1 |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for name, c in [*result.by_type.items(), ("**overall**", result.overall)]:
         r = c.rates()
         lines.append(
             f"| {name} | {c.incidents} | {report.num(r['matched_compression'])} | {c.multi_cell} "
             f"| {report.pct(r['root_first_rate'])} | {report.pct(r['root_top2_rate'])} "
-            f"| {report.pct(r['merge_rate'])} | {c.faults} | {report.pct(r['split_rate'])} |"
+            f"| {report.pct(r['merge_rate'])} | {c.faults} | {report.pct(r['split_rate'])} "
+            f"| {c.multi_faults} | {report.pct(r['fault_root_first_rate'])} |"
         )
     return "\n".join([*lines, "", *_misrank_lines(result.misranks)]) + "\n"
 
@@ -329,9 +351,24 @@ def mlflow_metrics(result: CorrelationResult) -> dict[str, float]:
     return out
 
 
-def run(data_dir: Path) -> str:
-    """Score the champion, correlate its alarms, grade, log one MLflow run; returns the report.
-    Raises ValueError as `validation_report.champion_scored`, or if the ground truth changed."""
+@dataclass(frozen=True)
+class Prepared:
+    """What correlating the champion's validation alarms needs, whatever the settings: built
+    once (`prepare`), then correlated and graded per settings (`correlated_with`)."""
+
+    champion_version: str
+    fault_schedule: str
+    snapshot: str
+    days: tuple[date, ...]
+    m2_false_per_day: float  # the provisional M2 grouping of the same alarms
+    messages: tuple[AlarmMessage, ...]
+    faults: tuple[Fault, ...]
+    inputs: Inputs  # with the current settings; `correlated_with` swaps them
+
+
+def prepare(data_dir: Path) -> Prepared:
+    """Score the champion, read the ground truth, build the evidence. Raises ValueError as
+    `validation_report.champion_scored`, or if the ground truth changed while scoring."""
     with validation_report.champion_scored(data_dir) as champ:
         v, champ_alarms = champ.validation, champ.alarms
         days, reference, snapshot = v.days, v.reference, v.snapshot
@@ -341,10 +378,13 @@ def run(data_dir: Path) -> str:
             champ.result.false_per_day,
         )
     del champ, v  # the validation feature frame: only the alarms are needed from here on
+    for day in days:
+        # A second, explicit Rule 7 guard: `tune.load_validation` already took only validation
+        # days, but correlator tuning (Step 6) must never see others either.
+        splits.require(day, splits.Split.VALIDATION)
     truth = ground_truth.read(data_dir, splits.Split.VALIDATION)
     if truth.fingerprint != schedule:
         raise ValueError("the ground truth changed while scoring: run again")
-    settings = load_settings()
     # A second build of the injected telemetry: the feature frame no longer has raw KPIs, and
     # keeping the raw rows in `tune.load_validation` would cost every tuning run the memory.
     telemetry = replay.telemetry_for(data_dir, days, inject=True)
@@ -352,40 +392,65 @@ def run(data_dir: Path) -> str:
         index=topology.load_index(data_dir / "processed"),
         evidence=evidence.frame(telemetry.rows, reference, features.load_config()),
         changes=tuple(telemetry.change_events),
-        settings=settings,
+        settings=load_settings(),
     )
     del telemetry  # the raw rows: only their evidence is needed from here on
     detector = alarms.detector_version(tracking.MODEL, champion_version)
-    until = milan.window(days)[1] - INTERVAL  # the last interval of the measured days
-    batch = messages(champ_alarms, run=RUN, detector=detector)
-    result = measure(correlate(batch, inputs, until=until), truth.faults, days=days)
-    version = correlator_version(settings)
-    md = render(
-        result,
-        {
-            "Split": report.VALIDATION_SPLIT,
-            "Fault schedule": f"SYNTHETIC, fingerprint {schedule[:8]}",
-            "Champion": f"{tracking.MODEL} v{champion_version}",
-            "Correlator": version,
-            "Code": tracking.code_version(),
-        },
+    return Prepared(
+        champion_version=champion_version,
+        fault_schedule=schedule,
+        snapshot=snapshot,
+        days=tuple(days),
         m2_false_per_day=m2_false,
+        messages=tuple(messages(champ_alarms, run=RUN, detector=detector)),
+        faults=truth.faults,
+        inputs=inputs,
+    )
+
+
+def correlated_with(p: Prepared, settings: Settings) -> CorrelationResult:
+    """`p`'s alarms correlated with `settings` and graded."""
+    inputs = dataclasses.replace(p.inputs, settings=settings)
+    until = milan.window(p.days)[1] - INTERVAL  # the last interval of the measured days
+    return measure(correlate(p.messages, inputs, until=until), p.faults, days=p.days)
+
+
+def provenance(p: Prepared) -> dict[str, str]:
+    return {
+        "Split": report.VALIDATION_SPLIT,
+        "Fault schedule": f"SYNTHETIC, fingerprint {p.fault_schedule[:8]}",
+        "Champion": f"{tracking.MODEL} v{p.champion_version}",
+        "Code": tracking.code_version(),
+    }
+
+
+def run_tags(p: Prepared, role: str) -> dict[str, str]:
+    """The MLflow tags of a run on `p` (this report, or tuning)."""
+    return {
+        **tracking.validation_tags(p.snapshot, p.fault_schedule),
+        "role": role,
+        "champion_version": p.champion_version,
+    }
+
+
+def run(data_dir: Path) -> str:
+    """Correlate the champion's validation alarms with the current settings, grade, log one
+    MLflow run; returns the report. Raises ValueError as `prepare`."""
+    p = prepare(data_dir)
+    settings = p.inputs.settings
+    version = correlator_version(settings)
+    result = correlated_with(p, settings)
+    md = render(
+        result, {**provenance(p), "Correlator": version}, m2_false_per_day=p.m2_false_per_day
     )
     peak = process.check_budget(ROLE, detectors.load_config().memory_budget_mib)
     with tracking.start_run(report.EXPERIMENT, run_name=ROLE):
-        mlflow.set_tags(
-            {
-                **tracking.validation_tags(snapshot, schedule),
-                "role": ROLE,
-                "champion_version": champion_version,
-                "grouping": version,
-            }
-        )
+        mlflow.set_tags({**run_tags(p, ROLE), "grouping": version})
         mlflow.log_param("correlation", settings.model_dump_json())
         mlflow.log_metrics(
             {
                 **mlflow_metrics(result),
-                "m2.false_per_day": m2_false,
+                "m2.false_per_day": p.m2_false_per_day,
                 "peak_rss_mib": peak,
             }
         )

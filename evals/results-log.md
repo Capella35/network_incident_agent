@@ -20,6 +20,7 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-11-28 | validation | 80c52048 (fault schedule 62d292f4) | **M2 Step 11 validation report** (`make validation-report`): champion re-scored from its registered package, on the frame the trials used | **`detector` v1 (champion)**, run 3180d8e5 (MLflow `detector-evaluation`) | 71.9% (41/57) | 1 [0, 9] (KM); detected only: median 0, worst 34 | 0.29 | 2013-12-02 → 12-15 (14) | – | – |
 | 2026-11-28 | validation | 80c52048 (fault schedule 62d292f4) | M2 Step 11 validation report: baseline = latest feasible z-score study at its tuned threshold | zscore study 6321919a, run 3180d8e5 | 64.9% (37/57) | 0 [0, 18] (KM); detected only: median 0, worst 18 | 0.86 | 2013-12-02 → 12-15 (14) | – | – |
 | 2026-11-29 | validation | 80c52048 (fault schedule 62d292f4) | **M3 Step 4 correlation report** (`make correlation-report`): champion alarms → correlator `correlation/1-5c9250ba` (untuned: window 1, settle 6, weights 1/1/1) | `detector` v1 + correlator, run a0f7933c (MLflow `detector-evaluation`) | 71.9% (41/57 faults matched by an incident) | – | 0.29 (4 false of 81 incidents; provisional M2 grouping: 0.29) | 2013-12-02 → 12-15 (14) | **86.2%** (50/58 multi-cell incidents; #1-2: 98.3%) | – |
+| 2026-11-29 | validation | 80c52048 (fault schedule 62d292f4) | **M3 Step 6 tuned correlator** `correlation/1-5f660d48` (window 6, settle 6, weights 1/1/1), chosen by `make tune-correlation` (grid runs 9e6ec630, f260495b) | `detector` v1 + correlator, report run 1022c294 | 71.9% (41/57 faults matched) | – | 0.29 (4 false of 58 incidents) | 2013-12-02 → 12-15 (14) | **94.7%** (36/38 multi-cell incidents; #1-2 97.4%; per fault 93.5%, 29/31) | – |
 
 ## Milestone 2 validation report (2026-11-28)
 
@@ -55,6 +56,22 @@ MLflow run `a0f7933c` (experiment `detector-evaluation`, role `correlation-repor
 Read: the root ranking is strong where a fault takes cells down together (backhaul, site power) and weak for config push (4/8) and congestion (0/3: few, and level-shift sensitive, `DECISIONS.md` 2026-11-29 M3 Step 3). Grouping **splits** most faults (26 of 41 matched faults span 2+ incidents; no merges): the 1-interval window is too tight for faults whose alarms come and go. Step 5 diagnoses the misranks; Step 6 tunes window, settle and weights on these weeks.
 
 **Step 5 diagnosis (2026-11-29):** MLflow run `749265a4` (same inputs and numbers as `a0f7933c`; artifact `misranks.csv`): 8 of the 58 multi-cell incidents misranked: **split 4** (config push on SITE-8, SITE-22), **missed 4** (congestion on SITE-8, site power on SITE-36: cells the detector never alarmed on), merge 0, scoring 0. Cause rules: `DECISIONS.md` 2026-11-29, M3 Step 5.
+
+## Milestone 3 correlator tuning (2026-11-29)
+
+`make tune-correlation`: a fixed grid over window, settle and signature weight on the champion's validation alarms (the same inputs as the Step 4 report; objective root #1 on multi-cell incidents, cap 1.0 false incidents/day, ties to fewer splits then the simpler grouping). Two runs in `detector-evaluation` (role `correlation-tuning`, artifact `grid.md`): **9e6ec630** (window {1, 2, 3, 6}, settle {6, 12}) chose its largest window with splits still falling, so the user had the windows extended once: **f260495b** (window {6, 9, 12, 18}, settle {18, 36}). Signature weight {1, 2} and settle never changed a number. **Validation weeks, SYNTHETIC faults: optimistic** (tuned and reported on the same days; the honest numbers come at M6).
+
+| Window | Incidents | False / day | Multi-cell | Root #1 | Root #1-2 | Merges | Splits | Per-fault root #1 |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 81 | 0.29 | 58 | 86.2% | 98.3% | 0.0% | 63.4% | 87.1% |
+| 2 | 68 | 0.29 | 47 | 85.1% | 97.9% | 0.0% | 46.3% | 87.1% |
+| 3 | 66 | 0.29 | 45 | 86.7% | 97.8% | 0.0% | 41.5% | 90.3% |
+| **6 (chosen)** | 58 | 0.29 | 38 | **94.7%** | 97.4% | 0.0% | 29.3% | **93.5%** |
+| 9 | 55 | 0.29 | 35 | 94.3% | 97.1% | 2.0% | 24.4% | 90.3% |
+| 12 | 52 | 0.29 | 34 | 94.1% | 97.1% | 2.1% | 19.5% | 90.3% |
+| 18 | 46 | 0.29 | 29 | 86.2% | 89.7% | 9.5% | 12.2% | 74.2% |
+
+Chosen and committed in `correlation.yaml`: **window 6, settle 6, weights 1/1/1** (`correlation/1-5f660d48`): the best root #1 rate both per incident and per fault, no merges; from window 9 unrelated faults start to merge and both rates fall. Settle 6 = the smallest tried (same incidents as 12, 18, 36; shortest streaming state). Confirmation report run **1022c294** with the tuned settings: 3,942 alarms → 58 incidents (compression 67.97), 0.29 false/day; root #1 per type: backhaul 8/8, config push 5/5, site power 23/24, congestion 0/1; 2 misranks left, both *missed* (detector never alarmed on some cells: congestion SITE-8, site power SITE-36), none from grouping or scoring.
 
 ## Agent results
 

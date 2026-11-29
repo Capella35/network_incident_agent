@@ -1,15 +1,18 @@
 # Alarm correlator settings (src/correlation/config.py; specs/milestones/milestone-3.md).
-# Starting values, not tuned: Milestone 3 Step 6 tunes them on validation weeks only (Rule 7).
+# Tuned in Milestone 3 Step 6 on the validation weeks only (Rule 7; make tune-correlation, MLflow
+# runs 9e6ec630 and f260495b; DECISIONS.md 2026-11-29, M3 Step 6). Validation numbers: optimistic.
 version: 1
 # An alarm joins an open incident under the same aggregation node if that incident's last alarm
-# is at most this many 10-minute intervals earlier. 1 = the provisional M2 grouping's gap.
-window: 1
+# is at most this many 10-minute intervals earlier. 6 (one hour) beat 1, 2, 3, 9, 12, 18: splits
+# 63% -> 29% with no merges, root #1 86.2% -> 94.7%; from 9 up, unrelated faults merge.
+window: 6
 # An incident settles once data time is more than this many intervals past its last alarm,
-# and then takes no more alarms. Must be >= window.
+# and then takes no more alarms. Must be >= window. 6, 12, 18 and 36 gave the same incidents;
+# the smallest keeps the streaming state shortest.
 settle: 6
 # Root-candidate score = weighted sum of: the best-matching fault signature's predicates,
 # coverage (share of the candidate's cells alarming), purity (share of the incident's cells
-# under the candidate).
+# under the candidate). A signature weight of 2 changed no ranking (Step 5: no scoring misranks).
 weights:
   signature: 1.0
   coverage: 1.0

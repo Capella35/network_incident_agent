@@ -1,0 +1,20 @@
+# Correlator grid search on the validation weeks (milestone 3, step 6; evaluation/correlation_tuning.py).
+# Every point is a full `correlation.yaml` settings; only the listed values vary. The grid is
+# small and fixed: the Step 5 diagnosis found splits (grouping) and no scoring misranks, so
+# grouping gets four windows and two settle times, the signature weight two values. First grid
+# (run 9e6ec630): window {1, 2, 3, 6}, settle {6, 12}; its best point was its largest window, with
+# splits still falling and no merges, so the windows were extended once (the user's choice,
+# DECISIONS.md 2026-11-29, M3 Step 6).
+version: 1
+
+# Guardrail R4: the search stops at whichever comes first (points are tried in grid order).
+budget:
+  max_points: 16   # the whole grid below (4 x 2 x 2, every settle >= every window)
+  timeout_s: 600
+
+# What the grid maximizes (a `Counts.rates` key): the plan's per-incident root #1 rate.
+objective: root_first_rate
+
+window: [6, 9, 12, 18]    # intervals; points with settle < window are skipped (not valid)
+settle: [18, 36]
+signature_weight: [1.0, 2.0]   # coverage and purity stay at their correlation.yaml weights

@@ -62,9 +62,10 @@ Correlation is built **offline first and streamed second**, as detection was. Th
 - **Done when:** the diagnosis is recorded in `BUILD_LOG.md` with counts per cause.
 - **Result (2026-11-29):** met. Run `749265a4`: 8 of 58 multi-cell incidents misranked: split 4, missed 4, merge 0, scoring 0 (`BUILD_LOG.md`; cause rules in `DECISIONS.md`). Step 6 therefore tunes grouping.
 
-### Step 6 — Tune grouping and scoring on validation weeks (~1.5–2 h)
+### Step 6 — Tune grouping and scoring on validation weeks (~1.5–2 h) — *done 2026-11-29*
 - A small grid over `window`, `settle`, and the scoring weights (`splits.require(day, Split.VALIDATION)`), with a fixed number of points and a wall-clock limit (as R4). Objective: root #1 rate on multi-cell incidents, subject to false incidents ≤ 1.0/day; merge and split rates reported for each point.
 - **Done when:** the grid table is in MLflow and `evals/results-log.md`, and the chosen config is committed with the reason.
+- **Result (2026-11-29):** met. Grid runs `9e6ec630` + `f260495b` (windows extended once at the user's choice); chosen **window 6, settle 6, weights 1/1/1** (`correlation/1-5f660d48`, `correlation.yaml`): root #1 94.7% of multi-cell incidents (per fault 93.5%), splits 63% → 29%, no merges, 0.29 false/day (validation, optimistic). Objective kept per incident (the user's choice), per-fault rate reported beside it.
 
 ### Step 7 — Streaming correlator service (~2–3 h)
 - `correlation.service` + Compose service `correlator` (same Python image as the tools, pinned; memory-capped, ~256 MiB; ports none; `127.0.0.1` only if one is ever needed). Consumes Kafka `alarms`, keeps open incidents per replay run in memory, writes incidents and `incident_alarms` to Postgres as `pipeline_writer`, and commits Kafka offsets only after the database commit.
@@ -107,4 +108,4 @@ Fault-category, severity and team labels (the M4 classifier; the correlator only
 
 ## Status
 
-Plan confirmed by the user 2026-11-28. Step 0 closed 2026-11-29 with its Done when not met (92% of the detector's limit, accepted by the user; `DECISIONS.md` 2026-11-29). Steps 1–5 done 2026-11-29 (diagnosis: split 4, missed 4, merge 0, scoring 0). Next: Step 6 (tune grouping).
+Plan confirmed by the user 2026-11-28. Step 0 closed 2026-11-29 with its Done when not met (92% of the detector's limit, accepted by the user; `DECISIONS.md` 2026-11-29). Steps 1–6 done 2026-11-29 (tuned: window 6, settle 6; root #1 94.7% on validation). Next: Step 7 (streaming correlator service).
