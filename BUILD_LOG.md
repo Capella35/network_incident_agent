@@ -20,6 +20,19 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-11-29 — Milestone 3, step 5: diagnose misranked incidents
+
+**What was built (branch `m3/step-5-diagnose`, from `main` after PR #19 was merged at the user's request):** the correlation report diagnoses every misranked multi-cell incident (`Cause`: merge / split / missed / scoring; true root and its rank vs #1 and levels; each candidate's signature matches, coverage, purity, score in `misranks.csv`). `Candidate` carries `matches`, `coverage`, `purity`; `Fault.root_level`; `report.rows_csv`. `make check`: 596 passed + 1 skipped, 91.42%. Reviewed: `/simplify` (4) + `/code-review` medium (1 important fixed: split vs missed; nits fixed; merge-first kept, reason in the docstring).
+
+**Diagnosis (real run `749265a4`, validation, untuned correlator; numbers unchanged from `a0f7933c`):** 8 misranked multi-cell incidents of 58. **Counts per cause: merge 0, split 4, missed 4, scoring 0.**
+- split 4: config push on SITE-8 (3 incidents) and SITE-22 (1): the site's cells alarm in separate incidents, each ranks one cell first; the site is #2.
+- missed 4: congestion on SITE-8 (3 incidents; the true root is not a candidate in one, #2 in two) and site power on SITE-36 (1): the detector never alarms on some of the fault's cells.
+- Scoring never chose wrong when all of a fault's cells were present.
+
+**What it decides for Step 6:** tune grouping (`window`, `settle`) against splits; scoring weights are not the cause. The missed cases are detection (the champion), outside M3's tuning.
+
+**Decisions made:** `DECISIONS.md` 2026-11-29 (M3 Step 5: cause rules).
+
 ## 2026-11-29 — Milestone 3, step 4: correlation report (first real numbers)
 
 **What was built (branch `m3/step-4-correlation-report`, from `main` after PR #18 was merged at the user's request):**

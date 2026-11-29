@@ -116,15 +116,19 @@ def test_constraints_on_a_given_root() -> None:
     alarms = [alarm(c, 0) for c in cells]
     (incident,) = correlate(alarms)
     inputs = Inputs(INDEX, evidence({}), (), SETTINGS)
-    no_change = Candidate("SITE-1", SITE, 3.0, "config_push")
+    no_change = Candidate("SITE-1", SITE, 3.0, "config_push", matches=(), coverage=1.0, purity=1.0)
     assert violations(no_change, incident, inputs) == (
         "config_push without a change event on an affected site by onset",
     )
-    wrong_level = Candidate("SITE-1", SITE, 3.0, "cell_outage")
+    wrong_level = Candidate(
+        "SITE-1", SITE, 3.0, "cell_outage", matches=(), coverage=1.0, purity=1.0
+    )
     assert violations(wrong_level, incident, inputs) == (
         "root SITE-1 is a Site, not a root level of cell_outage",
     )
-    elsewhere = Candidate("CELL-3-1", CELL, 1.0, "cell_outage")
+    elsewhere = Candidate(
+        "CELL-3-1", CELL, 1.0, "cell_outage", matches=(), coverage=1.0, purity=1.0
+    )
     assert violations(elsewhere, incident, inputs) == (
         "affected cells not under root CELL-3-1: ['CELL-1-1', 'CELL-1-2']",
     )

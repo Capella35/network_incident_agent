@@ -30,6 +30,7 @@ class Fault:
     onset: datetime
     end: datetime  # exclusive
     root_node: str
+    root_level: str  # the root node's topology entity type
 
 
 @dataclass(frozen=True)
@@ -44,11 +45,17 @@ def read(data_dir: Path, split: splits.Split) -> GroundTruth:
     if not path.exists():
         raise FileNotFoundError(f'{path} missing: run `make inject ARGS="--split {split}"`')
     meta = json.loads(path.with_suffix(".meta.json").read_text(encoding="utf-8"))
-    columns = ["fault_id", "fault_type", "cells", "onset", "end", "root_node"]
+    columns = ["fault_id", "fault_type", "cells", "onset", "end", "root_node", "root_level"]
     frame = pl.read_parquet(path, columns=columns)
     faults = tuple(
         Fault(
-            r["fault_id"], r["fault_type"], tuple(r["cells"]), r["onset"], r["end"], r["root_node"]
+            r["fault_id"],
+            r["fault_type"],
+            tuple(r["cells"]),
+            r["onset"],
+            r["end"],
+            r["root_node"],
+            r["root_level"],
         )
         for r in frame.sort("onset", "fault_id").iter_rows(named=True)
     )

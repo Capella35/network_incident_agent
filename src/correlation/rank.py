@@ -41,6 +41,12 @@ class Candidate:
     level: str  # topology entity type
     score: float
     signature: str | None  # the best-matching signature's fault type; None if none matches
+    # Every signature that applies to the level: (fault type, match in [0, 1]), by fault type.
+    matches: tuple[tuple[str, float], ...]
+    # The score's other two terms, kept for diagnosis (Step 5): the share of the candidate's
+    # cells alarming, and the share of the incident's cells under it.
+    coverage: float
+    purity: float
 
     def as_json(self) -> dict[str, Any]:
         """One entry of `incidents.root_candidates`."""
@@ -169,6 +175,9 @@ def _candidate(node: str, case: _Case, settings: Settings) -> Candidate:
         level=level,
         score=w.signature * match + w.coverage * coverage + w.purity * purity,
         signature=best if match > 0 else None,
+        matches=tuple(sorted(matches.items())),
+        coverage=coverage,
+        purity=purity,
     )
 
 

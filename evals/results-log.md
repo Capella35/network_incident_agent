@@ -54,6 +54,8 @@ MLflow run `a0f7933c` (experiment `detector-evaluation`, role `correlation-repor
 
 Read: the root ranking is strong where a fault takes cells down together (backhaul, site power) and weak for config push (4/8) and congestion (0/3: few, and level-shift sensitive, `DECISIONS.md` 2026-11-29 M3 Step 3). Grouping **splits** most faults (26 of 41 matched faults span 2+ incidents; no merges): the 1-interval window is too tight for faults whose alarms come and go. Step 5 diagnoses the misranks; Step 6 tunes window, settle and weights on these weeks.
 
+**Step 5 diagnosis (2026-11-29):** MLflow run `749265a4` (same inputs and numbers as `a0f7933c`; artifact `misranks.csv`): 8 of the 58 multi-cell incidents misranked: **split 4** (config push on SITE-8, SITE-22), **missed 4** (congestion on SITE-8, site power on SITE-36: cells the detector never alarmed on), merge 0, scoring 0. Cause rules: `DECISIONS.md` 2026-11-29, M3 Step 5.
+
 ## Agent results
 
 | Date | Split | LLM model | Agent config | Questions | Correct % | Hallucinated-entity % | Constraint-violation % | Ruled-out accuracy % | Unverified % | Tokens used |
