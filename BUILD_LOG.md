@@ -20,6 +20,24 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-11-29 — Milestone 3, step 2: grouping (offline)
+
+**What was built (branch `m3/step-2-grouping`, from `main` after PRs #15 and #16 were merged at the user's request):**
+- `src/correlation/group.py`: `group(alarms, index, settings=, until=)` → `Incident`s (same run, detector version and aggregation node; gap ≤ `window`; settled once `until` is more than `settle` past the last alarm); `incident_id` = `INC-<uuid5>` of (run, first alarm ID, correlator version) via `domain.entity("Incident").make_id`.
+- `correlation.config.correlator_version` (`correlation/<REVISION>-<settings hash>`).
+- `producer.topology.Index.aggregation_node(site)`, now also used by `evaluation.metrics.incidents`.
+- Tests: `tests/correlation/test_group.py` (13), `tests/producer/test_topology.py` (+1); the small test topology `INDEX` moved from `tests/evaluation/conftest.py` to `tests/factories.py` (node types from the domain model); `alarm_message` derives `site_id` and `alarm_id` from the fields it is given.
+
+**Tests run and results:**
+- `make check`: 568 passed + 1 skipped, 91.46% coverage.
+- Done when: `test_a_storm_under_one_aggregation_node_is_one_incident`, `test_simultaneous_alarms_under_two_aggregation_nodes_are_two_incidents`, `test_the_same_cell_after_a_gap_longer_than_settle_is_two_incidents`, `test_out_of_order_and_repeated_alarms_give_the_same_result`: 4 passed.
+- Reviewed: `/simplify` (4 reviewers): `Index.aggregation_node` shared with the M2 grouping, chains carry their key, natural output order (final sort dropped), `REVISION` in the correlator version, factory derives IDs from its fields, test trims; skipped: seeding `group()` with open incidents (a Step 7 design choice, not speculative code now), an `ancestors()` helper (Step 3), a shared uuid-ID helper (two users). `/code-review` medium: 4 important — 2 fixed (a cell not under its site is refused; the M2 grouping no longer fails on a parentless site without alarms), 2 recorded for Step 7 (late alarms across batches change IDs or miss settled incidents; the docstring's batching claim removed); 4 nits fixed (naive `until` refused, version docstring, factory ID from its fields, the settle test now checks settling).
+
+**Decisions made:** `DECISIONS.md` 2026-11-29 (M3 Step 2).
+
+**Open items:**
+- Step 7: late alarms across batches (see the decision row).
+
 ## 2026-11-29 — Milestone 3, step 1: package, config, incident tables, Rule 6 boundary
 
 **What was built (branch `m3/step-1-incident-tables`, on `m3/step-0-detector-memory`):**

@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS incidents (
     replay_run_id          text        NOT NULL,
     -- Data time (interval starts), not wall time, so offline and streaming correlation agree.
     opened_at              timestamptz NOT NULL,     -- the first alarm's interval
-    updated_at             timestamptz NOT NULL CHECK (updated_at >= opened_at),  -- latest change
+    updated_at             timestamptz NOT NULL CHECK (updated_at >= opened_at),  -- the last alarm's interval
     settled                boolean     NOT NULL,     -- takes no more alarms (not the human status)
     affected_cells         text[]      NOT NULL CHECK (cardinality(affected_cells) > 0),
     root_node_id           text        NOT NULL,     -- the top-ranked candidate

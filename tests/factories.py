@@ -11,9 +11,11 @@ import polars as pl
 
 from common import alarms, telemetry
 from common.alarms import AlarmMessage
+from common.domain import load_domain
 from common.telemetry import TelemetryMessage
 from evaluation import detect_check, metrics
 from models import detectors
+from producer import topology
 from streaming import features, scoring
 
 T0 = datetime(2013, 11, 5, tzinfo=UTC)  # a training day, on the 10-minute grid
@@ -127,25 +129,55 @@ REPO = Path(__file__).resolve().parents[1]
 DB_DIR = REPO / "infra" / "db"  # schema files (001_init.sql, migrations)
 
 
+def _node(node_id: str, level: int, parent: str | None) -> topology.Node:
+    node_type = load_domain().topology_types()[level].name
+    return topology.Node(node_id, node_type, parent, 45.46, 9.19)
+
+
+# A small SYNTHETIC topology: AGG-1 -> SITE-1 (CELL-1-1, CELL-1-2), SITE-2 (CELL-2-1);
+# AGG-2 -> SITE-3 (CELL-3-1); both under CORE-1.
+INDEX = topology.Index(
+    [
+        _node("CORE-1", 0, None),
+        _node("AGG-1", 1, "CORE-1"),
+        _node("AGG-2", 1, "CORE-1"),
+        _node("SITE-1", 2, "AGG-1"),
+        _node("SITE-2", 2, "AGG-1"),
+        _node("SITE-3", 2, "AGG-2"),
+        _node("CELL-1-1", 3, "SITE-1"),
+        _node("CELL-1-2", 3, "SITE-1"),
+        _node("CELL-2-1", 3, "SITE-2"),
+        _node("CELL-3-1", 3, "SITE-3"),
+    ]
+)
+
 ALARM_AT = datetime(2013, 12, 2, 8, 30, tzinfo=UTC)  # a validation-day interval
 
 
 def alarm_message(
     *, run: str = "run-1", at: datetime = ALARM_AT, score: float = 3.25, **update: object
 ) -> AlarmMessage:
-    """A valid alarm on `CELL-1-1` raised by `detector/1`, its ID derived from `run` and `at`;
-    `update` replaces any other field as given."""
+    """A valid alarm, by default on `CELL-1-1` (in `INDEX`) raised by `detector/1`. `update`
+    replaces any other field as given; unless it sets them, `site_id` is the cell's site in
+    `INDEX` and `alarm_id` is derived from run, cell, `at` and detector version."""
     fields: dict[str, object] = {
-        "alarm_id": alarms.alarm_id(run, "CELL-1-1", at, "detector/1"),
         "replay_run_id": run,
         "cell_id": "CELL-1-1",
-        "site_id": "SITE-1",
         "interval_start": at,
         "score": score,
         "kpis": ("traffic_internet", "load_ratio"),
         "detector_version": "detector/1",
-    }
-    return AlarmMessage.model_validate(fields | update)
+    } | update
+    cell = str(fields["cell_id"])
+    # A cell outside INDEX (an invalid-ID test) keeps the default cell's site.
+    fields.setdefault("site_id", INDEX.cell_sites().get(cell, "SITE-1"))
+    if "alarm_id" not in fields:
+        when = fields["interval_start"]
+        assert isinstance(when, datetime)
+        fields["alarm_id"] = alarms.alarm_id(
+            str(fields["replay_run_id"]), cell, when, str(fields["detector_version"])
+        )
+    return AlarmMessage.model_validate(fields)
 
 
 def alarm_frame(*messages: AlarmMessage) -> pl.DataFrame:
