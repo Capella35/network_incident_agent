@@ -92,13 +92,15 @@ def test_every_number_matches_the_hand_count() -> None:
         root_top2=3,
         faults=5,
         splits=2,
+        multi_faults=2,  # FA, FB
+        multi_faults_first=1,  # FB (I2); FA's I7 ranks AGG-1 first
     )
     assert r.by_type == {
-        "backhaul": cr.Counts(1, 5, 1, 1, 1, 1, 1, 0),
+        "backhaul": cr.Counts(1, 5, 1, 1, 1, 1, 1, 0, 1, 1),
         "cell_outage": cr.Counts(1, 2, 0, 0, 0, 0, 2, 0),
         "config_push": cr.Counts(),
         "congestion": cr.Counts(2, 2, 0, 0, 0, 0, 1, 1),
-        "site_power": cr.Counts(2, 5, 0, 2, 1, 2, 1, 1),
+        "site_power": cr.Counts(2, 5, 0, 2, 1, 2, 1, 1, 1, 0),
     }
 
 
@@ -111,9 +113,9 @@ def test_render_shows_the_hand_checked_numbers() -> None:
         "False incidents: 1 (1.00 per day; the provisional M2 grouping of the same alarms: 3.00"
         in md
     )
-    assert "| site_power | 2 | 2.50 | 2 | 50.0% | 100.0% | 0.0% | 1 | 100.0% |" in md
-    assert "| config_push | 0 | n/a | 0 | n/a | n/a | n/a | 0 | n/a |" in md
-    assert "| **overall** | 6 | 2.33 | 3 | 66.7% | 100.0% | 16.7% | 5 | 40.0% |" in md
+    assert "| site_power | 2 | 2.50 | 2 | 50.0% | 100.0% | 0.0% | 1 | 100.0% | 1 | 0.0% |" in md
+    assert "| config_push | 0 | n/a | 0 | n/a | n/a | n/a | 0 | n/a | 0 | n/a |" in md
+    assert "| **overall** | 6 | 2.33 | 3 | 66.7% | 100.0% | 16.7% | 5 | 40.0% | 2 | 50.0% |" in md
     assert "SYNTHETIC" in md
 
 
@@ -122,6 +124,7 @@ def test_mlflow_metrics_carry_the_rates() -> None:
     assert m["correlation.overall.root_first_rate"] == pytest.approx(2 / 3)
     assert m["correlation.overall.split_rate"] == pytest.approx(0.4)
     assert m["correlation.false_per_day"] == 1.0
+    assert m["correlation.overall.fault_root_first_rate"] == 0.5
     assert "correlation.config_push.root_first_rate" not in m  # no multi-cell incident: n/a
 
 

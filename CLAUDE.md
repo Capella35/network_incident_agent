@@ -11,7 +11,7 @@ The project lives in `~/Projects/network_incident_agent` (moved 2026-11-14). Kee
 Milan traffic replay + fault injector → **Kafka** (`telemetry.raw`) → **Spark Structured Streaming** (windowed features + promoted detector) → Kafka `alarms` → **correlator** (topology rules + graph ranking) → incident + root node → **XGBoost** classifier → **PostgreSQL** → **Grafana** (KPIs, health), **Streamlit** console (human approve/correct/close), **ops agent** (Groq API, read-only tools). **MLflow** tracks every model run, holds the registry, and runs the promotion gate. Everything starts with `docker compose up`. Full diagram and component table: `specs/00-overview.md`.
 
 ## Status and commands
-Milestone 1 done (2026-11-19 → 2026-11-22); Milestone 2 done (2026-11-23 → 2026-11-28; `specs/milestones/milestone-2.md`). Milestone 3 (correlation + root cause) in progress (`specs/milestones/milestone-3.md`; Steps 0–4 done 2026-11-29). Python 3.11, managed with `uv`; exact versions pinned in `uv.lock` (never edit it by hand; use `uv add`).
+Milestone 1 done (2026-11-19 → 2026-11-22); Milestone 2 done (2026-11-23 → 2026-11-28; `specs/milestones/milestone-2.md`). Milestone 3 (correlation + root cause) in progress (`specs/milestones/milestone-3.md`; Steps 0–6 done 2026-11-29). Python 3.11, managed with `uv`; exact versions pinned in `uv.lock` (never edit it by hand; use `uv add`).
 
 | Task | Command |
 |---|---|
@@ -34,6 +34,7 @@ Milestone 1 done (2026-11-19 → 2026-11-22); Milestone 2 done (2026-11-23 → 2
 | Move `champion` back to the version it replaced (logged; stack running) | `make rollback` |
 | Does a signal separate a fault type from normal busy rows? Validation weeks, SYNTHETIC faults, with fault-free control windows; Markdown to stdout | `make separation ARGS="--fault-type congestion"` |
 | Step 5 check: untuned z-score at a fixed threshold vs the SYNTHETIC ground truth (Markdown + MLflow, stack running) | `make evaluate ARGS="--threshold 4 [--start 2013-12-02 --end 2013-12-15]"` |
+| Milestone 3 Step 6: grid over the correlator's window / settle / signature weight on validation weeks (Rule 7), point + time budget (R4), one MLflow run; `correlation.yaml` is changed by hand with the reason | `make tune-correlation` |
 | **Milestone 3 correlation report:** the champion's validation alarms → correlator incidents + root ranking vs the SYNTHETIC ground truth (root #1 on multi-cell incidents, compression, false incidents/day, merges, splits, per fault type); one MLflow run in `detector-evaluation` (stack running) | `make correlation-report` |
 | **Milestone 2 validation report:** the registered champion vs the latest tuned z-score study on the validation weeks, overall and per fault type; one MLflow run in `detector-evaluation` (stack running) | `make validation-report` |
 | Start / stop the local stack (Kafka, Postgres, MLflow, Grafana); needs `.env` | `make up` / `make down` (`make ps`, `make logs`) |
@@ -52,7 +53,7 @@ Milestone 1 done (2026-11-19 → 2026-11-22); Milestone 2 done (2026-11-23 → 2
 
 Host ports, all on `127.0.0.1`: Postgres 5433 (5432 is often taken by a local Postgres), MLflow 5001, Grafana 3000 (user `admin`), Kafka 9092.
 
-Planned, not built yet: the rest of Milestone 3 (diagnosis, tuning, streaming correlator, parity, dashboard) and everything after (classifier, console, agent). Don't claim it works until it exists.
+Planned, not built yet: the rest of Milestone 3 (streaming correlator, parity, dashboard, close-out) and everything after (classifier, console, agent). Don't claim it works until it exists.
 
 **Laptop limit:** 8 GB RAM total. Keep containers memory-capped; Spark runs only under its Compose profile.
 

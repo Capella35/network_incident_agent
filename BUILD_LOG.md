@@ -20,6 +20,25 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-11-29 — Milestone 3, step 6: tune grouping and scoring on validation weeks
+
+**What was built (branch `m3/step-6-tune-grouping`, from `main` after PR #20 was merged at the user's request):**
+- `src/evaluation/correlation_tuning.py` + `correlation_tuning.yaml` + `make tune-correlation`: fixed grid (window, settle, signature weight), point and time budget (R4), objective a `Counts.rates` key (`root_first_rate`, the plan's), cap from `tune.yaml`, ties to fewer splits then the simpler grouping; grid table + chosen point to MLflow (role `correlation-tuning`).
+- `correlation_report`: `Prepared` / `prepare` (champion scoring, ground truth, evidence once), `correlated_with`, `provenance`, `run_tags`; the per-fault root #1 rate (`multi_faults`, `multi_faults_first`) in every table.
+- `src/correlation/correlation.yaml`: **window 6, settle 6** (was 1, 6), weights unchanged, with the reasons.
+- Tests: `tests/evaluation/test_correlation_tuning.py` (10), report fixture's per-fault counts (hand-checked: FA not right, FB right → 50%).
+
+**Tests run and results:**
+- `make check`: 606 passed + 1 skipped, 91.31% coverage.
+- Done when: grid runs `9e6ec630` and `f260495b` (16 points each, 2–3 s) in MLflow and `evals/results-log.md`; chosen config committed in `correlation.yaml` with the reason. Confirmation report `1022c294` with the tuned settings: 58 incidents, root #1 94.7% (per fault 93.5%), splits 29.3%, 0.29 false/day; 2 misranks left, both *missed* (detection).
+- Asked the user (both decided as recommended): the first grid's best point was its edge → windows extended once; the objective stays per incident, the per-fault rate reported beside it (the altitude reviewer's point: the per-incident denominator moves with grouping). Both objectives chose the same point.
+- Reviewed: `/simplify` (4 reviewers): fault-level rate added, `provenance` without the correlator, `until` derived, `Point` slimmed, `best` simplified, honest Rule 7 comment, budget = grid size; skipped: re-grouping only once per (window, settle) (seconds; would split `rank`), a shared rate-cell helper (the two tables now differ). `/code-review` medium: 2 important fixed (tuning runs cited in the results log so `make clean` keeps them; grid points validated as `Settings`), nits fixed (a point without matched faults never wins a split tie, truncation logged, injectable clock, `run()` tested, decision recorded).
+
+**Decisions made:** `DECISIONS.md` 2026-11-29 (M3 Step 6), incl. the user's two choices.
+
+**Open items:**
+- The 2 remaining misranks are detection misses (the champion); congestion is still barely detected (M2 open item).
+
 ## 2026-11-29 — Milestone 3, step 5: diagnose misranked incidents
 
 **What was built (branch `m3/step-5-diagnose`, from `main` after PR #19 was merged at the user's request):** the correlation report diagnoses every misranked multi-cell incident (`Cause`: merge / split / missed / scoring; true root and its rank vs #1 and levels; each candidate's signature matches, coverage, purity, score in `misranks.csv`). `Candidate` carries `matches`, `coverage`, `purity`; `Fault.root_level`; `report.rows_csv`. `make check`: 596 passed + 1 skipped, 91.42%. Reviewed: `/simplify` (4) + `/code-review` medium (1 important fixed: split vs missed; nits fixed; merge-first kept, reason in the docstring).
