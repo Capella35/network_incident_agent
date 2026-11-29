@@ -98,15 +98,22 @@ class Scorer:
     def alarms(self, frame: pl.DataFrame, run: str) -> pl.DataFrame:
         """Alarms (as `NO_ALARMS`) of feature rows `frame` of replay run `run`."""
         hits = detectors.alarms(self.detector.score(frame), self.threshold, self.alarm)
-        ids = [
-            alarms.alarm_id(run, cell, start, self.detector_version)
-            for cell, start in hits.select("cell_id", "interval_start").iter_rows()
-        ]
-        return hits.with_columns(
-            alarm_id=pl.Series(ids, dtype=pl.String),
-            replay_run_id=pl.lit(run),
-            detector_version=pl.lit(self.detector_version),
-        ).select(NO_ALARMS.columns)
+        return stamp(hits, run, self.detector_version)
+
+
+def stamp(hits: pl.DataFrame, run: str, detector: str) -> pl.DataFrame:
+    """`detectors.alarms` rows of replay run `run` as `NO_ALARMS`: with their deterministic
+    alarm IDs, the run, and the detector version (`detector`, `alarms.detector_version`). The
+    one place alarm rows become messages, streaming and offline alike."""
+    ids = [
+        alarms.alarm_id(run, cell, start, detector)
+        for cell, start in hits.select("cell_id", "interval_start").iter_rows()
+    ]
+    return hits.with_columns(
+        alarm_id=pl.Series(ids, dtype=pl.String),
+        replay_run_id=pl.lit(run),
+        detector_version=pl.lit(detector),
+    ).select(NO_ALARMS.columns)
 
 
 @dataclass(frozen=True)

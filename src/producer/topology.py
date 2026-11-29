@@ -265,6 +265,11 @@ class Index:
             chain.append(parent)
         return tuple(chain)
 
+    def common_ancestors(self, nodes: Iterable[str]) -> tuple[str, ...]:
+        """The nodes' lowest common ancestor and every node above it, deepest first."""
+        first, *rest = (self.ancestors(n) for n in nodes)
+        return tuple(n for n in first if all(n in chain for chain in rest))
+
     def aggregation_node(self, site_id: str) -> str:
         """The aggregation node a site hangs off (the grouping key of an incident). Raises
         `ValueError` if `site_id` is not a site of this topology."""

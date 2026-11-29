@@ -19,6 +19,7 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-11-27 | validation | 80c52048 (fault schedule 62d292f4) | features.yaml Step 6d; M2 Step 7 promotion gate (≤ 1.0/day; first champion: cap only); package = model + threshold + alarm settings + feature config + fitted reference | **`detector` v1 = champion** (autoencoder study 2d41d0aa, re-scored) | 71.9% (41/57) | 1 [0, 9] | 0.29 | 2013-12-02 → 12-15 (14) | – | – |
 | 2026-11-28 | validation | 80c52048 (fault schedule 62d292f4) | **M2 Step 11 validation report** (`make validation-report`): champion re-scored from its registered package, on the frame the trials used | **`detector` v1 (champion)**, run 3180d8e5 (MLflow `detector-evaluation`) | 71.9% (41/57) | 1 [0, 9] (KM); detected only: median 0, worst 34 | 0.29 | 2013-12-02 → 12-15 (14) | – | – |
 | 2026-11-28 | validation | 80c52048 (fault schedule 62d292f4) | M2 Step 11 validation report: baseline = latest feasible z-score study at its tuned threshold | zscore study 6321919a, run 3180d8e5 | 64.9% (37/57) | 0 [0, 18] (KM); detected only: median 0, worst 18 | 0.86 | 2013-12-02 → 12-15 (14) | – | – |
+| 2026-11-29 | validation | 80c52048 (fault schedule 62d292f4) | **M3 Step 4 correlation report** (`make correlation-report`): champion alarms → correlator `correlation/1-5c9250ba` (untuned: window 1, settle 6, weights 1/1/1) | `detector` v1 + correlator, run a0f7933c (MLflow `detector-evaluation`) | 71.9% (41/57 faults matched by an incident) | – | 0.29 (4 false of 81 incidents; provisional M2 grouping: 0.29) | 2013-12-02 → 12-15 (14) | **86.2%** (50/58 multi-cell incidents; #1-2: 98.3%) | – |
 
 ## Milestone 2 validation report (2026-11-28)
 
@@ -35,6 +36,23 @@ MLflow run `3180d8e5` (experiment `detector-evaluation`, role `validation-report
 | Incidents / false (per day) | | 81 / 4 (0.29) | | 51 / 12 (0.86) | |
 
 Delay: Kaplan-Meier median in 10-min intervals from onset to the first matching alarm, 95% CI, missed faults censored. Incidents use the provisional M2 grouping (M3 replaces it).
+
+## Milestone 3 correlation report (2026-11-29)
+
+MLflow run `a0f7933c` (experiment `detector-evaluation`, role `correlation-report`, tag `grouping` = `correlation/1-5c9250ba`; artifact `report.md`). The champion `detector` v1's alarms on the validation weeks 2013-12-02 → 2013-12-15 (14 days), **SYNTHETIC faults** (schedule fingerprint 62d292f4), data snapshot 80c52048, grouped and ranked by the **untuned** correlator (`correlation.yaml` v1: window 1, settle 6, weights 1/1/1), code `dd15889` + the Step 4 working tree (committed unchanged). 22 s, peak RSS 767 MiB (budget 1,536). Topology and load / latency / drop KPIs are SYNTHETIC or MODELED. **Optimistic**: the detector was tuned on these days and Step 6 will tune the correlator on them; the honest numbers come once, from the test weeks, at Milestone 6 (v1 bar: root #1 in ≥ 80% of multi-cell incidents).
+
+3,942 alarms → 81 incidents (compression 48.67 alarms per incident); 4 false incidents (0.29 per day, the same as the provisional M2 grouping of these alarms: the starting window is its rule).
+
+| Fault type | Incidents | Matched compression | Multi-cell | Root #1 | Root #1-2 | Merges | Faults matched | Splits |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| backhaul | 12 | 266.17 | 12 | 100.0% | 100.0% | 0.0% | 8 | 50.0% |
+| cell_outage | 19 | 3.89 | 0 | n/a | n/a | 0.0% | 10 | 80.0% |
+| config_push | 8 | 13.50 | 8 | 50.0% | 100.0% | 0.0% | 5 | 40.0% |
+| congestion | 3 | 1.33 | 3 | 0.0% | 66.7% | 0.0% | 1 | 100.0% |
+| site_power | 35 | 15.83 | 35 | 97.1% | 100.0% | 0.0% | 17 | 64.7% |
+| **overall** | 77 | 51.09 | 58 | **86.2%** | 98.3% | 0.0% | 41 | **63.4%** |
+
+Read: the root ranking is strong where a fault takes cells down together (backhaul, site power) and weak for config push (4/8) and congestion (0/3: few, and level-shift sensitive, `DECISIONS.md` 2026-11-29 M3 Step 3). Grouping **splits** most faults (26 of 41 matched faults span 2+ incidents; no merges): the 1-interval window is too tight for faults whose alarms come and go. Step 5 diagnoses the misranks; Step 6 tunes window, settle and weights on these weeks.
 
 ## Agent results
 

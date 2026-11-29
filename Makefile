@@ -1,4 +1,4 @@
-.PHONY: help setup lint format typecheck test check data topology calibrate baseline features candidates evaluate validation-report train union diagnose separation promote rollback inject clean clean-stack clean-plan \
+.PHONY: help setup lint format typecheck test check data topology calibrate baseline features candidates evaluate validation-report correlation-report train union diagnose separation promote rollback inject clean clean-stack clean-plan \
 	env-check up down ps logs spark-smoke detect detect-stop detect-check detect-reset db-migrate db-topology replay sink replay-check dashboards \
 	test-integration
 
@@ -69,6 +69,9 @@ evaluate: env-check  ## Step 5 check: untuned z-score at a fixed threshold vs th
 
 validation-report: env-check  ## Milestone 2 validation report: champion vs tuned z-score baseline on validation weeks, both from MLflow (logged to detector-evaluation)
 	$(LOAD_ENV) MLFLOW_DISABLE_AGENT_HINT=1 uv run python -m evaluation.validation_report $(ARGS)
+
+correlation-report: env-check  ## Milestone 3 correlation report: the champion's validation alarms -> incidents + root ranking vs SYNTHETIC faults (logged to detector-evaluation)
+	$(LOAD_ENV) MLFLOW_DISABLE_AGENT_HINT=1 uv run python -m evaluation.correlation_report $(ARGS)
 
 union: env-check  ## Union of the latest tuned detectors (each at its own threshold) vs each alone, on validation weeks (MLflow)
 	$(LOAD_ENV) MLFLOW_DISABLE_AGENT_HINT=1 uv run python -m models.ensemble $(ARGS)

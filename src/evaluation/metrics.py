@@ -37,6 +37,9 @@ from producer import milan, topology
 INTERVAL = telemetry.INTERVAL
 TOLERANCE = 1  # intervals, each side (specs/09-evals.md matching rule)
 CONFIDENCE = 0.95
+# The grouping `incidents` implements; the correlator's incidents name theirs by correlator
+# version (M3), and numbers from different groupings are never compared (`promote.Numbers`).
+PROVISIONAL_GROUPING = "provisional-m2"
 HALF = 0.5  # the median: where survival first drops to one half
 
 

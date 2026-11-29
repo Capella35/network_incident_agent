@@ -45,7 +45,7 @@ Correlation is built **offline first and streamed second**, as detection was. Th
 - **Done when:** one hand-written fixture per fault type (cell outage, site power, backhaul, congestion, config push) ranks the planted root #1, and a fixture that breaks a constraint records the violation.
 - **Result (2026-11-29):** met (`tests/correlation/test_rank.py`: the five fault-type fixtures rank their planted root #1; an alarm on normal telemetry records "matches no fault type's signature"; the change-event, level and descendant constraints are checked on given roots). Decided by the user: congestion's "latency or drops above baseline" is judged as MODELED load above its seasonal baseline; candidates stay the plan's rule (purity is 1 for all of them). Fixture-only so far: the real-data numbers come from Step 4 (`DECISIONS.md` 2026-11-29, M3 Step 3).
 
-### Step 4 — Evaluation: root ranking, compression, re-measured false incidents (~2–3 h)
+### Step 4 — Evaluation: root ranking, compression, re-measured false incidents (~2–3 h) — *done 2026-11-29*
 - `src/evaluation/correlation_report.py` + `make correlation-report`: the champion's alarms on the validation weeks → `correlation` incidents → matched to faults with the existing rule (shared cell, overlap ± 1 interval). Reported:
   - **root node #1 rate** on multi-cell incidents (see Decisions), and #1-or-#2;
   - **compression ratio**, alarms ÷ incidents;
@@ -55,6 +55,7 @@ Correlation is built **offline first and streamed second**, as detection was. Th
 - One MLflow run in `detector-evaluation` (role `correlation-report`) with provenance (days, fault schedule, seeds, champion version, correlator config and code version).
 - The promotion gate's comparability (`promote.Numbers.scored_on`) gains the grouping, so an incumbent scored with the provisional M2 grouping is never compared with a candidate scored with the correlator.
 - **Done when:** every number is checked by hand on a 1-day fixture, and a real run on the validation weeks is recorded in MLflow and `evals/results-log.md`.
+- **Result (2026-11-29):** met. Hand-checked 1-day fixture (`tests/evaluation/test_correlation_report.py`: 5 faults, 7 incidents, every count and rate worked out in its docstring). Real run `a0f7933c` (`evals/results-log.md`): 3,942 alarms → 81 incidents (48.7 per incident), 0.29 false incidents/day (= the provisional M2 grouping), **root #1 86.2%** of 58 multi-cell incidents (#1-2 98.3%), merges 0%, **splits 63.4%** of 41 matched faults; config push 4/8 and congestion 0/3 at #1. Untuned correlator, validation weeks: optimistic.
 
 ### Step 5 — Diagnose misranked incidents (~1 h)
 - Per multi-cell incident whose root is wrong: fault type, true root vs top candidate (their levels), each candidate's predicate results, and whether the cause is grouping (a merge or a split) or scoring. This decides what Step 6 tunes.
@@ -105,4 +106,4 @@ Fault-category, severity and team labels (the M4 classifier; the correlator only
 
 ## Status
 
-Plan confirmed by the user 2026-11-28. Step 0 closed 2026-11-29 with its Done when not met (92% of the detector's limit, accepted by the user; `DECISIONS.md` 2026-11-29). Steps 1–3 done 2026-11-29. Next: Step 4 (evaluation: root ranking, compression, re-measured false incidents).
+Plan confirmed by the user 2026-11-28. Step 0 closed 2026-11-29 with its Done when not met (92% of the detector's limit, accepted by the user; `DECISIONS.md` 2026-11-29). Steps 1–4 done 2026-11-29 (first real numbers: `evals/results-log.md`). Next: Step 5 (diagnose misranked incidents).

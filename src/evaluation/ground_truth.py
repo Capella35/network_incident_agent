@@ -21,13 +21,15 @@ from producer import injector
 
 @dataclass(frozen=True)
 class Fault:
-    """One SYNTHETIC injected fault: its type, the cells it affects, and its window."""
+    """One SYNTHETIC injected fault: its type, the cells it affects, its window, and the
+    topology node it was injected at (what root ranking is graded against)."""
 
     fault_id: str
     fault_type: str
     cells: tuple[str, ...]
     onset: datetime
     end: datetime  # exclusive
+    root_node: str
 
 
 @dataclass(frozen=True)
@@ -42,9 +44,12 @@ def read(data_dir: Path, split: splits.Split) -> GroundTruth:
     if not path.exists():
         raise FileNotFoundError(f'{path} missing: run `make inject ARGS="--split {split}"`')
     meta = json.loads(path.with_suffix(".meta.json").read_text(encoding="utf-8"))
-    frame = pl.read_parquet(path, columns=["fault_id", "fault_type", "cells", "onset", "end"])
+    columns = ["fault_id", "fault_type", "cells", "onset", "end", "root_node"]
+    frame = pl.read_parquet(path, columns=columns)
     faults = tuple(
-        Fault(r["fault_id"], r["fault_type"], tuple(r["cells"]), r["onset"], r["end"])
+        Fault(
+            r["fault_id"], r["fault_type"], tuple(r["cells"]), r["onset"], r["end"], r["root_node"]
+        )
         for r in frame.sort("onset", "fault_id").iter_rows(named=True)
     )
     return GroundTruth(faults, meta["fingerprint"])

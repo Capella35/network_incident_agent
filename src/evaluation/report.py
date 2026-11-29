@@ -33,8 +33,16 @@ EXPERIMENT = "detector-evaluation"
 CANDIDATE = "zscore"
 
 
+VALIDATION_SPLIT = "validation (tuning used these days: optimistic until Milestone 6)"
+
+
+def pct(v: float | None) -> str:
+    """A report share as a percentage, or n/a."""
+    return "n/a" if v is None else f"{v:.1%}"
+
+
 def _rate(s: metrics.Summary) -> str:
-    return "n/a" if s.detection_rate is None else f"{s.detection_rate:.1%}"
+    return pct(s.detection_rate)
 
 
 def num(v: float | None) -> str:
