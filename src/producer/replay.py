@@ -39,8 +39,9 @@ from pydantic import ValidationError
 from common import kafka, splits, telemetry
 from common.changes import ChangeEvent
 from common.db import DbConfigError, DbSettings, Role
+from common.reports import FieldReport
 from common.telemetry import TelemetryMessage
-from producer import data_prep, injector, kpi_model, topology
+from producer import data_prep, injector, kpi_model, reports, topology
 
 log = logging.getLogger("producer.replay")
 
@@ -286,6 +287,7 @@ class Telemetry:
     rejects: list[Reject]
     n_faults: int = 0
     change_events: tuple[ChangeEvent, ...] = ()
+    field_reports: tuple[FieldReport, ...] = ()
     schedule_fingerprint: str | None = None
 
 
@@ -297,21 +299,18 @@ def telemetry_for(
     processed = data_dir / "processed"
     index = topology.load_index(processed)
     cells = index.cells_by_square()
-    faults: tuple[injector.InjectedFault, ...] = ()
-    events: list[ChangeEvent] = []
-    fingerprint = None
+    injection = injector.Injection()
     if inject:
         split = splits.split_of(days[0])
         if split is None or any(splits.split_of(d) is not split for d in days):
             raise ReplayError("--inject: the replayed days must all be in one split")
         cfg = injector.load_config()
         try:
-            faults, events, fingerprint = injector.for_days(
-                split, days, index, cfg, final_eval=final_eval
-            )
-            injector.check_schedule(processed, split, cfg, fingerprint)
+            injection = injector.for_days(split, days, index, cfg, final_eval=final_eval)
+            injector.check_schedule(processed, split, cfg, injection.fingerprint)
         except injector.InjectorError as exc:  # callers outside producer can't import injector
             raise ReplayError(str(exc)) from exc
+    faults = injection.faults
     fx = injector.effects(faults, {c: sq for sq, c in cells.items()}) if faults else None
     rows, rejects = build_rows(
         load_traffic(data_dir, days),
@@ -321,10 +320,18 @@ def telemetry_for(
         kpi_model.load_params(),
         fault_effects=fx,
     )
-    return Telemetry(rows, rejects, len(faults), tuple(events), fingerprint)
+    return Telemetry(
+        rows,
+        rejects,
+        len(faults),
+        injection.change_events,
+        injection.field_reports,
+        injection.fingerprint or None,
+    )
 
 
-ChangeLogger = Callable[[str, Sequence[ChangeEvent]], None]
+# Where a run's operational data goes (Postgres): its change events and field reports.
+OperationalLogger = Callable[[str, Telemetry], None]
 
 
 @dataclass(frozen=True)
@@ -332,7 +339,7 @@ class ReplayOptions:
     replay_run_id: str | None = None  # default: a new UUID
     final_eval: bool = False  # allow test-week days (Rule 7)
     inject: bool = False  # inject the days' split's SYNTHETIC fault schedule
-    log_changes: ChangeLogger | None = None  # where injected change events go (Postgres)
+    log_operational: OperationalLogger | None = None  # change events + field reports (Postgres)
 
 
 DEFAULT_OPTIONS = ReplayOptions()
@@ -354,11 +361,11 @@ def run(
         replay_run_id=options.replay_run_id or str(uuid.uuid4()),
         schedule_fingerprint=data.schedule_fingerprint,
     )
-    if data.change_events and options.log_changes is not None:
-        options.log_changes(summary.replay_run_id, data.change_events)
+    if (data.change_events or data.field_reports) and options.log_operational is not None:
+        options.log_operational(summary.replay_run_id, data)
     log.info(
         "replay %s: %s -> %s, %d rows, %d unknown-square rows, %d SYNTHETIC faults, "
-        "%d change events, schedule %s",
+        "%d change events, %d field reports, schedule %s",
         summary.replay_run_id,
         days[0],
         days[-1],
@@ -366,15 +373,18 @@ def run(
         len(data.rejects),
         data.n_faults,
         len(data.change_events),
+        len(data.field_reports),
         (data.schedule_fingerprint or "-")[:12],
     )
     items = itertools.chain(data.rejects, to_messages(data.rows, summary.replay_run_id))
     return send(items, producer, summary, pacer)
 
 
-def postgres_change_logger(run_id: str, events: Sequence[ChangeEvent]) -> None:
-    with DbSettings.from_env(Role.PIPELINE_WRITER).connect() as conn:
-        injector.write_change_events(conn, run_id, events)
+def postgres_operational_logger(run_id: str, data: Telemetry) -> None:
+    """Both kinds in one transaction: a run's operational data is stored whole or not at all."""
+    with DbSettings.from_env(Role.PIPELINE_WRITER).connect() as conn, conn.transaction():
+        injector.write_change_events(conn, run_id, data.change_events)
+        reports.write_field_reports(conn, run_id, data.field_reports)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -408,7 +418,7 @@ def main(argv: list[str] | None = None) -> int:
         replay_run_id=args.run_id,
         final_eval=args.final_eval,
         inject=args.inject,
-        log_changes=postgres_change_logger,
+        log_operational=postgres_operational_logger,
     )
     try:
         summary = run(

@@ -331,6 +331,13 @@ def read_yaml(path: Path | Any) -> dict[str, Any]:
     return data
 
 
+def require_ordered(**ranges: tuple[float, float]) -> None:
+    """ValueError unless every `name=(low, high)` range has 0 <= low <= high (config checks)."""
+    for name, (lo, hi) in ranges.items():
+        if lo > hi or lo < 0:
+            raise ValueError(f"{name}: need 0 <= low <= high, got {(lo, hi)}")
+
+
 def settings_of(raw: dict[str, Any], *drop: str) -> dict[str, Any]:
     """A `read_yaml` document without its `version` key (and the keys in `drop`)."""
     return {k: v for k, v in raw.items() if k not in {"version", *drop}}

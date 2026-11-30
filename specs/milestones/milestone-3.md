@@ -6,7 +6,7 @@
 
 **Domain model:** the correlator uses the fault signatures (`fault_signatures.yaml`, `common.domain.signatures`) to rank root candidates, and checks the consistency constraints (`specs/01-domain-model.md` §4) on every incident. The injector still never sees the signatures (Rule 15).
 
-**Guardrails due this milestone** (`specs/08-guardrails.md` checklist): none new. Re-check R1 (a new correlator container on the 8 GB laptop), R3 (its state is covered by `make clean`), S5 (no unpinned dependency), P4, and Rule 6 (the correlator never reads ground truth: import-boundary test).
+**Guardrails due this milestone** (`specs/08-guardrails.md` checklist): none new. Re-check R1 (a new correlator container within the laptop's memory), R3 (its state is covered by `make clean`), S5 (no unpinned dependency), P4, and Rule 6 (the correlator never reads ground truth: import-boundary test).
 
 **Specs:** `specs/04-correlation.md` (behavior, incident record), `specs/01-domain-model.md` §2 and §4 (topology, signatures, constraints), `specs/09-evals.md` (matching, splits).
 
@@ -94,7 +94,7 @@ Correlation is built **offline first and streamed second**, as detection was. Th
 | Item | Proposal | Why |
 |---|---|---|
 | Evidence for the signature predicates | KPI values per cell and interval as a ratio to the training-week seasonal baseline, plus change events. Offline from `telemetry_for`; streaming from Postgres `telemetry_raw` / `change_events` (fixed queries). The alternative, ranking from alarms and topology alone, cannot check "traffic < 5% of baseline" or "load_ratio > 0.9" | The signatures are written over KPI values (`fault_signatures.yaml`); the baseline already exists and is fitted on training weeks only |
-| Streaming correlator | Plain Python Kafka consumer, no Spark; state in memory, rebuilt from Postgres on restart | A few hundred alarms per day; Spark would cost ~1.5 GiB on an 8 GB laptop for no gain |
+| Streaming correlator | Plain Python Kafka consumer, no Spark; state in memory, rebuilt from Postgres on restart | A few hundred alarms per day; Spark would cost ~1.5 GiB of laptop memory for no gain |
 | "Multi-cell incident" for the bar | An incident that matches a fault affecting ≥ 2 cells (site power, backhaul, site-level congestion and config push); the incident's root is right if its #1 candidate is that fault's `root_node`. If it matches several faults (a merge), it is graded against the one sharing the most cells, and the merge is counted | The bar is about telling which shared element failed; a single-cell fault has one possible root |
 | Grouping rule to start from | Same aggregation node, gap ≤ `window` intervals, settled after `settle` quiet intervals; tuned in Step 6 | Every fault in the topology is under one aggregation node (there is one core and no core-level fault type); simple rules are easy to diagnose (Step 5) |
 | Incidents for detection metrics from M3 on | The correlator's incidents replace the provisional M2 grouping in the reports. The M2 numbers stay as recorded (with their grouping named), and the gate refuses to compare numbers from the two groupings | False incidents per day depends on grouping; mixing the two would compare different things |

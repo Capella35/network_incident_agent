@@ -1,7 +1,7 @@
 # Detector image (milestone 2, step 8): the Spark streaming job (src/streaming/job.py).
 #
-# Why our own image: the stock Spark image ships Python 3.10 and this repo is 3.11; the laptop has
-# Java 8 and Spark 4 needs 17. Contents: Python 3.11, a Java 17 runtime, PySpark 4.2.1 and every
+# Why our own image: the stock Spark image ships Python 3.10 and this repo is 3.11; a host Java
+# can be older and Spark 4 needs 17. Contents: Python 3.11, a Java 17 runtime, PySpark 4.2.1 and every
 # other dependency exactly as uv.lock pins them, the Kafka source jars, and this repo's packages.
 # Guardrail S5: base images by exact tag, jars by version + SHA-256 (each checked against Maven
 # Central's SHA-1 when pinned, 2026-11-27). PySpark already bundles what kafka-clients needs at

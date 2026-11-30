@@ -127,7 +127,7 @@ Detection is built **offline first and streamed second**. All feature and model 
 | Item | Proposal | Why |
 |---|---|---|
 | Incident grouping in M2 | Provisional rule (± 1 interval, same site or aggregation node); M3 replaces it and re-measures. **Confirmed by the user 2026-11-23.** | "False incidents per day" needs incidents before the correlator exists |
-| Autoencoder | scikit-learn MLP, no PyTorch. **Confirmed by the user 2026-11-23.** | Small install on 8 GB; small Spark image |
+| Autoencoder | scikit-learn MLP, no PyTorch. **Confirmed by the user 2026-11-23.** | Small install on a laptop; small Spark image |
 | Ground-truth storage | Git-ignored parquet, read only by `src/evaluation/` (import-boundary test) | Simple; the rule is enforced in code and tests |
 | Fault rate (validation) | ~4/day, ~55 over 14 days, all five types, 3–36 intervals | Enough per type to measure; not so many that everything alarms |
 | Detector training data | Clean training weeks; faults only in validation (tuning) and test (final) | Unsupervised detectors learn "normal"; labeled training faults are for the M4 classifier |
@@ -140,7 +140,7 @@ Detection is built **offline first and streamed second**. All feature and model 
 - **Milan holidays in validation week 1** (Sat 2013-12-07 Sant'Ambrogio, Sun 12-08 Immaculate Conception): real, unlabeled anomalies; they will cost false alarms. Useful as a realism check, not something to tune away.
 - **Busy peaks:** 0.23% of training rows already have `load_ratio` > 0.9; the seasonal baseline must absorb them.
 - **Tuning and reporting on the same validation weeks** gives optimistic M2 numbers; the honest numbers come once, from test weeks, at M6.
-- **Spark on 8 GB:** 1.5 GiB cap, local[2]; if state per cell is too large, shorten *W*.
+- **Spark on a laptop:** 1.5 GiB cap, local[2]; if state per cell is too large, shorten *W*.
 
 ### Out of scope for this milestone
 Correlation and root-node ranking (M3, beyond the provisional grouping), classifier and noisy reports (M4), console, agent (M5). Test-week data is not downloaded, injected, or touched.

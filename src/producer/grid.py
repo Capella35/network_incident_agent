@@ -13,7 +13,7 @@ from typing import Any
 GRID_SIDE = 100
 
 # Subset rule (DECISIONS.md 2026-11-19/20): a square block of squares centred on the
-# square nearest Milan's Duomo. 12 x 12 = 144 squares, sized for an 8 GB laptop.
+# square nearest Milan's Duomo. 12 x 12 = 144 squares, sized for laptop memory.
 DUOMO_LON_LAT = (9.1919, 45.4641)
 SUBSET_BLOCK = 12
 
