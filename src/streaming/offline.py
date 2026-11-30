@@ -29,6 +29,7 @@ class OfflineFeatures:
     history_days: tuple[date, ...]  # days loaded only as history (not in `frame`)
     n_faults: int  # SYNTHETIC faults injected into the loaded days, history days included
     reference: features.Reference  # what the features were judged against (`baseline.load`)
+    fault_schedule: str | None = None  # the injected schedule's fingerprint (None: clean)
 
 
 def _require_consecutive(days: list[date]) -> None:
@@ -44,6 +45,7 @@ class WithHistory:
     # SYNTHETIC operational data of the injected days (the replay logs them).
     change_events: tuple[ChangeEvent, ...] = ()
     field_reports: tuple[FieldReport, ...] = ()
+    fault_schedule: str | None = None  # the injected schedule's fingerprint (None: clean)
 
 
 def history_days(data_dir: Path, first: date, cfg: features.Config | None = None) -> list[date]:
@@ -81,6 +83,7 @@ def telemetry_with_history(
         loaded.n_faults,
         loaded.change_events,
         loaded.field_reports,
+        loaded.schedule_fingerprint,
     )
 
 
@@ -91,7 +94,11 @@ def features_for(data_dir: Path, days: list[date], *, inject: bool = False) -> O
     ref = baseline.load(data_dir)  # a missing or stale baseline fails before any telemetry
     loaded = telemetry_with_history(data_dir, days, inject=inject)
     return OfflineFeatures(
-        features_of(loaded.rows, days, ref), loaded.history_days, loaded.n_faults, ref
+        features_of(loaded.rows, days, ref),
+        loaded.history_days,
+        loaded.n_faults,
+        ref,
+        loaded.fault_schedule,
     )
 
 

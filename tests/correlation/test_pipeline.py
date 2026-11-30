@@ -3,8 +3,7 @@ from __future__ import annotations
 from correlation.group import group
 from correlation.pipeline import correlate
 from correlation.rank import Inputs, rank
-from tests.correlation.conftest import SETTINGS, alarm, t
-from tests.correlation.test_rank import each, evidence
+from tests.correlation.conftest import SETTINGS, alarm, each, evidence, t
 from tests.factories import INDEX
 
 

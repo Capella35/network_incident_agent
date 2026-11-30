@@ -1,0 +1,134 @@
+"""`evaluation.labels`: an incident's label is the type of the fault it is graded against, or
+the "nothing wrong" type; the summary's counts (milestone 4, step 3). Topology and `t(i)`:
+`tests/evaluation/conftest.py`; faults SYNTHETIC."""
+
+from __future__ import annotations
+
+from contextlib import nullcontext
+from pathlib import Path
+from types import SimpleNamespace
+
+import polars as pl
+import pytest
+
+from classification import features
+from common import splits
+from common.domain import load_domain
+from common.reports import FieldReport
+from evaluation import correlation_report, ground_truth, labels
+from evaluation.ground_truth import Fault
+from streaming import offline
+from tests.correlation.conftest import alarm, alarms, each, inputs, t
+from tests.evaluation.conftest import correlated, fault
+from tests.factories import INDEX, alarm_frame, flat_baseline
+
+SITE_POWER = fault("FA", "site_power", ("CELL-1-1", "CELL-1-2"), 10, 16)
+BACKHAUL = fault("FB", "backhaul", ("CELL-1-1", "CELL-1-2", "CELL-2-1"), 40, 46)
+OUTAGE = fault("FE", "cell_outage", ("CELL-1-2",), 41, 44)
+FAULTS = (SITE_POWER, BACKHAUL, OUTAGE)
+
+
+def label(cells: tuple[str, ...], span: tuple[int, int]) -> str:
+    return labels.label_of(correlated("I", cells, 1, span, ()).incident, FAULTS)
+
+
+def test_an_incident_is_labeled_with_its_matched_faults_type() -> None:
+    assert label(("CELL-1-1", "CELL-1-2"), (10, 11)) == "site_power"
+    # Matching widens the fault by one interval each side, as the M2 rule does.
+    assert label(("CELL-1-1",), (16, 16)) == "site_power"
+
+
+def test_a_merge_takes_the_fault_sharing_the_most_cells() -> None:
+    assert label(("CELL-1-1", "CELL-1-2", "CELL-2-1"), (40, 42)) == "backhaul"  # not FE (1 cell)
+
+
+def test_an_incident_matching_no_fault_is_labeled_no_fault() -> None:
+    assert label(("CELL-1-1",), (100, 100)) == load_domain().no_fault()  # no fault then
+    assert label(("CELL-3-1",), (10, 11)) == load_domain().no_fault()  # no fault there
+
+
+def test_the_test_weeks_are_refused(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="Rule 7"):
+        labels.labeled(tmp_path, splits.Split.TEST)
+    with pytest.raises(SystemExit):
+        labels.main(["--split", str(splits.Split.TEST)])
+
+
+def test_summary_counts_classes_and_report_presence() -> None:
+    real, false = "site_power", load_domain().no_fault()
+    frame = pl.DataFrame(
+        {
+            labels.LABEL: [real, real, "backhaul", false, false],
+            "n_reports": [1.0, 0.0, 2.0, 1.0, 0.0],
+        }
+    )
+    text = labels.summary(labels.Labeled(splits.Split.TRAIN, frame, "1", "abc"))
+    assert "| backhaul | 1 |" in text
+    assert f"| {false} | 2 |" in text
+    assert "| site_power | 2 |" in text
+    assert "| false | 2 | 1 (50%) |" in text
+    assert "| real | 3 | 2 (67%) |" in text
+    assert "5 incidents" in text
+
+
+SCHEDULE = "sched-1"
+STORM = alarms(["CELL-1-1", "CELL-1-2"], range(2))  # a site_power storm on SITE-1, t(0)..t(1)
+OUTAGE_EVIDENCE = each(["CELL-1-1", "CELL-1-2"], range(2), traffic_ratio=0.0)
+FALSE_ALARM = alarm("CELL-3-1", 20)  # under AGG-2, where nothing is wrong
+
+
+def fake_pipeline(monkeypatch: pytest.MonkeyPatch, *, scored_schedule: str = SCHEDULE) -> None:
+    """`labeled`'s inputs, faked: the champion's alarms (STORM + FALSE_ALARM), the evidence, a
+    report on SITE-1, and the ground truth (one site_power fault). The correlator and the
+    features are the real ones."""
+    reference = flat_baseline(INDEX.of_type(INDEX.cell_type))
+    found = alarm_frame(*STORM, FALSE_ALARM)
+    champ = SimpleNamespace(
+        version="7",
+        validation=SimpleNamespace(reference=reference),
+        alarms=found,
+        fault_schedule=scored_schedule,
+    )
+    champion = SimpleNamespace(version="7", package=SimpleNamespace(tuned=None))
+    monkeypatch.setattr(labels.validation_report, "champion_scored", lambda _d: nullcontext(champ))
+    monkeypatch.setattr(labels.validation_report, "loaded_champion", lambda: nullcontext(champion))
+    monkeypatch.setattr(labels.validation_report, "require_packaged_with", lambda *_a: None)
+    monkeypatch.setattr(
+        labels.offline,
+        "features_for",
+        lambda *_a, **_k: offline.OfflineFeatures(
+            pl.DataFrame(), (), 1, reference, scored_schedule
+        ),
+    )
+    monkeypatch.setattr(labels.tune, "tuned_alarms", lambda *_a: (None, found))
+    monkeypatch.setattr(
+        labels.data_prep, "require_processed_days", lambda _d, split: splits.days(split)[:1]
+    )
+    report = FieldReport("RPT-1", "SITE-1", t(0), "customers say no service")
+    context = correlation_report.Context(inputs(OUTAGE_EVIDENCE), (report,), SCHEDULE)
+    monkeypatch.setattr(labels.correlation_report, "context_for", lambda *_a: context)
+    truth_fault = Fault(
+        "F1", "site_power", ("CELL-1-1", "CELL-1-2"), t(0), t(2), "SITE-1", INDEX.site_type
+    )
+    truth = ground_truth.GroundTruth((truth_fault,), SCHEDULE)
+    monkeypatch.setattr(labels.ground_truth, "read", lambda *_a: truth)
+
+
+def test_labeled_joins_each_incidents_label_to_its_feature_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_pipeline(monkeypatch)
+    out = labels.labeled(Path("data"), splits.Split.VALIDATION)
+    rows = out.frame.sort("n_cells").select(labels.LABEL, "n_cells", "n_reports").rows()
+    assert rows == [(load_domain().no_fault(), 1.0, 0.0), ("site_power", 2.0, 1.0)]
+    assert (out.champion_version, out.fault_schedule) == ("7", SCHEDULE)
+    assert out.frame[features.KEY].n_unique() == 2
+
+
+def test_labeled_refuses_alarms_scored_on_another_schedule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_pipeline(monkeypatch, scored_schedule="sched-0")
+    for split in labels.SPLITS:
+        with pytest.raises(ValueError, match="schedule changed"):
+            labels.labeled(Path("data"), split)

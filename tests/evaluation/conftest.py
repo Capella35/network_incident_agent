@@ -25,6 +25,10 @@ from datetime import date, datetime
 
 import polars as pl
 
+from correlation.group import Incident
+from correlation.pipeline import Correlated
+from correlation.rank import Candidate, Ranking
+from evaluation.correlation_report import RUN
 from evaluation.ground_truth import Fault
 from producer import milan
 from tests.factories import INDEX
@@ -96,3 +100,24 @@ def gaps(at: tuple[tuple[str, int], ...] = GAP_AT) -> pl.DataFrame:
         {"cell_id": [c for c, _ in at], "interval_start": [t(i) for _, i in at]},
         schema={"cell_id": pl.String, "interval_start": pl.Datetime("ms", "UTC")},
     )
+
+
+def correlated(
+    name: str, cells: tuple[str, ...], alarms: int, span: tuple[int, int], ranked: tuple[str, ...]
+) -> Correlated:
+    """An incident with `alarms` alarms on `cells` over `span`, its candidates `ranked` (only
+    what `measure` reads is meaningful)."""
+    incident = Incident(
+        incident_id=f"INC-{name}",
+        replay_run_id=RUN,
+        aggregation_node="AGG-1",
+        alarm_ids=tuple(f"{name}-{i}" for i in range(alarms)),
+        affected_cells=cells,
+        opened_at=t(span[0]),
+        updated_at=t(span[1]),
+        settled=True,
+        detector_model_version="detector/1",
+        correlator_version="correlation/test",
+    )
+    candidates = tuple(Candidate(n, "", 0.0, None, (), 0.0, 0.0) for n in ranked)
+    return Correlated(incident, Ranking(candidates, ()))

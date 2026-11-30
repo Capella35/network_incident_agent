@@ -228,7 +228,7 @@ def evaluate(
     scored = [f for f in faults if start <= f.onset < end]
     outcomes = tuple(outcome(f, alarms, gaps, end) for f in scored)
     inc = incidents(alarms, index)
-    types = sorted(f.name for f in load_domain().faults.values() if f.is_real)
+    types = load_domain().real_faults()
     return Result(
         days=tuple(days),
         overall=summarize(outcomes),

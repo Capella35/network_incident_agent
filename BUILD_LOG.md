@@ -20,6 +20,30 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-11-30 — Milestone 4, step 3: training data and features
+
+**What was built (branch `m4/step-3-training-data`):**
+- Development environment moved to a new machine (2026-11-29): `uv` + Python 3.11 from `uv.lock`, Docker Desktop, `gh`; the stack's Docker volumes (Postgres, MLflow, Kafka, Grafana, model cache) exported on the old machine and imported (Spark checkpoint not carried: `make detect` re-scores once). Checked: `detector@champion` v1 and every MLflow experiment present; `make test-integration` 58 passed.
+- `make inject ARGS="--split train"`: 113 SYNTHETIC training faults (backhaul 15, cell_outage 22, config_push 23, congestion 27, site_power 26), fingerprint `0d110e5e`.
+- `src/classification/` (new package): `features.incident_features` / `frame`: one row per incident (blast radius, root level, best signature match per fault type, KPI deltas and onset shape inside `rank.evidence_window` with gap rows left out, minutes since a change on its sites within the lookback, attached reports' count and text). Never ground truth.
+- `src/evaluation/labels.py` + `make labels`: a split's champion alarms → correlator → features + label (graded fault type, `no_fault` for a false incident); refuses the test weeks and a fault schedule that changed between scoring, evidence and ground truth; class counts and report presence; memory budget.
+- Shared instead of copied: `Domain.real_faults()` / `no_fault()` (5 call sites), `validation_report.loaded_champion` / `require_packaged_with`, `correlation_report.context_for` / `offline_run` / `last_interval` / `matched_faults` / `graded_fault`, `tune.tuned_alarms`, the schedule fingerprint on `offline.WithHistory` / `OfflineFeatures`; rank fixtures moved to `tests/correlation/conftest.py`, the hand-built incident to `tests/evaluation/conftest.py`.
+
+**Tests run and results:**
+- `make check`: 685 passed + 1 skipped, 90.42% coverage. `make test-integration`: 58 passed.
+- **Done when met.** Feature fixtures per fault type (`tests/classification/test_features.py`, 11). `make labels`: training 88 incidents (site_power 30, cell_outage 27, config_push 16, backhaul 15; 0 congestion, 0 false), 59 with a report (67%); validation 58 (site_power 24, cell_outage 16, backhaul 8, config_push 5, no_fault 4, congestion 1), reports on real 31/54 (57%), false 0/4. Peak 1,041–1,359 MiB (budget 1,536). ~3 s per split.
+- The refactored M3 path reproduces the correlation report (58 incidents, root #1 94.7% of 38, 0.29 false/day) with **3,941 alarms instead of the recorded 3,942**: unchanged `main` gives 3,941 too on the new machine, so it is the host's numeric library (BLAS), not the code; incidents and rates unchanged.
+- Reviewed: `/simplify` (4 reviewers): domain helpers for real faults / `no_fault` (5 copies), tuned-alarm, run-ID and last-interval helpers shared with the M3 report, evidence sorted before means (parity, as `rank`), one site lookup per incident, smaller cleanups; skipped: one function for both offline pipelines (the report's adds validation-only checks), moving the matchers to `metrics`. `/code-review` medium: 4 fixed (alarms not checked against the ground truth's schedule → fingerprint carried from scoring; validation labels skipped the promotion staleness check → `champion_scored`; unbounded change lookback broke the window claim → bounded; gap rows in the load statistics) and 2 nits fixed (memory budget, an end-to-end test of `labeled`); 1 pre-existing left open (below).
+- Guardrails touched: Rule 6 pass (labels only in `evaluation`; the import-boundary test covers `classification`), Rule 7 pass (test weeks refused, tested), R1 pass (peak under budget), Rule 9 pass (SYNTHETIC faults and reports labeled), S5 pass (no new dependency).
+
+**Decisions made:** (also in DECISIONS.md)
+- The feature set above; no aggregation-node count; TF-IDF fitted in Step 4 on training text; the change lookback = the evidence lookback; validation labels through `champion_scored`; labeled frames rebuilt on demand, not stored.
+
+**Open items:**
+- **For the user before Step 4:** the training weeks give no `no_fault` and no congestion example (the champion was fitted on those clean days and misses congestion); report presence: on validation only real incidents get a report (0 of 4 false).
+- Pre-existing (`/code-review`): `correlation_report.context_for` builds evidence without the history days, so an incident in the first ~50 minutes of a split's first day has a shorter lookback offline than streamed; fixing it can move the M3 report's numbers.
+- Numbers scored on the host now differ from the old machine's in the last bits (one alarm of 3,942 on validation); the detector image (Linux, OpenBLAS) is the reference for parity.
+
 ## 2026-11-29 — Milestone 4, step 2: noisy reports (SYNTHETIC)
 
 **What was built (branch `m4/step-2-noisy-reports`, from `main` after PRs #26 and #27 were merged at the user's request):**

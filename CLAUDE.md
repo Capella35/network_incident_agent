@@ -11,7 +11,7 @@ The project lives in `~/Projects/network_incident_agent` (moved 2026-11-14). Kee
 Milan traffic replay + fault injector → **Kafka** (`telemetry.raw`) → **Spark Structured Streaming** (windowed features + promoted detector) → Kafka `alarms` → **correlator** (topology rules + graph ranking) → incident + root node → **XGBoost** classifier → **PostgreSQL** → **Grafana** (KPIs, health), **Streamlit** console (human approve/correct/close), **ops agent** (Groq API, read-only tools). **MLflow** tracks every model run, holds the registry, and runs the promotion gate. Everything starts with `docker compose up`. Full diagram and component table: `specs/00-overview.md`.
 
 ## Status and commands
-Milestone 1 done (2026-11-19 → 2026-11-22); Milestone 2 done (2026-11-23 → 2026-11-28; `specs/milestones/milestone-2.md`). Milestone 3 done (2026-11-28 → 2026-11-29; `specs/milestones/milestone-3.md`). Milestone 4 (classifier + console) in progress (`specs/milestones/milestone-4.md`; plan confirmed and Steps 1–2 done 2026-11-29). Python 3.11, managed with `uv`; exact versions pinned in `uv.lock` (never edit it by hand; use `uv add`).
+Milestone 1 done (2026-11-19 → 2026-11-22); Milestone 2 done (2026-11-23 → 2026-11-28; `specs/milestones/milestone-2.md`). Milestone 3 done (2026-11-28 → 2026-11-29; `specs/milestones/milestone-3.md`). Milestone 4 (classifier + console) in progress (`specs/milestones/milestone-4.md`; plan confirmed and Steps 1–2 done 2026-11-29, Step 3 done 2026-11-30). Python 3.11, managed with `uv`; exact versions pinned in `uv.lock` (never edit it by hand; use `uv add`).
 
 | Task | Command |
 |---|---|
@@ -35,6 +35,7 @@ Milestone 1 done (2026-11-19 → 2026-11-22); Milestone 2 done (2026-11-23 → 2
 | Does a signal separate a fault type from normal busy rows? Validation weeks, SYNTHETIC faults, with fault-free control windows; Markdown to stdout | `make separation ARGS="--fault-type congestion"` |
 | Step 5 check: untuned z-score at a fixed threshold vs the SYNTHETIC ground truth (Markdown + MLflow, stack running) | `make evaluate ARGS="--threshold 4 [--start 2013-12-02 --end 2013-12-15]"` |
 | Milestone 3 Step 6: grid over the correlator's window / settle / signature weight on validation weeks (Rule 7), point + time budget (R4), one MLflow run; `correlation.yaml` is changed by hand with the reason | `make tune-correlation` |
+| Milestone 4 Step 3: a split's labeled incidents (champion → correlator → features + SYNTHETIC fault type; `no_fault` for a false incident): class counts and report presence; never the test weeks (stack running) | `make labels ARGS="--split train"` (or `validation`) |
 | **Milestone 3 correlation report:** the champion's validation alarms → correlator incidents + root ranking vs the SYNTHETIC ground truth (root #1 on multi-cell incidents, compression, false incidents/day, merges, splits, per fault type); one MLflow run in `detector-evaluation` (stack running) | `make correlation-report` |
 | **Milestone 2 validation report:** the registered champion vs the latest tuned z-score study on the validation weeks, overall and per fault type; one MLflow run in `detector-evaluation` (stack running) | `make validation-report` |
 | Start / stop the local stack (Kafka, Postgres, MLflow, Grafana); needs `.env` | `make up` / `make down` (`make ps`, `make logs`) |

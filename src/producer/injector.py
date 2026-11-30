@@ -89,7 +89,7 @@ class Config(FrozenModel):
 
     @model_validator(mode="after")
     def _matches_domain(self) -> Config:
-        real = {f.name for f in load_domain().faults.values() if f.is_real}
+        real = set(load_domain().real_faults())
         if set(self.types) != real:
             raise ValueError(f"types must be exactly the real fault types {sorted(real)}")
         if set(self.seeds) != set(splits.Split):

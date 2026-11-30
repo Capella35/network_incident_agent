@@ -30,12 +30,11 @@ import pytest
 
 from common.changes import ChangeEvent
 from correlation.evidence import COLUMNS
-from correlation.group import Incident
-from correlation.pipeline import Correlated, correlate
-from correlation.rank import Candidate, Inputs, Ranking
+from correlation.pipeline import correlate
+from correlation.rank import Inputs
 from evaluation import correlation_report as cr
 from tests.correlation.conftest import SETTINGS
-from tests.evaluation.conftest import DAY, INDEX, fault, t
+from tests.evaluation.conftest import DAY, INDEX, correlated, fault, t
 
 FAULTS = (  # rooted at their cells' lowest common ancestor (`conftest.fault`)
     fault("FA", "site_power", ("CELL-1-1", "CELL-1-2"), 10, 16),
@@ -46,35 +45,14 @@ FAULTS = (  # rooted at their cells' lowest common ancestor (`conftest.fault`)
 )
 
 
-def _correlated(
-    name: str, cells: tuple[str, ...], alarms: int, span: tuple[int, int], ranked: tuple[str, ...]
-) -> Correlated:
-    """An incident with `alarms` alarms on `cells` over `span`, its candidates `ranked` (only
-    what `measure` reads is meaningful)."""
-    incident = Incident(
-        incident_id=f"INC-{name}",
-        replay_run_id=cr.RUN,
-        aggregation_node="AGG-1",
-        alarm_ids=tuple(f"{name}-{i}" for i in range(alarms)),
-        affected_cells=cells,
-        opened_at=t(span[0]),
-        updated_at=t(span[1]),
-        settled=True,
-        detector_model_version="detector/1",
-        correlator_version="correlation/test",
-    )
-    candidates = tuple(Candidate(n, "", 0.0, None, (), 0.0, 0.0) for n in ranked)
-    return Correlated(incident, Ranking(candidates, ()))
-
-
 CORRELATED = (
-    _correlated("I1", ("CELL-1-1", "CELL-1-2"), 3, (10, 11), ("SITE-1", "AGG-1", "CORE-1")),
-    _correlated("I2", ("CELL-1-1", "CELL-1-2", "CELL-2-1"), 5, (40, 42), ("AGG-1", "CORE-1")),
-    _correlated("I3", ("CELL-3-1",), 2, (60, 61), ("CELL-3-1", "SITE-3")),
-    _correlated("I4", ("CELL-2-1",), 1, (80, 80), ("CELL-2-1", "SITE-2")),
-    _correlated("I5", ("CELL-2-1",), 1, (84, 84), ("CELL-2-1", "SITE-2")),
-    _correlated("I6", ("CELL-3-1",), 1, (100, 100), ("CELL-3-1", "SITE-3")),
-    _correlated("I7", ("CELL-1-1", "CELL-1-2"), 2, (14, 15), ("AGG-1", "SITE-1", "CORE-1")),
+    correlated("I1", ("CELL-1-1", "CELL-1-2"), 3, (10, 11), ("SITE-1", "AGG-1", "CORE-1")),
+    correlated("I2", ("CELL-1-1", "CELL-1-2", "CELL-2-1"), 5, (40, 42), ("AGG-1", "CORE-1")),
+    correlated("I3", ("CELL-3-1",), 2, (60, 61), ("CELL-3-1", "SITE-3")),
+    correlated("I4", ("CELL-2-1",), 1, (80, 80), ("CELL-2-1", "SITE-2")),
+    correlated("I5", ("CELL-2-1",), 1, (84, 84), ("CELL-2-1", "SITE-2")),
+    correlated("I6", ("CELL-3-1",), 1, (100, 100), ("CELL-3-1", "SITE-3")),
+    correlated("I7", ("CELL-1-1", "CELL-1-2"), 2, (14, 15), ("AGG-1", "SITE-1", "CORE-1")),
 )
 
 
@@ -189,9 +167,9 @@ def test_misranked_multi_cell_incidents_are_diagnosed() -> None:
 def test_merge_split_and_missed_cells_are_told_apart() -> None:
     """M matches FB and FE (merge). P holds only CELL-1-1 of FA: missed while no other incident
     holds FA's other cell, split once Q (CELL-1-2) does."""
-    merged = _correlated("M", ("CELL-1-1", "CELL-1-2", "CELL-2-1"), 3, (40, 41), ("CORE-1",))
-    partial = _correlated("P", ("CELL-1-1",), 1, (12, 12), ("CELL-1-1", "SITE-1"))
-    rest = _correlated("Q", ("CELL-1-2",), 1, (13, 13), ("CELL-1-2", "SITE-1"))
+    merged = correlated("M", ("CELL-1-1", "CELL-1-2", "CELL-2-1"), 3, (40, 41), ("CORE-1",))
+    partial = correlated("P", ("CELL-1-1",), 1, (12, 12), ("CELL-1-1", "SITE-1"))
+    rest = correlated("Q", ("CELL-1-2",), 1, (13, 13), ("CELL-1-2", "SITE-1"))
     alone = cr.measure((merged, partial), FAULTS, days=[DAY])
     assert [(m.fault_id, m.cause, m.true_rank) for m in alone.misranks] == [
         ("FB", cr.Cause.MERGE, None),
@@ -200,7 +178,7 @@ def test_merge_split_and_missed_cells_are_told_apart() -> None:
     both = cr.measure((partial, rest), FAULTS, days=[DAY])
     assert [m.cause for m in both.misranks] == [cr.Cause.SPLIT, cr.Cause.SPLIT]
     # A second incident on the same cell holds none of the missing cell: still missed.
-    again = _correlated("R", ("CELL-1-1",), 1, (14, 14), ("CELL-1-1", "SITE-1"))
+    again = correlated("R", ("CELL-1-1",), 1, (14, 14), ("CELL-1-1", "SITE-1"))
     repeat = cr.measure((partial, again), FAULTS, days=[DAY])
     assert [(m.cause, m.split) for m in repeat.misranks] == [(cr.Cause.MISSED, True)] * 2
 
