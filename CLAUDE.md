@@ -57,7 +57,7 @@ Host ports, all on `127.0.0.1`: Postgres 5433 (5432 is often taken by a local Po
 
 Planned, not built yet: everything after Milestone 3 (classifier, console, agent). Don't claim it works until it exists.
 
-**Laptop limit:** 8 GB RAM total. Keep containers memory-capped; Spark runs only under its Compose profile.
+**Laptop limit:** memory is tight. Keep containers memory-capped; Spark runs only under its Compose profile.
 
 ## Code conventions
 - `src/` layout, one package per component (`common`, `producer`, …); add each new package to `[tool.hatch.build.targets.wheel]` and `[tool.mypy] packages` in `pyproject.toml`.

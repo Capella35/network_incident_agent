@@ -10,12 +10,12 @@
 
 ## Detailed plan
 
-*Status: confirmed and started 2026-11-19. Estimate: ~8–12 h. Adjusted for an 8 GB laptop (see `DECISIONS.md` 2026-11-19).*
+*Status: confirmed and started 2026-11-19. Estimate: ~8–12 h. Adjusted for laptop memory (see `DECISIONS.md` 2026-11-19).*
 
 Each step ends with its own check. Commit after each step; one `BUILD_LOG.md` entry per session.
 
 ### Step 0 — Prerequisites (manual, ~30 min) — *done 2026-11-19*
-- **Laptop resource check:** record free RAM, CPU cores, free disk, and Docker Desktop's memory limit in `BUILD_LOG.md`. This sets the cell subset size (Step 4) and container memory limits (Step 6).
+- **Laptop resource check:** check free RAM, CPU, free disk, and Docker Desktop's memory limit; record in `BUILD_LOG.md` only whether they suffice, not the machine's specs. This sets the cell subset size (Step 4) and container memory limits (Step 6).
 - **Files on disk** in `data/raw/`: `milano-grid.geojson` and `sms-call-internet-mi-2013-11-01.txt` (downloaded and verified 2026-11-14; grid MD5 re-checked 2026-11-19).
 - Download the **training + validation weeks** (2013-11-04 → 2013-12-15) in weekly batches only when Step 3 is ready to process them, so raw files never pile up (~2.3 GB per week).
 - **Done when:** resources recorded; both files in `data/raw/`.
@@ -50,7 +50,7 @@ Set this up before any application code so every later step has tests, lint, and
 - **Done when:** 2013-11-01 processes with 144 intervals per subset square; manifest has its entry; re-running gives the same SHA-256 for the output file.
 
 ### Step 4 — Cell subset + topology generator (~1.5 h) — *done 2026-11-20*
-- **Subset:** a compact, contiguous block of grid squares in central Milan (so sites and aggregation nodes are geographically sensible). Size from Step 0: **~150 squares** (8 GB laptop; R5). Selection rule + list written to `data/processed/subset.json` and documented here.
+- **Subset:** a compact, contiguous block of grid squares in central Milan (so sites and aggregation nodes are geographically sensible). Size from Step 0: **~150 squares** (laptop memory; R5). Selection rule + list written to `data/processed/subset.json` and documented here.
 - **Topology (synthetic, seeded):** 1 square = 1 Cell; cells → Sites by proximity (~3 sectors per site); sites → AggregationNodes by k-means on location (~8–12 sites per node, enough for backhaul faults to span several sites); all AGG nodes → `CORE-1`. Seed and parameters committed in `src/producer/topology_config.yaml`.
 - Output: `data/processed/topology_nodes.csv`, `topology_edges.csv`, loaded into Postgres in Step 6.
 - **Tests:** same seed → identical topology; every cell has exactly one parent chain to `CORE-1`; all IDs match the `entities.yaml` patterns; no aggregation node with < 3 sites.
@@ -106,7 +106,7 @@ The telemetry schema (`specs/02-telemetry.md`) carries `latency_ms` and `drop_ra
 | Item | Choice |
 |---|---|
 | Python version | 3.11 |
-| Subset size | ~150 squares, central Milan block (8 GB RAM total) |
+| Subset size | ~150 squares, central Milan block (fits laptop memory) |
 | Time split | as proposed in `specs/02-telemetry.md` (train 11-04→12-01, val 12-02→12-15, test 12-16→01-01) |
 | `telemetry.raw` partitions | 6 |
 | Raw → DB sink | Plain Python consumer in M1; Spark from M2 |

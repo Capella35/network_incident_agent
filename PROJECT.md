@@ -134,7 +134,7 @@ Moved to `specs/00-overview.md` → Definition of done (2026-11-22). Changing a 
 | 2026-11-14 | Repo folder renamed to `network_incident_agent`; git initialized on `main` with a gitleaks pre-commit hook (guardrail S3). |
 | 2026-11-19 | Milestone 1 started; plan defaults confirmed (details in `DECISIONS.md`). |
 | 2026-11-19 | GitHub repo stays public (code and docs only); "local only" applies to the running system and demo. |
-| 2026-11-19 | Laptop has 8 GB RAM total: cell subset ~150 squares, Spark behind a Compose profile in M1, per-container memory limits. Quality bars unchanged. |
+| 2026-11-19 | Laptop memory is limited: cell subset ~150 squares, Spark behind a Compose profile in M1, per-container memory limits. Quality bars unchanged. |
 | 2026-11-19 | Tooling: uv + `uv.lock` pins, ruff, mypy strict, pytest, pre-commit (gitleaks), GitHub Actions CI, Claude Code deny rules. |
 | 2026-11-22 | **Numbered `specs/` folder** (`00-overview` … `09-evals` + `milestones/`): one spec per product behavior, read in order. `docs/` folded in (architecture → 00, domain model → 01, data sources + telemetry message → 02, incident record → 04, guardrails → 08); Definition of done moved to `00-overview.md`; `evals/eval-plan.md` → `09-evals.md`; new 03, 05, 06, 07 assembled from this charter and the README. Supersedes the 2026-11-14 `docs/milestones/` entry. |
 | 2026-11-22 | `HANDOFF.md` moved to `specs/HANDOFF.md` (user's choice), next to the milestone plans it tracks. Still read first in every session and updated last. |

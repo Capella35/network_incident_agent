@@ -5,7 +5,7 @@ version: 1
 seed: 20131104
 
 # Peak resident memory of the whole training process (features + fit), per candidate. Set before
-# measuring (8 GB laptop, Docker stack ~2.9 GiB of limits running alongside).
+# measuring (on a laptop, Docker stack ~2.9 GiB of limits running alongside).
 memory_budget_mib: 1536
 
 alarm:

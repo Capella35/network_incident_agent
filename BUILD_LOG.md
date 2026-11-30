@@ -76,8 +76,8 @@ One entry per working session, newest at the top. Copy the template below.
 **Tests run and results:**
 - `make correlation-report` on `main` `c575880`: run **1c6ca70e** (MLflow `detector-evaluation`), identical to the Step 6 confirmation run 1022c294: 3,942 alarms → 58 incidents (compression 67.97), 4 false (0.29/day; the M2 grouping of the same alarms: 0.29), root #1 94.7% (36/38 multi-cell; #1-2 97.4%; per fault 93.5%, 29/31); per type backhaul 8/8, config push 5/5, site power 23/24, congestion 0/1; 2 misranks, both *missed* (detection). 18.3 s, 811 MiB peak RSS. Validation, SYNTHETIC faults and topology, tuned on the same weeks: optimistic until the test weeks at M6.
 - Guardrails (Milestone 3: none new; re-checked):
-  - **R1 pass** (with a recorded event). Caps sum to 4,736 MiB in a 5.29 GiB Docker VM on the 8 GB laptop. Snapshot with the stack idle: correlator 220 MiB / 384, detector 605 MiB / 1.5 GiB, Kafka 433 / 1024, Grafana 229 / 512, Postgres 167 / 512, MLflow 141 / 768; no OOMKilled flag. Under load: the Step 8 parity run had the correlator at 172 / 384 (Step 7 peak ~298) and the detector at 974 MiB / 1.5 GiB; Step 0 measured the detector's full re-score at 92% of its limit (Done when not met, accepted). Event: during Step 8 the detector exited 137 while an image build ran under host memory pressure (it restarted once). Claude Code also stopped background shells for low host memory three times this milestone; builds now run with the detector stopped.
-  - **R3 pass.** `make clean` covers the correlator (Step 9: champion copies kept while it runs; its stopped container removed before the volume; its state is Postgres rows and Kafka offsets). Disk: 233 GiB, 91% used (19 GiB free); Docker build cache 27.8 GB (11.6 GB reclaimable), images 22 GB: `docker builder prune` is the user's call.
+  - **R1 pass** (with a recorded event). Caps sum to 4,736 MiB, within the Docker memory budget. Snapshot with the stack idle: correlator 220 MiB / 384, detector 605 MiB / 1.5 GiB, Kafka 433 / 1024, Grafana 229 / 512, Postgres 167 / 512, MLflow 141 / 768; no OOMKilled flag. Under load: the Step 8 parity run had the correlator at 172 / 384 (Step 7 peak ~298) and the detector at 974 MiB / 1.5 GiB; Step 0 measured the detector's full re-score at 92% of its limit (Done when not met, accepted). Event: during Step 8 the detector exited 137 while an image build ran under host memory pressure (it restarted once). Claude Code also stopped background shells for low host memory three times this milestone; builds now run with the detector stopped.
+  - **R3 pass.** `make clean` covers the correlator (Step 9: champion copies kept while it runs; its stopped container removed before the volume; its state is Postgres rows and Kafka offsets). Host disk space is tight and the Docker build cache and images take a large share: `docker builder prune` is the user's call.
   - **S5 pass.** Every Compose image and Dockerfile base pinned to an exact version (postgres 18.7-alpine3.23, apache/kafka 4.3.2, mlflow v3.17.2, grafana 13.2.6, uv 0.13.8, temurin 17.0.21.1_2, python 3.11.17-slim-bookworm); `uv lock --check` consistent (90 packages).
   - **P4 pass.** `git ls-files data/` = README, manifest template, manifest only; `data/processed` ignored.
   - **Rule 6 pass.** `tests/test_import_boundaries.py` 9 passed, incl. planted correlation → evaluation / injector imports refused.
@@ -133,7 +133,7 @@ One entry per working session, newest at the top. Copy the template below.
 - Offline evidence from the data files; exact comparison; evidence sorted in `rank` without a `REVISION` bump; the running correlator's version checked; the check's replay logs change events.
 
 **Open items:**
-- Memory: the stack, an image build and this session together exceed the 8 GB laptop (two background-task kills this milestone). Build images with the detector stopped when possible.
+- Memory: the stack, an image build and this session together exceed the laptop's memory (two background-task kills this milestone). Build images with the detector stopped when possible.
 - Step 9 (dashboard and health), Step 10 (close-out).
 
 ## 2026-11-29 — Milestone 3, step 7: streaming correlator service
@@ -308,7 +308,7 @@ One entry per working session, newest at the top. Copy the template below.
 - **Done when (the report part), real run:** `make validation-report` → MLflow run `3180d8e5` in 11 s, peak 861 MiB of the 1,536 MiB budget. Validation weeks 2013-12-02 → 12-15, SYNTHETIC faults (schedule 62d292f4), snapshot 80c52048: **champion 41/57 (71.9%), 0.29 false incidents/day, KM median 1 [0, 9]; z-score baseline 37/57 (64.9%), 0.86/day, KM median 0 [0, 18]**. Per type, champion vs z-score: backhaul 8/8 vs 7/8, cell outage 10/11 vs 10/11, config push 5/9 vs 1/9, congestion 1/12 vs 2/12, site power 17/17 vs 17/17. The champion's numbers equal those the promotion gate recorded (Step 7). The parity part of the Done when is Step 9's MATCH (757 = 757, exact, 2026-11-28). **Milestone 2's Definition of done is met**; the v1 quality bars are not (they are judged on test weeks at M6).
 - **Guardrails walked:**
   - **R1 (memory limit per container): pass, with a recorded risk.** Every service has a limit (preflight 64 MiB, Kafka 1 GiB, kafka-init 256 MiB, Postgres 512 MiB, MLflow 768 MiB, Grafana 640 MiB, detector 1.5 GiB, detect-check 1 GiB). `docker stats` after the full re-score (the whole topic, ~1.26M rows): detector 1.43 of 1.5 GiB, Kafka 575 MiB, Grafana 405 MiB, Postgres 171 MiB, MLflow 163 MiB; `oom_kill` 0 and 0 restarts in every container. The detector reached its limit 2,183 times during the re-score (memory reclaimed, never killed); `detect-check` peaked at 461.5 MiB of 1 GiB; Optuna-era memory (studies, report) within the 1,536 MiB process budget (this report 861 MiB). Risk: the detector has no headroom with many runs in state; the memory work stays open.
-  - **R3 (cleanup): pass.** `make clean` / `make clean-plan` exist (Step 10); the plan lists 305 MLflow runs beyond retention (the real prune: the user decides). Disk: Docker volumes Kafka 1.62 GB, Postgres 817 MB, Grafana 250 MB, Spark checkpoints 161 MB, MLflow 66 MB, champion copies 2.3 MB; `data/` 35 MB; Docker build cache 19.8 GB (not covered by `make clean`); the laptop's disk is 91% used (21 GiB free).
+  - **R3 (cleanup): pass.** `make clean` / `make clean-plan` exist (Step 10); the plan lists 305 MLflow runs beyond retention (the real prune: the user decides). Disk: Docker volumes Kafka 1.62 GB, Postgres 817 MB, Grafana 250 MB, Spark checkpoints 161 MB, MLflow 66 MB, champion copies 2.3 MB; `data/` 35 MB; the Docker build cache is not covered by `make clean`; host disk space is tight.
   - **R4 (Optuna budget): pass.** `tune.yaml` `budget: n_trials 40, timeout_s 900`, passed to `study.optimize` (`tune.run_study`); every study since Step 6 finished within it (`BUILD_LOG.md` 2026-11-25 → 27).
   - **S5 (pinned versions): pass.** Images by exact tag (postgres 18.7-alpine3.23, apache/kafka 4.3.2, mlflow v3.17.2, grafana 13.2.6; detector bases uv 0.13.8, temurin 17.0.21.1_2-jre-noble, python 3.11.17-slim-bookworm), Kafka jars by version + SHA-256, Python packages by `uv.lock`; no `latest`.
   - **P4 (data never committed): pass.** `git ls-files data` = `README.md`, `manifest-template.md`, `manifest.json`; no parquet, pickle, database, `mlruns` or ground-truth file in any commit (`git log --all --name-only`).
@@ -320,7 +320,7 @@ One entry per working session, newest at the top. Copy the template below.
 **Open items:**
 - From `/code-review` (pre-existing): `tune.require_current` checks a study's `features.yaml` but not the fitted reference, so after `make baseline` refits with an unchanged config a stale study is still scored (`promote`, `ensemble`, this report). Fix: log a reference fingerprint on each study and compare it.
 - The seeds in the report are read from the current config (labeled so), not from the runs.
-- Detector memory (R1 risk); Docker build cache 19.8 GB and disk at 91% (user's call: `docker builder prune`).
+- Detector memory (R1 risk); Docker build cache and low free disk (user's call: `docker builder prune`).
 
 ## 2026-11-28 — Milestone 2, step 9 close-out: the check scores the job's pinned version
 
@@ -969,7 +969,7 @@ One entry per working session, newest at the top. Copy the template below.
 ## 2026-11-19 — Milestone 1, steps 0–2: resource check, tooling, domain model
 
 **What was built:**
-- Step 0 (partial): laptop resource check — 8 GB RAM total (~47% free at check), Intel i5-10500, 12 threads, 54 GB disk free; Docker 24.0.2 installed (daemon not running at check). Milan files present in `data/raw/` (checked later the same session: grid MD5 `e64ed3858e97347c14cd049efde8c7d3` matches the published value; 2013-11-01 MD5 `658c49f8e3c7910bd3bb2bafbf62cdce`, 322,874,887 bytes). An earlier note that `data/raw/` was empty came from a truncated directory listing and was wrong.
+- Step 0 (partial): laptop resource check — memory is the tight resource; CPU and disk are sufficient; Docker installed (daemon not running at check). Milan files present in `data/raw/` (checked later the same session: grid MD5 `e64ed3858e97347c14cd049efde8c7d3` matches the published value; 2013-11-01 MD5 `658c49f8e3c7910bd3bb2bafbf62cdce`, 322,874,887 bytes). An earlier note that `data/raw/` was empty came from a truncated directory listing and was wrong.
 - Step 1: `pyproject.toml` (Python 3.11, uv, pinned via `uv.lock`), `Makefile` (`setup`, `lint`, `format`, `typecheck`, `test`, `check`, `clean`), `.pre-commit-config.yaml` (gitleaks v8.30.1, ruff, large-file/private-key checks), `.github/workflows/ci.yml` (gitleaks + `make check`), `.claude/settings.json` (deny `.env` reads/edits and edits under `data/`).
 - Step 2: `src/common/domain/entities.yaml`, `kpis.yaml`, `loader.py` (pydantic, frozen, cached `load_domain()`).
 
@@ -979,7 +979,7 @@ One entry per working session, newest at the top. Copy the template below.
 - gitleaks flags a fake Groq-style key (tested in a scratch dir, not the repo).
 
 **Decisions made:** (also in DECISIONS.md)
-- Milestone 1 started; plan defaults confirmed. Repo stays public. Subset ~150 squares and Spark behind a Compose profile (8 GB RAM). Tooling choices.
+- Milestone 1 started; plan defaults confirmed. Repo stays public. Subset ~150 squares and Spark behind a Compose profile (to fit laptop memory). Tooling choices.
 
 **Open items:**
 - Set Docker Desktop memory to ~5 GB.

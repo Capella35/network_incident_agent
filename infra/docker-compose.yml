@@ -8,7 +8,7 @@
 #   S2  passwords come from .env; `preflight` refuses to start the stack with .env.example
 #       placeholders; Grafana anonymous access and sign-up are off
 #   S5  every image tag is pinned (no `latest`)
-#   R1  every container has a memory limit (laptop: 8 GB RAM, Docker Desktop ~5 GB)
+#   R1  every container has a memory limit (sized to fit laptop memory, Docker Desktop ~5 GB)
 #   R2  Kafka topics have bounded retention (see kafka/create-topics.sh)
 #
 # Memory budget (default stack): kafka 1 GiB + postgres 512 MiB + mlflow 768 MiB

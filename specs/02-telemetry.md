@@ -48,7 +48,7 @@ Decided 2026-11-14: files are **downloaded manually in the browser** (the guestb
 
 A processing script then handles them **one day at a time**: check MD5 against the published value → filter to the chosen subset of grid squares → write the small processed file → record hashes in the manifest → optionally delete the raw file. Raw files can be downloaded in batches (e.g., a week at a time) to keep disk use low; the processed subset is small.
 
-**Subset (decided 2026-11-20):** the **12 × 12 block of 144 grid squares centred on square 5061**, the square nearest Milan's Duomo (9.1919 E, 45.4641 N). Sized for an 8 GB laptop. Grid IDs run row by row from the south-west corner (`id = row × 100 + col + 1`, verified from the grid file). Written by `make data` to `data/processed/subset.json`; rule in `src/producer/grid.py`.
+**Subset (decided 2026-11-20):** the **12 × 12 block of 144 grid squares centred on square 5061**, the square nearest Milan's Duomo (9.1919 E, 45.4641 N). Sized for laptop memory. Grid IDs run row by row from the south-west corner (`id = row × 100 + col + 1`, verified from the grid file). Written by `make data` to `data/processed/subset.json`; rule in `src/producer/grid.py`.
 
 **Published checksums:** the file IDs, sizes, and MD5s of all 63 files (62 daily + grid), taken from the public Dataverse metadata API (no guestbook needed for metadata), are committed in `src/producer/milan_files.json` and used by `make data` to verify each manual download. Retrieved 2026-11-20.
 
@@ -76,7 +76,7 @@ A processing script then handles them **one day at a time**: check MD5 against t
 
 Milan-derived fields verified 2026-11-14 against `sms-call-internet-mi-2013-11-01.txt`. One message = one cell (grid square) per 10-minute interval, summed over country codes. All fields settled 2026-11-22 (milestone 1, step 7); code: `src/common/telemetry.py`, producer: `src/producer/replay.py`.
 
-**Encoding:** UTF-8 JSON, one object per message, fields as below; `interval_start` as ISO 8601 UTC (`2013-11-04T23:00:00Z`). JSON rather than Avro: no schema-registry container on an 8 GB laptop; the schema is enforced in code (pydantic) on both ends, and `schema_version` allows evolution.
+**Encoding:** UTF-8 JSON, one object per message, fields as below; `interval_start` as ISO 8601 UTC (`2013-11-04T23:00:00Z`). JSON rather than Avro: no schema-registry container in limited laptop memory; the schema is enforced in code (pydantic) on both ends, and `schema_version` allows evolution.
 
 **Kafka key:** `cell_id|interval_start`, e.g. `CELL-12-2|2013-11-04T23:00:00Z`, which makes replays deterministic and idempotent. Sent in `(interval_start, cell_id)` order by an idempotent producer (`acks=all`, murmur2 partitioner), so a replay of the same days gives every partition of `telemetry.raw` (6 partitions) the same key sequence.
 
