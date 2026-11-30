@@ -285,7 +285,7 @@ One entry per working session, newest at the top. Copy the template below.
 
 - Trial 4: SparkContext fails at start-up, 4 times (restart `on-failure:3`), with `[INVALID_DRIVER_MEMORY] System memory 389283840 must be at least 471859200`. Spark reserves 300 MiB of the heap and needs at least 1.5 × that (450 MiB of usable heap, a bit above `-Xmx450m`). The only way around it is the test-only `spark.testing.reservedMemory`, which the real job should not use. Reverted to 512m; the job runs again.
 
-- Findings: the memory is process overhead, not Spark state (option 1 changed nothing; the state was ~200 KB on disk after the runs timed out); the JVM holds ~365 MiB beyond its 512 MB heap. Docker sets no swap limit, so "limit hits" are the detector swapping, not near-OOMs, and they slow batches; reading anon alone undercounts. The Docker VM (5.3 GiB) used 588 MB of its 1 GB swap with the stack plus a 10-minute image build (load ~5.7). Runs vary by about ±50 MiB.
+- Findings: the memory is process overhead, not Spark state (option 1 changed nothing; the state was ~200 KB on disk after the runs timed out); the JVM holds ~365 MiB beyond its 512 MB heap. Docker sets no swap limit, so "limit hits" are the detector swapping, not near-OOMs, and they slow batches; reading anon alone undercounts. The Docker VM used 588 MB of its 1 GB swap with the stack plus a 10-minute image build (load ~5.7). Runs vary by about ±50 MiB.
 - Not yet: the Done when (< 90%, i.e. 1,382 MiB, and `make detect-check` MATCH). `make check` after the trials (option 2 kept, the rest reverted): 547 passed + 1 skipped, 91.27%.
 
 **Decisions made:**
@@ -769,7 +769,7 @@ One entry per working session, newest at the top. Copy the template below.
 | S3 | **pass** | gitleaks pre-commit hook installed and run on every commit today ("no leaks found"); CI gitleaks job green on the last pushed commit. Steps 7–11 are not pushed yet, so CI has not run on them. |
 | S5 | **pass** (note) | Python deps pinned in `uv.lock`; all 7 image tags pinned (no `latest`). Note: GitHub Actions use major tags (`checkout@v4`, `setup-uv@v5`), not commit SHAs, and run on deprecated Node 20. |
 | S6 | **pass** | Milan files downloaded manually and only parsed as text after MD5 checks against the published list; no `subprocess`, `eval`/`exec`, archive extraction, or `pickle` anywhere in `src/`. |
-| R1 | **pass** | Every container has a memory limit (stack ~2.9 GiB, +1.5 GiB Spark, of Docker's ~5.3 GiB); actual use ~1.4 GiB; 0 restarts and cgroup `oom_kill` 0 on all four services after the MLflow (Step 6) and Grafana (Step 10) fixes. |
+| R1 | **pass** | Every container has a memory limit (stack ~2.9 GiB, +1.5 GiB Spark, within Docker's memory budget); actual use ~1.4 GiB; 0 restarts and cgroup `oom_kill` 0 on all four services after the MLflow (Step 6) and Grafana (Step 10) fixes. |
 | R2 | **pass** | `telemetry.raw` 7 d / 256 MiB per partition, `telemetry.dlq` 7 d / 64 MiB; Kafka data 73 MB on disk after ~0.8 M messages today (the volume's 1.3 GB "size" is sparse pre-allocated index files). |
 | R5 | **pass** | 144-square subset (12 × 12 around the Duomo); full stack + a 7-day double replay ran within the laptop's limits. |
 
@@ -878,7 +878,7 @@ One entry per working session, newest at the top. Copy the template below.
 - **MLflow crash loop found:** 8 restarts in ~5 min, exit 137 (cgroup OOM) every ~50 s, pinned at 767.9 / 768 MiB and ~350% CPU, while its health check passed. Cause: a job runner + 7 huey worker processes started by default. Fixed with `MLFLOW_SERVER_ENABLE_JOB_EXECUTION=false`: steady 408 MiB, idle CPU, 0 restarts over 3 min.
 - `make db-topology`: 198 nodes (1 core + 5 agg + 48 sites + 144 cells), 197 edges, SYNTHETIC.
 - `make test-integration`: 11 passed (DB roles: writer can't delete telemetry or create tables, readonly can't write; stack stability + memory limits).
-- `docker stats`: postgres 91 / 512 MiB, mlflow 417 / 768, grafana 229 / 384, kafka 578 / 1024 (~1.3 GiB total of Docker's 5.3 GiB).
+- `docker stats`: postgres 91 / 512 MiB, mlflow 417 / 768, grafana 229 / 384, kafka 578 / 1024 (~1.3 GiB total).
 - Topics (R2): `telemetry.raw` 6 partitions, retention 7 d / 256 MB; `telemetry.dlq` 1 partition, 7 d / 64 MB.
 - S1: 5433 / 3000 / 5001 / 9092 closed on the LAN address `192.168.254.159` from the Mac (open on 127.0.0.1); Grafana unreachable from a phone on the same Wi-Fi. S2: preflight passed; Grafana returns 401 to anonymous requests. S5: all tags pinned.
 - `make spark-smoke`: Pi ≈ 3.133, exit 0.

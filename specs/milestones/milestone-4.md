@@ -77,7 +77,7 @@ As in Milestones 2 and 3, **offline first, streaming second**. Labeled incidents
 - **Small, unbalanced data:** ~4 faults/day gives ~110 training and ~58 validation incidents, with few `no_fault` (4 in validation) and congestion rare (the detector finds 1 of 12). Per-category rates will be noisy; reported with counts.
 - **The baseline may be hard to beat:** the correlator already ranks the root with the signatures (94.7% #1), so the signature-only category may be close to the classifier's. The report says so if it is.
 - **Report leakage:** a template that names the fault would make the text trivially predictive; templates are vague and sometimes wrong, and the test ones are unseen.
-- **Memory:** a Streamlit container (~256 MiB cap) on top of 4.7 GiB of caps in a 5.29 GiB Docker VM; the detector runs at 92% of its cap in a full re-score.
+- **Memory:** a Streamlit container (~256 MiB cap) on top of 4.7 GiB of caps, which fill Docker's memory budget; the detector runs at 92% of its cap in a full re-score.
 - **Validation numbers are optimistic** (tuned on the same weeks); the honest ones come once at M6.
 
 ### Out of scope
