@@ -1,4 +1,4 @@
-.PHONY: help setup lint format typecheck test check data topology calibrate baseline features candidates evaluate validation-report correlation-report tune-correlation train union diagnose separation promote rollback inject clean clean-stack clean-plan \
+.PHONY: help setup lint format typecheck test check data topology calibrate baseline features candidates evaluate validation-report correlation-report labels tune-correlation train union diagnose separation promote rollback inject clean clean-stack clean-plan \
 	env-check up down ps logs spark-smoke detect detect-stop correlate correlate-stop correlate-check detect-check detect-reset db-migrate db-topology replay sink replay-check dashboards \
 	test-integration
 
@@ -72,6 +72,9 @@ validation-report: env-check  ## Milestone 2 validation report: champion vs tune
 
 correlation-report: env-check  ## Milestone 3 correlation report: the champion's validation alarms -> incidents + root ranking vs SYNTHETIC faults (logged to detector-evaluation)
 	$(LOAD_ENV) MLFLOW_DISABLE_AGENT_HINT=1 uv run python -m evaluation.correlation_report $(ARGS)
+
+labels: env-check  ## Milestone 4 Step 3: a split's labeled incidents (champion -> correlator -> features + SYNTHETIC fault type): class counts and report presence; ARGS="--split train|validation"
+	$(LOAD_ENV) MLFLOW_DISABLE_AGENT_HINT=1 uv run python -m evaluation.labels $(ARGS)
 
 tune-correlation: env-check  ## Milestone 3 Step 6: grid over the correlator's window / settle / signature weight on validation weeks (logged to detector-evaluation; correlation.yaml is changed by hand)
 	$(LOAD_ENV) MLFLOW_DISABLE_AGENT_HINT=1 uv run python -m evaluation.correlation_tuning $(ARGS)

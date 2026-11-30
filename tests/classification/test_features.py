@@ -1,0 +1,188 @@
+"""`classification.features`: one hand-written incident per fault type (the planted fixtures of
+`tests/correlation/conftest.py`) gives its expected feature row (milestone 4, step 3)."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any
+
+import pytest
+
+from classification import features
+from common.changes import ChangeEvent
+from common.reports import ATTACH_MARGIN, FieldReport
+from common.telemetry import INTERVAL
+from correlation.rank import evidence_lookback
+from tests.correlation.conftest import Override, alarm, alarms, correlated, each, inputs, t
+
+TWO_CELLS = ["CELL-1-1", "CELL-1-2"]
+FALLING: Override = {(c, i): {"traffic_ratio": 0.9 - 0.1 * i} for c in TWO_CELLS for i in range(5)}
+CHANGE = ChangeEvent("CHG-1", "SITE-1", t(-1))
+
+# Each case: alarms, evidence overrides, change events, and the row's values that are not 0.0
+# (statistics of the NORMAL evidence are written out: traffic 1.0, load 0.5, at baseline 1.0).
+CASES: dict[str, tuple[Any, Override, tuple[ChangeEvent, ...], dict[str, float]]] = {
+    "cell_outage": (
+        alarms(["CELL-1-1"], range(3)),
+        each(["CELL-1-1"], range(3), traffic_ratio=0.01),
+        (),
+        {
+            "n_alarms": 3,
+            "n_cells": 1,
+            "n_sites": 1,
+            "duration_intervals": 3,
+            "min_traffic_ratio": 0.01,
+            "median_traffic_ratio": 0.01,
+            "max_load_ratio": 0.5,
+            "max_load_vs_baseline": 1.0,
+            "onset_traffic_drop": 0.99,
+            "root_is_Cell": 1.0,
+            "match_cell_outage": 1.0,
+        },
+    ),
+    "site_power": (
+        alarms(TWO_CELLS, range(2)),
+        each(TWO_CELLS, range(2), traffic_ratio=0.0),
+        (),
+        {
+            "n_alarms": 4,
+            "n_cells": 2,
+            "n_sites": 1,
+            "duration_intervals": 2,
+            "max_load_ratio": 0.5,
+            "max_load_vs_baseline": 1.0,
+            "onset_traffic_drop": 1.0,
+            "root_is_Site": 1.0,
+            "match_site_power": 1.0,
+        },
+    ),
+    "backhaul": (
+        alarms([*TWO_CELLS, "CELL-2-1"], (0, 1)),
+        {},
+        (),
+        {
+            "n_alarms": 6,
+            "n_cells": 3,
+            "n_sites": 2,
+            "duration_intervals": 2,
+            "min_traffic_ratio": 1.0,
+            "median_traffic_ratio": 1.0,
+            "max_load_ratio": 0.5,
+            "max_load_vs_baseline": 1.0,
+            "root_is_AggregationNode": 1.0,
+            "match_backhaul": 1.0,
+        },
+    ),
+    "congestion": (
+        alarms(["CELL-1-1"], range(3)),
+        each(["CELL-1-1"], range(3), load_ratio=0.95, load_vs_baseline=1.5, traffic_ratio=1.3),
+        (),
+        {
+            "n_alarms": 3,
+            "n_cells": 1,
+            "n_sites": 1,
+            "duration_intervals": 3,
+            "min_traffic_ratio": 1.3,
+            "median_traffic_ratio": 1.3,
+            "max_load_ratio": 0.95,
+            "max_load_vs_baseline": 1.5,
+            "onset_traffic_drop": -0.3,
+            "onset_load_rise": 0.5,
+            "root_is_Cell": 1.0,
+            "match_congestion": 1.0,
+        },
+    ),
+    "config_push": (
+        alarms(TWO_CELLS, range(5)),
+        FALLING,
+        (CHANGE,),
+        {
+            "n_alarms": 10,
+            "n_cells": 2,
+            "n_sites": 1,
+            "duration_intervals": 5,
+            "min_traffic_ratio": 0.5,
+            "median_traffic_ratio": 0.7,
+            "max_load_ratio": 0.5,
+            "max_load_vs_baseline": 1.0,
+            "onset_traffic_drop": 0.1,
+            "minutes_since_change": 10.0,
+            "root_is_Site": 1.0,
+            "match_config_push": 1.0,
+        },
+    ),
+}
+
+
+def expected_row(nonzero: dict[str, float]) -> dict[str, Any]:
+    row: dict[str, Any] = dict.fromkeys(features.columns(), 0.0)
+    return {**row, "minutes_since_change": None, **nonzero}
+
+
+@pytest.mark.parametrize("fault_type", sorted(CASES))
+def test_each_fault_type_gives_its_expected_row(fault_type: str) -> None:
+    storm, overrides, changes, nonzero = CASES[fault_type]
+    c = correlated(storm, overrides, changes)
+    row = features.incident_features(c, inputs(overrides, changes), [])
+    assert row.pop(features.KEY) == c.incident.incident_id
+    assert row.pop(features.REPORT_TEXT) == ""
+    assert row == pytest.approx(expected_row(nonzero))
+
+
+def test_every_real_fault_type_has_a_case_and_a_match_column() -> None:
+    matches = {c.removeprefix("match_") for c in features.columns() if c.startswith("match_")}
+    assert matches == set(CASES)
+
+
+def test_reports_attach_by_site_and_time_in_order() -> None:
+    storm, overrides, changes, _ = CASES["site_power"]
+    later = FieldReport("RPT-2", "SITE-1", t(1), "customers say no service")
+    first = FieldReport("RPT-1", "SITE-1", t(0) - ATTACH_MARGIN, "calls dropping")
+    elsewhere = FieldReport("RPT-3", "SITE-2", t(0), "slow data")
+    too_early = FieldReport("RPT-4", "SITE-1", t(0) - ATTACH_MARGIN - timedelta(minutes=1), "x")
+    row = features.incident_features(
+        correlated(storm, overrides, changes),
+        inputs(overrides),
+        [later, elsewhere, too_early, first],
+    )
+    assert (row["n_reports"], row[features.REPORT_TEXT]) == (
+        2,
+        "calls dropping\ncustomers say no service",
+    )
+
+
+def test_a_change_after_the_first_alarm_or_on_another_site_is_not_counted() -> None:
+    storm, overrides, _, _ = CASES["config_push"]
+    late = ChangeEvent("CHG-2", "SITE-1", t(1))
+    other_site = ChangeEvent("CHG-3", "SITE-2", t(-1))
+    c = correlated(storm, overrides, (late, other_site))
+    row = features.incident_features(c, inputs(overrides, (late, other_site)), [])
+    assert row["minutes_since_change"] is None
+
+
+def test_a_change_counts_only_within_the_evidence_lookback() -> None:
+    storm, overrides, _, _ = CASES["config_push"]
+    lookback = evidence_lookback() // INTERVAL  # intervals before the first alarm, t(0)
+    for at, minutes in ((-lookback, lookback * 10.0), (-lookback - 1, None)):
+        change = (ChangeEvent("CHG-1", "SITE-1", t(at)),)
+        row = features.incident_features(
+            correlated(storm, overrides, change), inputs(overrides, change), []
+        )
+        assert row["minutes_since_change"] == minutes
+
+
+def test_statistics_are_null_without_evidence() -> None:
+    c = correlated([alarm("CELL-1-1", 0)], {})
+    gaps = inputs(each(["CELL-1-1"], range(-5, 1), traffic_ratio=None))  # type: ignore[arg-type]
+    row = features.incident_features(c, gaps, [])
+    stats = ("min_traffic_ratio", "max_load_ratio", "onset_traffic_drop", "onset_load_rise")
+    assert [row[k] for k in stats] == [None] * 4  # gap rows leave the load statistics too
+
+
+def test_frame_has_one_typed_row_per_incident() -> None:
+    storm, overrides, changes, _ = CASES["cell_outage"]
+    c = correlated(storm, overrides, changes)
+    out = features.frame([c, c], inputs(overrides), [])
+    assert out.columns == [features.KEY, *features.columns(), features.REPORT_TEXT]
+    assert out.height == 2
+    assert features.frame([], inputs({}), []).columns == out.columns

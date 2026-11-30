@@ -34,7 +34,7 @@ import sys
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import astuple, dataclass
-from datetime import date
+from datetime import date, datetime
 from enum import StrEnum
 from pathlib import Path
 
@@ -44,6 +44,7 @@ import polars as pl
 from common import alarms, process, splits
 from common.alarms import AlarmMessage
 from common.domain import load_domain
+from common.reports import FieldReport
 from common.telemetry import INTERVAL
 from correlation import evidence
 from correlation.config import Settings, correlator_version, load_settings
@@ -59,7 +60,19 @@ from streaming import features, scoring
 log = logging.getLogger("evaluation.correlation_report")
 
 ROLE = "correlation-report"
-RUN = "validation-offline"  # the replay run ID the report's offline alarms are stamped with
+
+
+def offline_run(split: splits.Split) -> str:
+    """The replay run ID a split's offline alarms are stamped with (in alarm and incident IDs)."""
+    return f"{split}-offline"
+
+
+def last_interval(days: Sequence[date]) -> datetime:
+    """The last interval of consecutive local `days`: the data time an offline run reaches."""
+    return milan.window(days)[1] - INTERVAL
+
+
+RUN = offline_run(splits.Split.VALIDATION)  # the report's run
 SEVERAL = 2  # a multi-cell fault, a merge (faults per incident), a split (incidents per fault)
 
 
@@ -157,9 +170,9 @@ def measure(
 ) -> CorrelationResult:
     """Grade `correlated` against the ground truth `faults` over consecutive local `days`."""
     start, end = milan.window(days)
-    rows = {t: Counts() for t in sorted(f.name for f in load_domain().faults.values() if f.is_real)}
-    matched = [(c, _matches(c.incident, faults)) for c in correlated]
-    graded = [(c, found, _graded(c.incident, found)) for c, found in matched if found]
+    rows = {t: Counts() for t in load_domain().real_faults()}
+    matched = [(c, matched_faults(c.incident, faults)) for c in correlated]
+    graded = [(c, found, graded_fault(c.incident, found)) for c, found in matched if found]
     for c, found, fault in graded:
         rows[fault.fault_type] += _incident_counts(c, fault, merge=len(found) >= SEVERAL)
     hits = Counter(f.fault_id for _, found in matched for f in found)
@@ -182,14 +195,15 @@ def measure(
     )
 
 
-def _matches(incident: Incident, faults: Sequence[Fault]) -> list[Fault]:
+def matched_faults(incident: Incident, faults: Sequence[Fault]) -> list[Fault]:
+    """The faults `incident` matches (`metrics.matches`)."""
     end = incident.updated_at + INTERVAL  # exclusive, as `metrics.incidents` ends are
     return [
         f for f in faults if metrics.matches(incident.opened_at, end, incident.affected_cells, f)
     ]
 
 
-def _graded(incident: Incident, found: Sequence[Fault]) -> Fault:
+def graded_fault(incident: Incident, found: Sequence[Fault]) -> Fault:
     """The matched fault sharing the most cells with the incident, then the lower ID."""
     cells = set(incident.affected_cells)
     return min(found, key=lambda f: (-len(cells & set(f.cells)), f.fault_id))
@@ -385,16 +399,7 @@ def prepare(data_dir: Path) -> Prepared:
     truth = ground_truth.read(data_dir, splits.Split.VALIDATION)
     if truth.fingerprint != schedule:
         raise ValueError("the ground truth changed while scoring: run again")
-    # A second build of the injected telemetry: the feature frame no longer has raw KPIs, and
-    # keeping the raw rows in `tune.load_validation` would cost every tuning run the memory.
-    telemetry = replay.telemetry_for(data_dir, days, inject=True)
-    inputs = Inputs(
-        index=topology.load_index(data_dir / "processed"),
-        evidence=evidence.frame(telemetry.rows, reference, features.load_config()),
-        changes=tuple(telemetry.change_events),
-        settings=load_settings(),
-    )
-    del telemetry  # the raw rows: only their evidence is needed from here on
+    inputs = context_for(data_dir, days, reference).inputs
     detector = alarms.detector_version(tracking.MODEL, champion_version)
     return Prepared(
         champion_version=champion_version,
@@ -408,11 +413,38 @@ def prepare(data_dir: Path) -> Prepared:
     )
 
 
+@dataclass(frozen=True)
+class Context:
+    """What the correlator and the classifier see for some days, besides the alarms."""
+
+    inputs: Inputs  # with the current settings
+    field_reports: tuple[FieldReport, ...]  # SYNTHETIC
+    fault_schedule: str | None  # the injected schedule's fingerprint
+
+
+def context_for(data_dir: Path, days: list[date], reference: features.Reference) -> Context:
+    """`days`' injected telemetry as the correlator's inputs (evidence against `reference`, the
+    change log), with the field reports. A second build of the telemetry after scoring: the
+    feature frame no longer has raw KPIs, and keeping the raw rows in it would cost every
+    scoring run the memory; the raw rows are dropped on return."""
+    telemetry = replay.telemetry_for(data_dir, days, inject=True)
+    return Context(
+        inputs=Inputs(
+            index=topology.load_index(data_dir / "processed"),
+            evidence=evidence.frame(telemetry.rows, reference, features.load_config()),
+            changes=tuple(telemetry.change_events),
+            settings=load_settings(),
+        ),
+        field_reports=telemetry.field_reports,
+        fault_schedule=telemetry.schedule_fingerprint,
+    )
+
+
 def correlated_with(p: Prepared, settings: Settings) -> CorrelationResult:
     """`p`'s alarms correlated with `settings` and graded."""
     inputs = dataclasses.replace(p.inputs, settings=settings)
-    until = milan.window(p.days)[1] - INTERVAL  # the last interval of the measured days
-    return measure(correlate(p.messages, inputs, until=until), p.faults, days=p.days)
+    correlated = correlate(p.messages, inputs, until=last_interval(p.days))
+    return measure(correlated, p.faults, days=p.days)
 
 
 def provenance(p: Prepared) -> dict[str, str]:

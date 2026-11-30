@@ -305,11 +305,16 @@ def score_study(data_dir: Path, study: Run, v: Validation) -> ScoredStudy:
     return s
 
 
+def tuned_alarms(tuned: tracking.Tuned, frame: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """`frame` scored by a tuned alarm rule, and its alarms at the tuned threshold."""
+    scored = tuned.detector.score(frame)
+    return scored, detectors.alarms(scored, tuned.threshold, tuned.alarm)
+
+
 def score_tuned(data_dir: Path, tuned: tracking.Tuned, v: Validation) -> ScoredStudy:
     """Score the validation weeks with a tuned alarm rule and match its alarms to the ground
     truth (`report.score`, Rule 6). No staleness check: see `score_study`."""
-    scored = tuned.detector.score(v.frame)
-    alarms = detectors.alarms(scored, tuned.threshold, tuned.alarm)
+    scored, alarms = tuned_alarms(tuned, v.frame)
     result, fingerprint = report.score(data_dir, alarms, days=v.days, gaps=v.gaps)
     return ScoredStudy(tuned, scored, alarms, result, fingerprint)
 

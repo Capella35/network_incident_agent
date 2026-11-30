@@ -80,19 +80,33 @@ class ChampionScore:
 
 
 @contextmanager
-def champion_scored(data_dir: Path) -> Iterator[ChampionScore]:
-    """The champion scored on the validation weeks, while its loaded copy exists: the folder
-    must outlive any scoring in the block, because the loaded model's bundled code
-    (`code_paths`) is imported from it. Raises ValueError if it was packaged with other features
-    than the current ones, or promoted on other validation data (`_refuse_stale`)."""
+def loaded_champion() -> Iterator[tracking.Champion]:
+    """The champion, while its loaded copy exists: the folder must outlive any scoring in the
+    block, because the loaded model's bundled code (`code_paths`) is imported from it. Raises
+    ValueError, before any data is read, if it was packaged with another features.yaml."""
     with tempfile.TemporaryDirectory() as cache:  # a one-off load, no copy worth keeping
         champion = tracking.load_champion(MlflowClient(), cache=Path(cache))
+        if champion.package.spec.config != features.load_config():
+            raise ValueError(_STALE_FEATURES.format(model=tracking.MODEL, version=champion.version))
+        yield champion
+
+
+def require_packaged_with(champion: tracking.Champion, reference: features.Reference) -> None:
+    """ValueError unless the champion was packaged with the current features and `reference`,
+    the fitted reference its frame was computed against."""
+    if not champion.package.spec.matches(features.Spec(features.load_config(), reference)):
+        raise ValueError(_STALE_FEATURES.format(model=tracking.MODEL, version=champion.version))
+
+
+@contextmanager
+def champion_scored(data_dir: Path) -> Iterator[ChampionScore]:
+    """The champion scored on the validation weeks, while its loaded copy exists
+    (`loaded_champion`). Raises ValueError if it was packaged with other features than the
+    current ones, or promoted on other validation data (`_refuse_stale`)."""
+    with loaded_champion() as champion:
         version = champion.version
-        if champion.package.spec.config != features.load_config():  # before any data is read
-            raise ValueError(_STALE_FEATURES.format(model=tracking.MODEL, version=version))
         v = tune.load_validation(data_dir)
-        if not champion.package.spec.matches(features.Spec(features.load_config(), v.reference)):
-            raise ValueError(_STALE_FEATURES.format(model=tracking.MODEL, version=version))
+        require_packaged_with(champion, v.reference)
         scored = tune.score_tuned(data_dir, champion.package.tuned, v)
         now = promote.Numbers.of(
             scored.result,

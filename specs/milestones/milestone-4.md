@@ -31,13 +31,14 @@ As in Milestones 2 and 3, **offline first, streaming second**. Labeled incidents
 - **Done when:** fixture tests show disjoint template families per split, the configured wrong and empty shares, decoys, and the location-and-time attachment; the Rule 15 boundary test covers the generator.
 - **Result (2026-11-29):** met. `tests/producer/test_reports.py` (15): families disjoint and validated (no line naming a fault type, none repeated in a family); over 3,000 fixture faults the report, vague and wrong shares land within 3 points of 0.75 / 0.25 / 0.15; decoys 1–3 per split day, never at a site and time where a fault could be seen; IDs in time order (they cannot tell a decoy); deterministic. `tests/common/test_reports.py`: attachment by site and time with a one-hour margin both sides. Rule 15 planted test for the generator. On the real validation schedule: 57 faults → 72 reports (~45 from faults, ~27 decoys; 5.1 per day). Migration 009 applied twice; `make test-integration` 58 passed.
 
-### Step 3 — Training data and features (~2–3 h)
+### Step 3 — Training data and features (~2–3 h) — *done 2026-11-30*
 - `make inject ARGS="--split train"` (the training seed exists; the baseline and the detectors stay fitted on the clean training days).
 - `src/classification/` (new package): `features.incident_features(incident, ranking, evidence, changes, report)` → one row per incident (no ground truth); the report text attached by `common.reports.reports_for`. Record the share of false incidents and of real ones that get a report (does report presence alone tell them apart? if so, take the decoy settings to the user). The labeled frame (incidents of a split + matched fault type, `no_fault` for false incidents) is built in `src/evaluation/` and handed to training only.
 - **Done when:** hand-written fixtures give the expected feature row per fault type; the labeled frames for the training and validation weeks are built and their class counts recorded.
+- **Result (2026-11-30):** met. `tests/classification/test_features.py`: one planted incident per fault type gives its full expected row (signature match 1.0 for its own type, its root level, KPI deltas and onset shape), plus report attachment, the change lookback, gap rows and the frame schema. `make labels` (SYNTHETIC faults and reports, champion `detector` v1): **training weeks 88 incidents** (site_power 30, cell_outage 27, config_push 16, backhaul 15; **no congestion, no false incident**), 59 of 88 with a report (67%); **validation weeks 58 incidents** (site_power 24, cell_outage 16, backhaul 8, config_push 5, no_fault 4, congestion 1); with a report: real 31 of 54 (57%), false 0 of 4. Peak memory 1,041–1,359 MiB of the 1,536 MiB budget. **Open for the user before Step 4:** the training weeks hold no `no_fault` and no congestion example, and on validation a report appears only on real incidents.
 
 ### Step 4 — Classifier, tuning, registration (~3 h)
-- XGBoost over the fault category (5 types + `no_fault`); severity and team as decided below; the constraint check (`01-domain-model.md` §4: root level, severity/team rule, `config_push` needs a change event) flags conflicting predictions in `label_violations`, never hides them.
+- XGBoost over the **5 real fault types**; `no_fault` by a rule on the correlator's signature matches (an incident none fits well), its threshold tuned on validation (**chosen by the user 2026-11-30**: the training weeks hold no false incident and no congestion, Step 3); severity and team as decided below; the constraint check (`01-domain-model.md` §4: root level, severity/team rule, `config_push` needs a change event) flags conflicting predictions in `label_violations`, never hides them.
 - Optuna on the validation weeks (objective: mislabel rate; per-category rates logged), MLflow runs; a **signature-only baseline** (the correlator's top candidate's signature as the category) scored the same way. Register `classifier@champion` through a gate: beats the baseline on validation.
 - **Done when:** the tuned classifier and the baseline are in MLflow with per-category mislabel rates, and the champion is registered (or the gate's refusal is recorded).
 
@@ -77,7 +78,7 @@ As in Milestones 2 and 3, **offline first, streaming second**. Labeled incidents
 - **Small, unbalanced data:** ~4 faults/day gives ~110 training and ~58 validation incidents, with few `no_fault` (4 in validation) and congestion rare (the detector finds 1 of 12). Per-category rates will be noisy; reported with counts.
 - **The baseline may be hard to beat:** the correlator already ranks the root with the signatures (94.7% #1), so the signature-only category may be close to the classifier's. The report says so if it is.
 - **Report leakage:** a template that names the fault would make the text trivially predictive; templates are vague and sometimes wrong, and the test ones are unseen.
-- **Memory:** a Streamlit container (~256 MiB cap) on top of 4.7 GiB of caps in a 5.29 GiB Docker VM; the detector runs at 92% of its cap in a full re-score.
+- **Memory:** a Streamlit container (~256 MiB cap) on top of 4.7 GiB of caps, which fill Docker's memory budget; the detector runs at 92% of its cap in a full re-score.
 - **Validation numbers are optimistic** (tuned on the same weeks); the honest ones come once at M6.
 
 ### Out of scope
@@ -85,4 +86,4 @@ The ops agent and its tools (M5; the console only reserves the draft slot), auto
 
 ## Status
 
-Plan confirmed by the user 2026-11-29. Steps 1–2 done 2026-11-29. Next: Step 3 (training data and features).
+Plan confirmed by the user 2026-11-29. Steps 1–2 done 2026-11-29, Step 3 done 2026-11-30. Next: Step 4 (classifier, tuning, registration): XGBoost over the 5 real fault types, `no_fault` by a signature-match rule (the user's decision 2026-11-30).

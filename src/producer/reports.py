@@ -92,7 +92,7 @@ class Config(FrozenModel):
         require_ordered(delay_intervals=self.delay_intervals, decoys_per_day=self.decoys_per_day)
         if missing := set(splits.Split) - set(self.families):
             raise ValueError(f"no template family for {sorted(missing)}")
-        real = {n for n, f in load_domain().faults.items() if f.is_real}
+        real = set(load_domain().real_faults())
         for split, fam in self.families.items():
             if set(fam.symptoms) != real:
                 raise ValueError(f"{split}: symptoms must cover exactly the fault types {real}")

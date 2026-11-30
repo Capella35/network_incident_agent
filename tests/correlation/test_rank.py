@@ -1,52 +1,27 @@
 """`correlation.rank`: one hand-written incident per fault type, its planted root ranked #1
 (milestone 3, step 3), on the small SYNTHETIC topology of `tests/correlation/conftest.py`.
-Evidence is written directly (`evidence.COLUMNS`): traffic 1.0, load 0.5, load at baseline,
-unless a fixture says otherwise."""
+Evidence: `conftest.evidence`."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable
-
-import polars as pl
 import pytest
 
-from common.alarms import AlarmMessage
 from common.changes import ChangeEvent
 from common.domain.signatures import Predicate
-from correlation.evidence import COLUMNS
-from correlation.rank import PREDICATES, Candidate, Inputs, Ranking, rank, violations
-from tests.correlation.conftest import SETTINGS, alarm, correlate, t
+from correlation.rank import PREDICATES, Candidate, Inputs, rank, violations
+from tests.correlation.conftest import (
+    CELL,
+    SETTINGS,
+    SITE,
+    alarm,
+    alarms,
+    correlate,
+    each,
+    evidence,
+    ranked,
+    t,
+)
 from tests.factories import INDEX
-
-NORMAL = {"traffic_ratio": 1.0, "load_ratio": 0.5, "load_vs_baseline": 1.0}
-SITE, CELL = INDEX.site_type, INDEX.cell_type
-
-Override = dict[tuple[str, int], dict[str, float]]
-
-
-def evidence(overrides: Override, intervals: Iterable[int] = range(-2, 8)) -> pl.DataFrame:
-    """Every cell of INDEX at every interval: NORMAL, with `(cell, i)` overrides."""
-    rows = [
-        {"cell_id": c, "interval_start": t(i), **NORMAL, **overrides.get((c, i), {})}
-        for c in INDEX.of_type(CELL)
-        for i in intervals
-    ]
-    return pl.DataFrame(rows).select(COLUMNS)
-
-
-def ranked(
-    alarms: list[AlarmMessage], overrides: Override, changes: tuple[ChangeEvent, ...] = ()
-) -> Ranking:
-    (incident,) = correlate(alarms)
-    return rank(incident, alarms, Inputs(INDEX, evidence(overrides), changes, SETTINGS))
-
-
-def each(cells: Iterable[str], intervals: Iterable[int], **values: float) -> Override:
-    return {(c, i): values for c in cells for i in intervals}
-
-
-def alarms(cells: Iterable[str], intervals: Iterable[int]) -> list[AlarmMessage]:
-    return [alarm(c, i) for c in cells for i in intervals]
 
 
 def test_cell_outage_ranks_the_cell_first() -> None:

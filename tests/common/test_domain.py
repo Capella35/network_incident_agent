@@ -41,6 +41,15 @@ def test_make_id() -> None:
         d.entity("Site").make_id(n="x")
 
 
+def test_real_faults_and_the_no_fault_label() -> None:
+    d = load_domain()
+    real = d.real_faults()
+    assert real == sorted(real)
+    assert all(d.fault(n).is_real for n in real)
+    assert not d.fault(d.no_fault()).is_real
+    assert {*real, d.no_fault()} == set(d.faults)
+
+
 def test_parent_relation() -> None:
     rel = load_domain().parent_relation("Cell")
     assert (rel.name, rel.src, rel.dst) == ("parent_of", "Site", "Cell")

@@ -32,13 +32,17 @@ def test_history_from_an_earlier_split_comes_clean(
 
     def fake(_d: Path, days: list[date], *, inject: bool = False) -> replay.Telemetry:
         calls.append((days, inject))
-        return replay.Telemetry(pl.concat([_day_rows(d) for d in days]), [], n_faults=3 * inject)
+        rows = pl.concat([_day_rows(d) for d in days])
+        return replay.Telemetry(
+            rows, [], n_faults=3 * inject, schedule_fingerprint="sched" if inject else None
+        )
 
     monkeypatch.setattr(offline.replay, "telemetry_for", fake)
     monkeypatch.setattr(offline.baseline, "load", lambda _d: flat_baseline(["CELL-1-1"]))
     out = offline.features_for(tmp_path, [VAL_DAY], inject=True)
     assert calls == [([VAL_DAY], True), (history[2:], False)]  # training history: never injected
     assert out.history_days == tuple(history[2:]) and out.n_faults == 3
+    assert out.fault_schedule == "sched"  # the injected days' schedule, not the clean history's
     days = out.frame.select(features.LOCAL_TIME.dt.date().unique()).to_series().to_list()
     assert days == [VAL_DAY]
     assert out.frame["traffic_internet_z"].null_count() == 0

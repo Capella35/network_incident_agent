@@ -1,0 +1,161 @@
+"""Labeled incident frames for the fault classifier (M4 step 3; specs/05-classification.md).
+
+    python -m evaluation.labels --split train [--data-dir data]
+    make labels ARGS="--split validation"
+
+A split's weeks with their SYNTHETIC faults injected go through the pipeline offline, as the
+M3 correlation report runs it: the registered champion detector scores them
+(`validation_report.champion_scored` / `loaded_champion`), its alarms are correlated
+(`correlation.pipeline`), and each incident gets its feature row (`classification.features`,
+which never sees ground truth).
+Only here is the label joined (Rule 6): the type of the fault the incident is graded against
+(`correlation_report.graded_fault`, the M2 matching rule), or the "nothing wrong" fault type
+for a false incident. Training uses the training weeks (the detector and baseline stay fitted
+on the clean ones); tuning and the report use the validation weeks. Never the test weeks
+(Rule 7). The CLI prints the class counts, and how often false and real incidents get a field
+report (report presence alone must not tell them apart).
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+
+import polars as pl
+
+from classification import features as incident_features
+from common import alarms, process, splits
+from common.domain import load_domain
+from correlation.group import Incident
+from correlation.pipeline import correlate
+from evaluation import correlation_report, ground_truth, validation_report
+from evaluation.ground_truth import Fault
+from models import cli, detectors, tracking, tune
+from producer import data_prep
+from streaming import features, offline
+
+log = logging.getLogger("evaluation.labels")
+
+LABEL = "fault_type"
+SPLITS = (splits.Split.TRAIN, splits.Split.VALIDATION)  # never the test weeks (Rule 7)
+
+
+@dataclass(frozen=True)
+class Labeled:
+    split: splits.Split
+    frame: pl.DataFrame  # `classification.features.frame` + `LABEL`
+    champion_version: str
+    fault_schedule: str
+
+
+def label_of(incident: Incident, faults: Sequence[Fault]) -> str:
+    """The graded fault's type, or the domain's `no_fault()` if `incident` matches none."""
+    found = correlation_report.matched_faults(incident, faults)
+    if not found:
+        return load_domain().no_fault()
+    return correlation_report.graded_fault(incident, found).fault_type
+
+
+@dataclass(frozen=True)
+class _Scoring:
+    version: str
+    reference: features.Reference
+    alarms: pl.DataFrame  # `detectors.alarms` at the champion's tuned threshold
+    fault_schedule: str | None  # the schedule the scored telemetry was injected with
+
+
+def _champion_alarms(data_dir: Path, split: splits.Split, days: list[date]) -> _Scoring:
+    """The champion's alarms on `days`. On the validation weeks through
+    `validation_report.champion_scored`, which also refuses a champion promoted on other
+    validation data; the training weeks were never part of a promotion, so only its features
+    are checked (`require_packaged_with`)."""
+    if split is splits.Split.VALIDATION:
+        with validation_report.champion_scored(data_dir) as champ:
+            v = champ.validation
+            return _Scoring(champ.version, v.reference, champ.alarms, champ.fault_schedule)
+    with validation_report.loaded_champion() as champion:
+        scored = offline.features_for(data_dir, days, inject=True)
+        validation_report.require_packaged_with(champion, scored.reference)
+        _, found = tune.tuned_alarms(champion.package.tuned, scored.frame)
+        return _Scoring(champion.version, scored.reference, found, scored.fault_schedule)
+
+
+def labeled(data_dir: Path, split: splits.Split) -> Labeled:
+    """`split`'s incidents, their features and labels (module docstring). Raises ValueError as
+    `validation_report.champion_scored`, or unless the scored alarms, the evidence and the
+    ground truth come from one fault schedule."""
+    if split not in SPLITS:
+        raise ValueError(f"labels for {split} are not built (Rule 7)")
+    days = list(data_prep.require_processed_days(data_dir, split))
+    for day in days:
+        splits.require(day, split)
+    scoring = _champion_alarms(data_dir, split, days)
+    context = correlation_report.context_for(data_dir, days, scoring.reference)
+    truth = ground_truth.read(data_dir, split)
+    if not scoring.fault_schedule == context.fault_schedule == truth.fingerprint:
+        raise ValueError(f"the {split} fault schedule changed while labeling: run again")
+    messages = correlation_report.messages(
+        scoring.alarms,
+        run=correlation_report.offline_run(split),
+        detector=alarms.detector_version(tracking.MODEL, scoring.version),
+    )
+    correlated = correlate(messages, context.inputs, until=correlation_report.last_interval(days))
+    frame = incident_features.frame(correlated, context.inputs, context.field_reports)
+    labels = [label_of(c.incident, truth.faults) for c in correlated]
+    frame = frame.with_columns(pl.Series(LABEL, labels, pl.String))
+    return Labeled(split, frame, scoring.version, truth.fingerprint)
+
+
+def summary(labeled: Labeled) -> str:
+    """Markdown: class counts, and the share of false and of real incidents with a report."""
+    frame = labeled.frame.with_columns(
+        false=pl.col(LABEL) == load_domain().no_fault(),
+        reported=pl.col(incident_features.N_REPORTS) > 0,
+    )
+    counts = frame.group_by(LABEL).len().sort(LABEL)
+    presence = frame.group_by("false").agg(pl.len(), pl.col("reported").sum()).sort("false")
+    lines = [
+        f"## Labeled incidents, {labeled.split} weeks (SYNTHETIC faults and reports)",
+        "",
+        f"Champion `{tracking.MODEL}` v{labeled.champion_version}; fault schedule "
+        f"`{labeled.fault_schedule}`; {frame.height} incidents.",
+        "",
+        "| Label | Incidents |",
+        "|---|---:|",
+        *(f"| {row[LABEL]} | {row['len']} |" for row in counts.iter_rows(named=True)),
+        "",
+        "| Incidents | Count | With a report |",
+        "|---|---:|---:|",
+        *(
+            f"| {'false' if row['false'] else 'real'} | {row['len']} | "
+            f"{row['reported']} ({row['reported'] / row['len']:.0%}) |"
+            for row in presence.iter_rows(named=True)
+        ),
+    ]
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--split", type=splits.Split, choices=SPLITS, required=True)
+    parser.add_argument("--data-dir", type=Path, default=Path("data"))
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    try:
+        result = labeled(args.data_dir, args.split)
+        peak = process.check_budget("labels", detectors.load_config().memory_budget_mib)
+    except cli.RUN_ERRORS as exc:
+        log.error("%s", exc)
+        return 1
+    print(summary(result))
+    log.info("peak memory %.0f MiB", peak)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

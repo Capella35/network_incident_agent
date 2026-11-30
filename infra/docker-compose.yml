@@ -12,7 +12,7 @@
 #   R2  Kafka topics have bounded retention (see kafka/create-topics.sh)
 #
 # Memory budget (default stack): kafka 1 GiB + postgres 512 MiB + mlflow 768 MiB
-# + grafana 640 MiB = ~2.9 GiB. The detector (Spark, profile) adds 1.5 GiB (~4.4 GiB of ~5.3 GiB).
+# + grafana 640 MiB = ~2.9 GiB. The detector (Spark, profile) adds 1.5 GiB (~4.4 GiB).
 #
 # Host ports come from .env: POSTGRES_PORT (5433), MLFLOW_PORT (5001), GRAFANA_PORT (3000).
 # Inside the Compose network the services keep their standard ports (postgres:5432, mlflow:5000).

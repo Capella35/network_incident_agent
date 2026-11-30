@@ -294,6 +294,15 @@ class Domain(FrozenModel):
         levelled = [e for e in self.entities.values() if e.topology_level is not None]
         return sorted(levelled, key=lambda e: e.topology_level or 0)
 
+    def real_faults(self) -> list[str]:
+        """The real fault types' names, sorted."""
+        return sorted(n for n, f in self.faults.items() if f.is_real)
+
+    def no_fault(self) -> str:
+        """The one fault type that is not real: the label of a false incident."""
+        (name,) = (n for n, f in self.faults.items() if not f.is_real)
+        return name
+
 
 def _lookup(mapping: Mapping[str, T], key: str, what: str) -> T:
     try:
