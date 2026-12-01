@@ -50,8 +50,14 @@ class Candidate:
     purity: float
 
     def as_json(self) -> dict[str, Any]:
-        """One entry of `incidents.root_candidates`."""
-        return {"node_id": self.node_id, "score": self.score, "signature": self.signature}
+        """One entry of `incidents.root_candidates`, with each signature's match: the checks
+        behind the ranking, shown by the console."""
+        return {
+            "node_id": self.node_id,
+            "score": self.score,
+            "signature": self.signature,
+            "matches": dict(self.matches),
+        }
 
 
 @dataclass(frozen=True)

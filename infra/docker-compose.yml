@@ -12,9 +12,11 @@
 #   R2  Kafka topics have bounded retention (see kafka/create-topics.sh)
 #
 # Memory budget (default stack): kafka 1 GiB + postgres 512 MiB + mlflow 768 MiB
-# + grafana 640 MiB = ~2.9 GiB. The detector (Spark, profile) adds 1.5 GiB (~4.4 GiB).
+# + grafana 512 MiB = ~2.8 GiB. The detector (Spark, profile) adds 1.5 GiB, the correlator
+# 448 MiB, the console (its own profile) 512 MiB.
 #
-# Host ports come from .env: POSTGRES_PORT (5433), MLFLOW_PORT (5001), GRAFANA_PORT (3000).
+# Host ports come from .env: POSTGRES_PORT (5433), MLFLOW_PORT (5001), GRAFANA_PORT (3000),
+# CONSOLE_PORT (8501).
 # Inside the Compose network the services keep their standard ports (postgres:5432, mlflow:5000).
 
 name: netops
@@ -300,6 +302,54 @@ services:
         # R1. 384 -> 448 MiB (M4 Step 5, the user's choice): with the classifier loaded the peak
         # RSS was 349 MiB (91% of 384; anonymous 227 MiB, the rest shared libraries).
         limits: { memory: 448m }
+
+  # The incident console (milestone 4, step 6; src/console/app.py): a logged-in operator reviews
+  # incidents and takes the lifecycle actions. Postgres as `console_writer` (status, human fields
+  # and audit rows only: S4); the detector's fitted reference for the evidence charts from MLflow
+  # (a copy inside the container, so `make clean` never meets it in use). Off by default: only
+  # under the `console` profile (make console). Operators: CONSOLE_OPERATORS (make console-user);
+  # empty, nobody can log in.
+  console:
+    <<: *base
+    build:
+      context: ..
+      dockerfile: infra/console/Dockerfile
+    image: netops-console:m4-step6
+    profiles: ["console"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mlflow:  # started, not healthy: without MLflow the console works, only without evidence
+        condition: service_started
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_DISABLE_AGENT_HINT: "1"
+      # A page waits on MLflow when it loads a detector's reference: fail in seconds, not minutes.
+      MLFLOW_HTTP_REQUEST_MAX_RETRIES: "1"
+      MLFLOW_HTTP_REQUEST_TIMEOUT: "10"
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:-netops}
+      CONSOLE_WRITER_PASSWORD: ${CONSOLE_WRITER_PASSWORD:?set CONSOLE_WRITER_PASSWORD in .env}
+      CONSOLE_OPERATORS: ${CONSOLE_OPERATORS:-}
+      POLARS_MAX_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      MALLOC_ARENA_MAX: "2"
+    ports:
+      - "127.0.0.1:${CONSOLE_PORT:-8501}:8501"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8501/_stcore/health', timeout=4)"]
+      interval: 10s
+      timeout: 6s
+      retries: 12
+      start_period: 20s
+    deploy:
+      resources:
+        # R1. 384 -> 512 MiB (M4 Step 6, the user's choice): with an incident's evidence loaded
+        # the process peaked at 392 MiB RSS (268 MiB heap: loading the detector package for its
+        # fitted reference) and hit the 384 MiB limit 475 times (reclaim, no OOM kill).
+        limits: { memory: 512m }
 
   # Milestone 2 step 9 (make detect-check): the parity check, one-off, in the detector image, so
   # the offline side runs the same code and libraries as the job. Reads data/ (read-only: the

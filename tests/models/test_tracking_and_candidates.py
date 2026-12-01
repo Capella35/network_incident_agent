@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 
 import mlflow
 import polars as pl
@@ -124,3 +125,18 @@ def test_code_version_outside_git_is_unknown(
     assert tracking.code_version() == "unknown"
     monkeypatch.undo()
     assert len(tracking.code_version().removesuffix("+dirty")) == 40  # this checkout's commit
+
+
+def test_detector_spec_loads_the_named_version(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    spec = object()
+    asked: list[tuple[str, Path]] = []
+
+    def load_version(_client: object, version: str, *, cache: Path) -> object:
+        asked.append((version, cache))
+        return SimpleNamespace(package=SimpleNamespace(spec=spec))
+
+    monkeypatch.setattr(tracking, "load_version", load_version)
+    assert tracking.detector_spec(object(), "detector/7", cache=tmp_path) is spec  # type: ignore[arg-type]
+    assert asked == [("7", tmp_path)]

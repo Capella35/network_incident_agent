@@ -23,6 +23,9 @@ dependencies = [
 ]
 
 [dependency-groups]
+console = [
+    "streamlit>=1.67.0",
+]
 dev = [
     "mypy>=1.13",
     "pandas-stubs>=3.1.0.261029",
@@ -37,9 +40,10 @@ spark = [
 ]
 
 [tool.uv]
-# The Spark group installs locally and in CI too, so mypy checks the job against real PySpark;
-# the detector image installs only it (infra/spark/Dockerfile).
-default-groups = ["dev", "spark"]
+# The Spark and console groups install locally and in CI too, so mypy checks the job and the
+# console against the real libraries; each image installs only its own group
+# (infra/spark/Dockerfile, infra/console/Dockerfile).
+default-groups = ["console", "dev", "spark"]
 
 [build-system]
 requires = ["hatchling"]
@@ -47,7 +51,7 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 # One package per component under src/ (see DECISIONS.md 2026-11-14). Add each as it gets code.
-packages = ["src/common", "src/producer", "src/streaming", "src/models", "src/evaluation", "src/correlation", "src/classification"]
+packages = ["src/common", "src/producer", "src/streaming", "src/models", "src/evaluation", "src/correlation", "src/classification", "src/console"]
 
 [tool.ruff]
 line-length = 100
@@ -79,7 +83,7 @@ max-positional-args = 5
 [tool.mypy]
 python_version = "3.11"
 mypy_path = "src"
-packages = ["common", "producer", "streaming", "models", "evaluation", "correlation", "classification"]
+packages = ["common", "producer", "streaming", "models", "evaluation", "correlation", "classification", "console"]
 strict = true
 plugins = ["pydantic.mypy"]
 

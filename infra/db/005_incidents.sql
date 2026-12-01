@@ -16,7 +16,8 @@ CREATE TABLE IF NOT EXISTS incidents (
     affected_cells         text[]      NOT NULL CHECK (cardinality(affected_cells) > 0),
     root_node_id           text        NOT NULL,     -- the top-ranked candidate
     root_node_level        text        NOT NULL,     -- its topology level (common.domain)
-    -- Ranked, best first: [{"node_id", "score", "signature"}, ...]
+    -- Ranked, best first: [{"node_id", "score", "signature", "matches"}, ...] ("matches": each
+    -- signature's match, from M4 Step 6 on; older rows lack it)
     root_candidates        jsonb       NOT NULL CHECK (jsonb_typeof(root_candidates) = 'array'),
     -- The root is candidate #1. Not `=`: an empty list or a missing node_id gives NULL, which a
     -- CHECK lets through.

@@ -31,7 +31,12 @@ def test_cell_outage_ranks_the_cell_first() -> None:
     )
     assert (r.root.node_id, r.root.signature) == ("CELL-1-1", "cell_outage")
     assert [c.node_id for c in r.candidates] == ["CELL-1-1", "SITE-1", "AGG-1", "CORE-1"]
-    assert r.root.as_json() == {"node_id": "CELL-1-1", "score": 3.0, "signature": "cell_outage"}
+    assert r.root.as_json() == {
+        "node_id": "CELL-1-1",
+        "score": 3.0,
+        "signature": "cell_outage",
+        "matches": {"cell_outage": 1.0, "congestion": 0.0},
+    }
     assert r.violations == ()
 
 

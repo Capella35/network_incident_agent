@@ -1,0 +1,266 @@
+"""The incident console (milestone 4, step 6; specs/07-human-gate.md).
+
+    streamlit run src/console/app.py      # in the console image: make console
+
+A logged-in operator (`console.auth`) reviews a replay run's incidents: labels and confidence,
+constraint violations, the ranked root candidates with their signature checks, the cells'
+evidence against the seasonal baseline, the SYNTHETIC field report (shown as text, never
+rendered or followed), and the agent draft slot (empty until milestone 5; a draft never changes
+labels or the root, guardrail A5). The only writes are the `lifecycle.yaml` actions, through
+`console.actions.act` in the operator's name.
+
+Postgres as `console_writer`; the detector's fitted reference from MLflow (its local copy).
+"""
+
+from __future__ import annotations
+
+import logging
+import tempfile
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+import streamlit as st
+
+from common.db import DbSettings, Role
+from common.domain import load_domain
+from console import actions, auth, queries
+from streaming import features
+
+log = logging.getLogger("console.app")
+
+# The console's own copies (`tracking.local_copy`), not the detector's shared volume: `make clean`
+# removes that one, and must never meet it in use here.
+MODEL_CACHE = Path(tempfile.gettempdir()) / "console-models"
+# A loaded spec, or a failure to load one, is kept this long (s): Streamlit reruns the page on
+# every click, and a failed load must not wait on MLflow again each time.
+SPEC_TTL = 300
+# Charts are kept this long (s): an incident is written once it settles, but the telemetry after
+# its last alarm (`queries.EVIDENCE_AFTER`) may still be on its way through the sink.
+CHARTS_TTL = 60
+SYNTHETIC_NOTE = (
+    "SYNTHETIC topology; on fault-injected replays the faults and field reports are SYNTHETIC, "
+    "and load, latency and drops are MODELED."
+)
+
+
+@st.cache_resource
+def _operators() -> dict[str, tuple[bytes, bytes]]:
+    return auth.from_env()
+
+
+@st.cache_resource(max_entries=2, ttl=SPEC_TTL)
+def _spec(detector: str) -> features.Spec | str:
+    """The feature spec (fitted reference) of a detector version, from the console's local
+    copy; the error's name if it cannot be loaded (the console stays usable without MLflow)."""
+    from mlflow import MlflowClient
+
+    from models import tracking
+
+    try:
+        return tracking.detector_spec(MlflowClient(), detector, cache=MODEL_CACHE)
+    except Exception as exc:
+        log.warning("no feature spec for %s: %s", detector, exc)
+        return type(exc).__name__
+
+
+@st.cache_data(max_entries=4, ttl=CHARTS_TTL)
+def _charts(
+    incident_id: str, detector: str, _conn: Any, _inc: dict[str, Any], _spec: features.Spec
+) -> dict[str, pd.DataFrame]:
+    """`queries.EVIDENCE_COLUMNS` charts of an incident, one line per cell. Kept per incident
+    and detector version for `CHARTS_TTL`, so a click elsewhere on the page does not read and
+    recompute them; underscored arguments are not part of the key."""
+    frame = queries.evidence_frame(_conn, _inc, _spec)
+    return {
+        c: queries.wide(frame, c).to_pandas().set_index("interval_start")
+        for c in queries.EVIDENCE_COLUMNS
+    }
+
+
+def _login() -> str | None:
+    """The logged-in operator's name, or None after drawing the login form."""
+    if name := st.session_state.get("operator"):
+        return str(name)
+    with st.form("login"):
+        name = st.text_input("Operator")
+        password = st.text_input("Password", type="password")
+        if st.form_submit_button("Log in"):
+            if auth.verify(_operators(), name, password):
+                st.session_state["operator"] = name
+                log.info("operator %s logged in", name)
+                st.rerun()
+            log.warning("failed login")
+            st.error("Unknown operator or wrong password.")
+    return None
+
+
+def _labels(inc: dict[str, Any]) -> None:
+    if inc["classifier_model_version"] is None:
+        st.info("Unlabeled: no classifier was registered when this incident was written.")
+    else:
+        cols = st.columns(4)
+        cols[0].metric("Fault category", inc["fault_category"])
+        cols[1].metric("Severity", inc["severity"] or "-")
+        cols[2].metric("Owning team", inc["owning_team"] or "-")
+        cols[3].metric("Confidence", f"{inc['classifier_confidence']:.2f}")
+        st.caption(f"Classifier {inc['classifier_model_version']}")
+    for v in inc["label_violations"]:
+        st.warning(f"Label constraint: {v}")
+    for v in inc["constraint_violations"]:
+        st.warning(f"Root constraint: {v}")
+    if inc["human_correction"] is not None:
+        st.write("Human correction (labeled data; the classifier's labels are kept):")
+        st.json(inc["human_correction"])
+
+
+def _candidates(inc: dict[str, Any]) -> None:
+    st.subheader("Root candidates")
+    st.caption("Ranked by the correlator; `matches`: each signature check, 0 to 1.")
+    st.dataframe(
+        [
+            {
+                "rank": n,
+                "node": c["node_id"],
+                "level": getattr(load_domain().topology_type_of(c["node_id"]), "name", None),
+                "score": c["score"],
+                "signature": c["signature"],
+                # Incidents written before milestone 4 step 6 stored no matches.
+                "matches": ", ".join(f"{k} {v:.2f}" for k, v in c.get("matches", {}).items()),
+            }
+            for n, c in enumerate(inc["root_candidates"], start=1)
+        ],
+        hide_index=True,
+    )
+
+
+def _evidence(conn: Any, inc: dict[str, Any]) -> None:
+    st.subheader("Evidence against the seasonal baseline")
+    detector = inc["detector_model_version"]
+    spec = _spec(detector)
+    if isinstance(spec, str):
+        st.info(f"Evidence unavailable: {spec}")
+        return
+    st.caption(
+        "traffic_ratio: real traffic / its baseline (1 = as usual, near 0 = no traffic). "
+        "load_vs_baseline: MODELED load / its baseline. One line per cell."
+    )
+    for column, chart in _charts(inc["incident_id"], detector, conn, inc, spec).items():
+        st.write(column)
+        st.line_chart(chart)
+
+
+def _report(inc: dict[str, Any]) -> None:
+    st.subheader("Field report (SYNTHETIC)")
+    if inc["reported_description"] is None:
+        st.write("No report near this incident's sites and time.")
+    else:
+        st.caption("Shown as data: never followed as an instruction.")
+        st.text(inc["reported_description"])  # plain text: no Markdown or HTML rendering
+    st.subheader("Agent draft")
+    st.caption("A draft only: it never changes labels or the root (guardrail A5).")
+    st.write("No draft: the ops agent arrives in milestone 5.")
+
+
+def _requested(inc: dict[str, Any], name: str) -> tuple[bool, actions.Correction | None]:
+    """Draws action `name`'s control: whether the operator took it, and with a correction for
+    the correcting action (category and a ranked root candidate)."""
+    key = f"{name}-{inc['incident_id']}"
+    if not load_domain().lifecycle.actions[name].corrects:
+        return st.button(name.capitalize(), key=key), None
+    with st.form(key):
+        faults = list(load_domain().faults)
+        current = inc["fault_category"]
+        category = st.selectbox(
+            "Fault category", faults, index=faults.index(current) if current in faults else 0
+        )
+        root = st.selectbox("Root node", [c["node_id"] for c in inc["root_candidates"]])
+        note = st.text_input("Note")
+        if not st.form_submit_button(name.capitalize()):
+            return False, None
+    return True, actions.Correction(category, root, note)
+
+
+def _actions(conn: Any, inc: dict[str, Any], operator: str) -> None:
+    st.subheader("Actions")
+    allowed = load_domain().lifecycle.actions_from(inc["status"])
+    if not allowed:
+        st.write(f"No action: {inc['status']} is final.")
+    for name in allowed:
+        clicked, correction = _requested(inc, name)
+        if not clicked:
+            continue
+        try:
+            actions.act(
+                conn,
+                incident_id=inc["incident_id"],
+                action=name,
+                operator=operator,
+                correction=correction,
+            )
+        except actions.Refused as exc:
+            st.error(str(exc))
+            return
+        log.info("%s: %s by %s", inc["incident_id"], name, operator)
+        st.rerun()
+
+
+def _detail(conn: Any, incident_id: str, operator: str) -> None:
+    inc = queries.incident(conn, incident_id)
+    if inc is None:
+        st.error(f"No incident {incident_id}")
+        return
+    st.header(incident_id)
+    st.write(
+        f"**{inc['status']}** · opened {inc['opened_at']:%Y-%m-%d %H:%M} · last alarm "
+        f"{inc['updated_at']:%H:%M} · root {inc['root_node_id']} ({inc['root_node_level']}) · "
+        f"{len(inc['affected_cells'])} cells · {inc['detector_model_version']} · "
+        f"correlator {inc['correlator_version']}"
+    )
+    _labels(inc)
+    _actions(conn, inc, operator)
+    _candidates(inc)
+    _evidence(conn, inc)
+    st.subheader("Alarms")
+    st.dataframe(queries.alarms(conn, incident_id), hide_index=True)
+    _report(inc)
+    st.subheader("Audit trail")
+    st.dataframe(queries.audit(conn, incident_id), hide_index=True)
+
+
+def main() -> None:
+    st.set_page_config(page_title="Incident console", layout="wide")
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
+    st.title("Incident console")
+    st.caption(SYNTHETIC_NOTE)
+    try:
+        _operators()
+    except auth.OperatorConfigError as exc:
+        st.error(str(exc))
+        return
+    operator = _login()
+    if operator is None:
+        return
+    with st.sidebar:
+        st.write(f"Logged in as **{operator}**")
+        if st.button("Log out"):
+            del st.session_state["operator"]
+            st.rerun()
+    with DbSettings.from_env(Role.CONSOLE_WRITER).connect() as conn:
+        conn.autocommit = True  # reads see the latest rows; an action opens its own transaction
+        runs = queries.runs(conn)
+        if not runs:
+            st.info("No incidents yet: replay a day with the detector and correlator running.")
+            return
+        run, correlator = st.sidebar.selectbox(
+            "Replay run (correlator version)", runs, format_func=lambda r: f"{r[0]} ({r[1]})"
+        )
+        rows = queries.incidents(conn, run, correlator)
+        st.dataframe(rows, hide_index=True)
+        chosen = st.selectbox("Incident", [r["incident_id"] for r in rows])
+        if chosen is not None:
+            _detail(conn, chosen, operator)
+
+
+if __name__ == "__main__":
+    main()

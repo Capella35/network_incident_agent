@@ -1,0 +1,205 @@
+"""The console pages, run by Streamlit's test runner against an in-memory incident store."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import pytest
+import streamlit as st
+from streamlit.testing.v1 import AppTest
+
+import console.app
+from common import telemetry
+from common.db import DbSettings
+from console import auth
+from models import tracking
+from streaming import features
+from tests.console.conftest import DOMAIN, NODE, FakeConn, Result
+from tests.factories import flat_baseline, telemetry_frame
+
+APP = str(Path(console.app.__file__))
+PASSWORD = "a long enough secret"  # noqa: S105 - a test fixture, never a real login
+LIFE = DOMAIN.lifecycle
+FAULT = next(f for f in DOMAIN.faults.values() if f.is_real)
+ROOT = NODE[FAULT.root_levels[0]]
+APPROVE = next(n for n, a in LIFE.actions.items() if not a.corrects and LIFE.initial in a.from_)
+TELEMETRY = telemetry_frame(n_cells=1, n_intervals=3)
+CELL = TELEMETRY["cell_id"][0]
+T0 = TELEMETRY["interval_start"].min()
+
+
+def _incident() -> dict[str, Any]:
+    root = {"node_id": ROOT, "score": 2.0, "signature": FAULT.name}
+    return {
+        "incident_id": "INC-1",
+        "replay_run_id": "run-1",
+        "opened_at": T0,
+        "updated_at": T0,
+        "affected_cells": [CELL],
+        "root_node_id": ROOT,
+        "root_node_level": FAULT.root_levels[0],
+        "root_candidates": [{**root, "matches": {FAULT.name: 1.0}}],
+        "constraint_violations": [],
+        "detector_model_version": "detector/1",
+        "correlator_version": "correlation/1",
+        "fault_category": FAULT.name,
+        "severity": FAULT.severities[0],
+        "owning_team": FAULT.team,
+        "classifier_confidence": 0.9,
+        "classifier_model_version": "classifier/4",
+        "label_violations": ["planted violation"],
+        "reported_description": "**not markdown** <b>nor html</b>",
+        "human_correction": None,
+    }
+
+
+@dataclass
+class Store(FakeConn):
+    """`FakeConn` with the reads of the pages: one incident (its status is `FakeConn.status`),
+    its audit rows (`FakeConn.audit`), the telemetry of its cell."""
+
+    incident: dict[str, Any] = field(default_factory=_incident)
+    autocommit: bool = False
+    rows: list[dict[str, Any]] = field(default_factory=list)
+
+    def __enter__(self) -> Store:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+    def cursor(self, row_factory: Any) -> Store:
+        return self
+
+    def execute(self, query: Any, params: tuple[Any, ...] = ()) -> Any:
+        if not isinstance(query, str):  # composed with psycopg.sql
+            query = query.as_string()
+        if "FROM telemetry_raw" in query:
+            return _Rows(TELEMETRY.select(list(telemetry.ROW_SCHEMA)).rows())
+        if not query.startswith("SELECT") or query.startswith("SELECT status"):
+            return super().execute(query, params)  # the action path
+        inc = {**self.incident, "status": self.status}
+        if "GROUP BY replay_run_id" in query:
+            self.rows = [{k: inc[k] for k in ("replay_run_id", "correlator_version")}]
+        elif query.startswith("SELECT * FROM incidents"):
+            self.rows = [inc]
+        elif "FROM incidents" in query:
+            self.rows = [{k: inc[k] for k in ("incident_id", "status", "fault_category")}]
+        elif "FROM incident_audit" in query:
+            self.rows = [{"actor": a[1], "action": a[2]} for a in self.audit()]
+        else:  # the incident's alarms
+            self.rows = []
+        return self
+
+    def fetchall(self) -> list[dict[str, Any]]:
+        return self.rows
+
+
+@dataclass
+class _Rows(Result):
+    all: list[tuple[Any, ...]] = field(default_factory=list)
+
+    def __init__(self, rows: list[tuple[Any, ...]]) -> None:
+        self.all = rows
+
+    def fetchall(self) -> list[tuple[Any, ...]]:
+        return self.all
+
+
+@pytest.fixture
+def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
+    db = Store(status=LIFE.initial)
+    monkeypatch.setenv(auth.ENV_VAR, auth.entry("anna", PASSWORD))
+    monkeypatch.setenv("CONSOLE_WRITER_PASSWORD", "unused-by-the-fake")
+    # No server (a closed local port, no retries): no evidence unless a test plants a spec.
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:9")
+    monkeypatch.setenv("MLFLOW_HTTP_REQUEST_MAX_RETRIES", "0")
+    monkeypatch.setattr(DbSettings, "connect", lambda _self: db)
+    st.cache_resource.clear()
+    st.cache_data.clear()
+    yield db
+    st.cache_resource.clear()
+    st.cache_data.clear()
+
+
+def _logged_in(password: str = PASSWORD) -> AppTest:
+    at = AppTest.from_file(APP, default_timeout=30).run()
+    at.text_input[0].input("anna")
+    at.text_input[1].input(password)
+    return at.button[0].click().run()
+
+
+def _button(at: AppTest, label: str) -> Any:
+    return next(b for b in at.button if b.label == label)
+
+
+def test_nobody_gets_in_with_a_wrong_password(store: Store) -> None:
+    at = _logged_in(PASSWORD + "!")
+    assert [e.value for e in at.error] == ["Unknown operator or wrong password."]
+    assert not at.dataframe  # no incident shown
+
+
+def test_an_operator_sees_the_incident_and_approves_it(store: Store) -> None:
+    at = _logged_in()
+    assert not at.exception
+    assert at.metric[0].value == FAULT.name
+    assert any("planted violation" in w.value for w in at.warning)
+    # The SYNTHETIC report is plain text, not rendered Markdown.
+    assert [t.value for t in at.text] == [store.incident["reported_description"]]
+    assert any("Evidence unavailable" in i.value for i in at.info)
+    _button(at, APPROVE.capitalize()).click().run()
+    assert store.status == LIFE.actions[APPROVE].to
+    assert [a[1:5] for a in store.audit()] == [
+        ("anna", APPROVE, LIFE.initial, LIFE.actions[APPROVE].to)
+    ]
+
+
+def test_a_correction_from_the_form_is_stored_in_the_operators_name(store: Store) -> None:
+    at = _logged_in()
+    at.text_input[-1].input("checked on site")
+    _button(at, "Correct").click().run()
+    assert not at.error
+    correcting = next(n for n, a in LIFE.actions.items() if a.corrects)
+    (audit,) = store.audit()
+    assert audit[1:3] == ("anna", correcting)
+    assert audit[5].obj["correction"]["note"] == "checked on site"
+
+
+def test_a_final_incident_offers_no_action(store: Store) -> None:
+    final = next(s for s in LIFE.states if not LIFE.actions_from(s))
+    store.status = final
+    at = _logged_in()
+    assert f"No action: {final} is final." in [m.value for m in at.markdown]
+    assert not any(b.label == APPROVE.capitalize() for b in at.button)
+
+
+def test_a_status_changed_meanwhile_is_refused_on_screen(store: Store) -> None:
+    store.moved_meanwhile = True
+    at = _logged_in()
+    _button(at, APPROVE.capitalize()).click().run()
+    assert any("changed meanwhile" in e.value for e in at.error)
+    assert store.audit() == []
+
+
+def test_no_operators_configured_means_no_login_form(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(auth.ENV_VAR, "")
+    at = AppTest.from_file(APP, default_timeout=30).run()
+    assert "make console-user" in at.error[0].value
+    assert not at.text_input
+
+
+def test_the_evidence_charts_the_cells_against_their_baseline(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = features.Spec(features.load_config(), flat_baseline([CELL]))
+    monkeypatch.setattr(tracking, "detector_spec", lambda *_a, **_k: spec)
+    at = _logged_in()
+    assert not at.exception
+    assert not any("Evidence unavailable" in i.value for i in at.info)
+    charts = at.get("vega_lite_chart")
+    assert len(charts) == 2
