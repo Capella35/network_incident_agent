@@ -212,6 +212,9 @@ def test_lifecycle_follows_the_human_gate_diagram() -> None:
         "close": ({"approved"}, "closed"),
         "escalate": ({"open"}, "escalated"),
     }  # closed and escalated are final in v1
+    assert [n for n, a in life.actions.items() if a.corrects] == ["correct"]
+    assert life.actions_from("open") == ["approve", "correct", "escalate"]
+    assert life.actions_from("closed") == []
 
 
 @pytest.mark.parametrize(
@@ -232,3 +235,11 @@ def test_rejects_bad_lifecycle(domain_copy: Path, old: str, new: str, match: str
     replace_once(domain_copy / "lifecycle.yaml", old, new)
     with pytest.raises(DomainError, match=match):
         load_domain_from(domain_copy)
+
+
+def test_a_node_ids_topology_type_comes_from_its_id_format() -> None:
+    domain = load_domain()
+    assert domain.topology_type_of("CELL-3-2") == domain.entity("Cell")
+    assert domain.topology_type_of("SITE-3") == domain.entity("Site")
+    assert domain.topology_type_of("ALM-x") is None  # not a topology node
+    assert domain.topology_type_of("") is None

@@ -6,11 +6,12 @@ version: 1
 initial: open
 states: [open, approved, corrected, closed, escalated]
 
-# action: the states it may be taken from -> the state it leads to.
+# action: the states it may be taken from -> the state it leads to; `corrects`: the action carries
+# the human's corrected labels and/or root node (stored in `human_correction`, labeled data).
 # The spec's diagram: open -> approved -> closed; open -> corrected -> approved; open -> escalated.
 # A correction may be refined again before it is approved. Closed and escalated are final in v1.
 actions:
   approve: {from: [open, corrected], to: approved}
-  correct: {from: [open, corrected], to: corrected}
+  correct: {from: [open, corrected], to: corrected, corrects: true}
   close: {from: [approved], to: closed}
   escalate: {from: [open], to: escalated}

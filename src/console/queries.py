@@ -1,0 +1,103 @@
+"""What the console reads (milestone 4, step 6): fixed queries, parameters only, as the
+`console_writer` role (SELECT on what it shows; `infra/db/008_human_gate.sql`).
+
+Incidents sit on a SYNTHETIC topology; on fault-injected replays their faults and field reports
+are SYNTHETIC, and the MODELED KPIs (load, latency, drops) are modeled from load.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any
+
+import polars as pl
+from psycopg.rows import dict_row
+
+from correlation import evidence
+from correlation.rank import evidence_lookback
+from streaming import features
+
+# Shown after an incident's last alarm, so the chart shows whether the cells recovered.
+EVIDENCE_AFTER = timedelta(hours=1)
+EVIDENCE_COLUMNS = ("traffic_ratio", "load_vs_baseline")  # charted, one line per cell
+
+
+def _rows(conn: Any, query: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+    with conn.cursor(row_factory=dict_row) as cur:
+        return list(cur.execute(query, params).fetchall())
+
+
+def runs(conn: Any) -> list[tuple[str, str]]:
+    """(replay run, correlator version) pairs with incidents, the latest stored first. A run
+    correlated again under a new version keeps the old version's incidents (the same alarms in
+    other incidents), so the console shows one version's incidents at a time."""
+    rows = _rows(
+        conn,
+        "SELECT replay_run_id, correlator_version FROM incidents "
+        "GROUP BY replay_run_id, correlator_version ORDER BY max(stored_at) DESC",
+    )
+    return [(r["replay_run_id"], r["correlator_version"]) for r in rows]
+
+
+def incidents(conn: Any, run: str, correlator: str) -> list[dict[str, Any]]:
+    """The incidents correlator version `correlator` made of run `run`, in opening order:
+    status, labels and root."""
+    return _rows(
+        conn,
+        "SELECT incident_id, status, opened_at, cardinality(affected_cells) AS cells, "
+        "fault_category, severity, owning_team, classifier_confidence, label_violations, "
+        "root_node_id, root_node_level, human_decision_by FROM incidents "
+        "WHERE replay_run_id = %s AND correlator_version = %s ORDER BY opened_at, incident_id",
+        (run, correlator),
+    )
+
+
+def incident(conn: Any, incident_id: str) -> dict[str, Any] | None:
+    """Every stored field of one incident; None if there is no such incident."""
+    rows = _rows(conn, "SELECT * FROM incidents WHERE incident_id = %s", (incident_id,))
+    return rows[0] if rows else None
+
+
+def alarms(conn: Any, incident_id: str) -> list[dict[str, Any]]:
+    """The incident's alarms in time order (cell, interval, score, KPIs that fired)."""
+    return _rows(
+        conn,
+        "SELECT a.cell_id, a.interval_start, a.score, a.kpis FROM incident_alarms ia "
+        "JOIN alarms a USING (alarm_id) WHERE ia.incident_id = %s "
+        "ORDER BY a.interval_start, a.cell_id",
+        (incident_id,),
+    )
+
+
+def audit(conn: Any, incident_id: str) -> list[dict[str, Any]]:
+    """The incident's human actions, oldest first."""
+    return _rows(
+        conn,
+        "SELECT at, actor, action, from_status, to_status, details FROM incident_audit "
+        "WHERE incident_id = %s ORDER BY at, event_id",
+        (incident_id,),
+    )
+
+
+def evidence_frame(conn: Any, inc: dict[str, Any], spec: features.Spec) -> pl.DataFrame:
+    """The incident's own cells against the seasonal baseline (`correlation.evidence.frame`,
+    the measure the root ranking uses; the ranking also reads the other cells under the
+    aggregation node, and not past the last alarm) from `evidence_lookback()` before the first
+    alarm to `EVIDENCE_AFTER` past the last: `cell_id`, `interval_start` and
+    `EVIDENCE_COLUMNS`. `spec` is the incident's detector version's feature spec."""
+    rows = evidence.telemetry_rows(
+        conn,
+        inc["replay_run_id"],
+        inc["affected_cells"],
+        inc["opened_at"] - evidence_lookback(),
+        inc["updated_at"] + EVIDENCE_AFTER,
+    )
+    frame = evidence.frame(rows, spec.reference, spec.config)
+    return frame.select("cell_id", "interval_start", *EVIDENCE_COLUMNS).sort(
+        "interval_start", "cell_id"
+    )
+
+
+def wide(frame: pl.DataFrame, column: str) -> pl.DataFrame:
+    """One `evidence_frame` column with a column per cell, by interval (a chart's input)."""
+    return frame.pivot(on="cell_id", index="interval_start", values=column).sort("interval_start")

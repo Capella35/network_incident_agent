@@ -55,7 +55,7 @@ from pydantic import PositiveFloat, PositiveInt, ValidationError
 
 from classification.label import UNLABELED, Label, Labeled, Labeler, label
 from classification.model import ClassifierModel
-from common import alarms, kafka, process, telemetry
+from common import alarms, kafka, process
 from common.alarms import AlarmMessage
 from common.changes import ChangeEvent
 from common.db import DbConfigError, DbSettings, Role, insert_into
@@ -366,10 +366,6 @@ _INSERT_LINK = insert_into(
 _INSERT_HEARTBEAT = insert_into(
     "correlator_heartbeats", [f.name for f in fields(Heartbeat)]
 ) + sql.SQL(" ON CONFLICT DO NOTHING")
-_SELECT_TELEMETRY = sql.SQL(
-    "SELECT {} FROM telemetry_raw WHERE replay_run_id = %s AND cell_id = ANY(%s) "
-    "AND interval_start BETWEEN %s AND %s"
-).format(sql.SQL(", ").join(map(sql.Identifier, telemetry.ROW_SCHEMA)))
 _SELECT_ALARMS = sql.SQL("SELECT {} FROM alarms WHERE replay_run_id = %s").format(
     sql.SQL(", ").join(map(sql.Identifier, _ALARM_COLUMNS))
 )
@@ -412,10 +408,7 @@ class PgStore:
         return {r[0] for r in rows}
 
     def evidence_rows(self, run: str, window: EvidenceWindow) -> pl.DataFrame:
-        params = (run, list(window.cells), window.start, window.end)
-        rows = self.reader.execute(_SELECT_TELEMETRY, params).fetchall()
-        # Typed: an all-gap window must keep Float64 MODELED columns, not infer Null.
-        return pl.DataFrame(rows, schema=telemetry.ROW_SCHEMA, orient="row")
+        return evidence.telemetry_rows(self.reader, run, window.cells, window.start, window.end)
 
     def changes(self, run: str) -> tuple[ChangeEvent, ...]:
         rows = self.reader.execute(
@@ -509,8 +502,7 @@ def main(argv: list[str] | None = None) -> int:
     stop = process.stop_on_signals(log)
 
     def spec_of(detector: str) -> features.Spec:
-        _model, version = alarms.parse_model_version(detector)
-        return tracking.load_version(MlflowClient(), version, cache=Path(MODEL_CACHE)).package.spec
+        return tracking.detector_spec(MlflowClient(), detector, cache=Path(MODEL_CACHE))
 
     extra: dict[str, str | int | bool] = {"client.id": GROUP_ID, "auto.offset.reset": "earliest"}
     consumer = KafkaConsumer(kafka.consumer_config(kafka.bootstrap_servers(), GROUP_ID, **extra))

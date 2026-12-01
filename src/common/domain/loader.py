@@ -217,6 +217,7 @@ class Action(FrozenModel):
     name: str
     from_: tuple[str, ...] = Field(alias="from", min_length=1)
     to: str
+    corrects: bool = False  # carries the human's corrected labels / root node
 
 
 class Lifecycle(FrozenModel):
@@ -238,6 +239,10 @@ class Lifecycle(FrozenModel):
         if unreachable := set(self.states) - {self.initial} - {a.to for a in self.actions.values()}:
             raise ValueError(f"lifecycle: no action leads to {sorted(unreachable)}")
         return self
+
+    def actions_from(self, status: str) -> list[str]:
+        """The actions a human may take on an incident in `status`, in `lifecycle.yaml` order."""
+        return [name for name, a in self.actions.items() if status in a.from_]
 
 
 class Domain(FrozenModel):
@@ -314,6 +319,10 @@ class Domain(FrozenModel):
         """Topology entity types ordered root (Core) first."""
         levelled = [e for e in self.entities.values() if e.topology_level is not None]
         return sorted(levelled, key=lambda e: e.topology_level or 0)
+
+    def topology_type_of(self, node_id: str) -> EntityType | None:
+        """The topology entity type whose ID format `node_id` has; None if it has none."""
+        return next((e for e in self.topology_types() if e.matches(node_id)), None)
 
     def real_faults(self) -> list[str]:
         """The real fault types' names, sorted."""

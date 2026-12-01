@@ -34,6 +34,7 @@ from mlflow.exceptions import MlflowException
 from mlflow.pyfunc.model import PythonModel
 
 from common import splits
+from common.alarms import parse_model_version
 from models.detectors import AlarmParams, Detector, load_config
 from streaming import features
 
@@ -165,6 +166,13 @@ def load_version(client: MlflowClient, version: str, *, cache: Path) -> Champion
     package, OSError / MlflowException if the copy cannot be made."""
     copy, registered = _version_copy(client, MODEL, version, cache)
     return Champion(load_package(str(copy)), registered)
+
+
+def detector_spec(client: MlflowClient, detector: str, *, cache: Path) -> features.Spec:
+    """The feature spec (fitted reference + config) packaged with detector version `detector`
+    (`detector/1`, as alarms and incidents store it), loaded as `load_version` loads it."""
+    _model, version = parse_model_version(detector)
+    return load_version(client, version, cache=cache).package.spec
 
 
 def load_python_model(client: MlflowClient, model: str, version: str, *, cache: Path) -> Any:

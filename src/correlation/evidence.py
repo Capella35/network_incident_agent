@@ -23,7 +23,12 @@ degradation with the change before it.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from datetime import datetime
+from typing import Any
+
 import polars as pl
+from psycopg import sql
 
 from common import telemetry
 from common.domain import load_domain
@@ -67,3 +72,19 @@ def frame(rows: pl.DataFrame, reference: features.Reference, cfg: features.Confi
         pl.col(_RAW_LOAD).alias("load_ratio"),
         features.log_ratio(kpis[load], cfg).exp().alias("load_vs_baseline"),
     )
+
+
+_SELECT_TELEMETRY = sql.SQL(
+    "SELECT {} FROM telemetry_raw WHERE replay_run_id = %s AND cell_id = ANY(%s) "
+    "AND interval_start BETWEEN %s AND %s"
+).format(sql.SQL(", ").join(map(sql.Identifier, telemetry.ROW_SCHEMA)))
+
+
+def telemetry_rows(
+    conn: Any, run: str, cells: Sequence[str], start: datetime, end: datetime
+) -> pl.DataFrame:
+    """`telemetry_for`-shaped rows of `cells` in run `run` over [start, end] from Postgres
+    `telemetry_raw` (the input of `frame`; read by the correlator and the console)."""
+    rows = conn.execute(_SELECT_TELEMETRY, (run, list(cells), start, end)).fetchall()
+    # Typed: an all-gap window must keep Float64 MODELED columns, not infer Null.
+    return pl.DataFrame(rows, schema=telemetry.ROW_SCHEMA, orient="row")

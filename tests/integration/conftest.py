@@ -115,7 +115,7 @@ def incident_id() -> str:
 
 def ranked(*nodes: str) -> list[dict[str, Any]]:
     """Root candidates in `nodes` order, as the correlator stores them."""
-    return [{"node_id": n, "score": 1.0, "signature": None} for n in nodes]
+    return [{"node_id": n, "score": 1.0, "signature": None, "matches": {}} for n in nodes]
 
 
 def insert_incident(

@@ -6,7 +6,7 @@ import polars as pl
 import pytest
 
 from common import telemetry
-from correlation.evidence import COLUMNS, frame, traffic_kpis
+from correlation.evidence import COLUMNS, frame, telemetry_rows, traffic_kpis
 from streaming import features
 from tests.factories import flat_baseline, telemetry_frame
 
@@ -63,3 +63,28 @@ def test_a_cell_without_a_baseline_gets_null_ratios() -> None:
 
 def test_traffic_kpis_are_the_real_ones() -> None:
     assert traffic_kpis() == ["traffic_internet", "traffic_voice", "traffic_sms"]
+
+
+class _Conn:
+    """Answers the telemetry query with no rows and records its parameters."""
+
+    params: tuple[object, ...] = ()
+
+    def execute(self, _query: object, params: tuple[object, ...]) -> _Conn:
+        self.params = params
+        return self
+
+    def fetchall(self) -> list[tuple[object, ...]]:
+        return []
+
+
+def test_telemetry_rows_of_an_empty_window_keep_their_types() -> None:
+    conn = _Conn()
+    start, end = (
+        telemetry_frame()["interval_start"].min(),
+        telemetry_frame()["interval_start"].max(),
+    )
+    rows = telemetry_rows(conn, "run-1", ("CELL-1-1",), start, end)
+    assert conn.params == ("run-1", ["CELL-1-1"], start, end)
+    assert rows.height == 0
+    assert dict(rows.schema) == telemetry.ROW_SCHEMA  # MODELED columns stay Float64, not Null

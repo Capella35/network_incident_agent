@@ -20,6 +20,28 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-12-01 — Milestone 4, step 6: console
+
+**What was built (branch `m4/step-6-console`, from `main` at `c35be3e`):**
+- `src/console/` (new package): `auth.py` (operator logins, scrypt hashes in `CONSOLE_OPERATORS`, `make console-user`), `actions.py` (the one write path: lifecycle check, compare-and-set status update + audit row in one transaction; corrections with derived level, severity, team), `queries.py` (fixed reads as `console_writer`; the evidence frame), `app.py` (Streamlit: a run's incidents per correlator version; detail with labels, violations, root candidates and their signature matches, evidence charts against the baseline, alarms, the SYNTHETIC report as plain text, the empty agent draft slot, actions, audit trail).
+- Infra: `infra/console/Dockerfile` (`console` dependency group, Streamlit 1.67.0), Compose service `console` (profile `console`, `127.0.0.1:8501`, 512 MiB), `make console` / `console-stop` / `console-user`, `CONSOLE_OPERATORS` / `CONSOLE_PORT` in the env example.
+- Shared code: `correlation.evidence.telemetry_rows` (moved out of the correlator's store), `models.tracking.detector_spec` (correlator + console), `Lifecycle.actions_from`, `Domain.topology_type_of`, `corrects` in `lifecycle.yaml`; `Candidate.as_json` stores each signature's `matches`.
+
+**Tests run and results:**
+- `make check`: 782 passed + 1 skipped, 91% coverage (console: actions 100%, queries 100%, auth 99%, app 93%; the pages driven by Streamlit's `AppTest`: login refused/accepted, approve, correct, final status, concurrent change refused, evidence charts, no operators). `make test-integration`: 59 passed.
+- `make correlate-check ARGS="--day 2013-12-03"` after the `matches` change: **MATCH** (run `correlate-check-2013-12-03-bea32b26`, 1,464 alarms, 7 = 7 incidents, `classifier/4`); correlator 239 of 448 MiB.
+- **Done when (browser, the user):** approve (×2), close, correct, escalate on validation-day incidents → 5 audit rows (events 7–11), actor = `human_decision_by` on each. Illegal transitions via the console's action path as `console_writer` on the real database (approve closed, escalate approved) refused; a label write refused by Postgres (S4); 0 audit rows from the attempts.
+- Console memory: idle 46–59 MiB; with evidence loaded at the 384 MiB cap (peak RSS 392 MiB, heap 268 MiB, 475 reclaim events, 0 OOM) → 512 MiB (the user's choice); re-measured with 3 incidents' evidence open: cgroup peak 386 MiB (75%), RSS 383 MiB, 0 limit hits, 0 OOM. Image 1.67 GB.
+- Reviewed: `/simplify` (4 reviewers: shared `detector_spec`, server-side root level, one console test fake, failed MLflow loads cached, charts cached, action names from the lifecycle; skipped: a shared DB connection (not thread-safe across sessions), the reference as its own artifact, merging the correction check with the classifier's flags) and `/code-review` medium (2 important fixed: one correlator version at a time, charts expire after 60 s; 4 nits: MLflow `service_started`, `insert_into` for the audit row, tests for `detector_spec` / `telemetry_rows`, schema comment; `REVISION` not bumped, with the reason).
+
+**Decisions made:** (also in DECISIONS.md)
+- Console design (login format, one write path, refused vs flagged corrections, `matches` stored without a `REVISION` bump, one correlator version at a time, evidence path, no outbound calls); console cap 512 MiB (the user's choice).
+
+**Open items:**
+- Correction root choices are the correlator's ranked candidates only (on a backhaul incident: AGG + core); offering the incident's cells and sites is the user's call.
+- The evidence path loads the whole detector package for its reference (most of the console's memory).
+- Logged-in sessions end when the container restarts (Streamlit session state).
+
 ## 2026-11-30 — Milestone 4, step 5: streaming labels + parity
 
 **What was built (branch `m4/step-5-streaming-labels`, from `main` after #30 and #31):**
