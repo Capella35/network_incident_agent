@@ -13,7 +13,8 @@ Only here is the label joined (Rule 6): the type of the fault the incident is gr
 for a false incident. Training uses the training weeks (the detector and baseline stay fitted
 on the clean ones); tuning and the report use the validation weeks. Never the test weeks
 (Rule 7). The CLI prints the class counts, and how often false and real incidents get a field
-report (report presence alone must not tell them apart).
+report (report presence alone must not tell them apart). `mislabels` scores predicted categories
+against these labels (step 4).
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from pathlib import Path
 
 import polars as pl
 
+from classification import columns
 from classification import features as incident_features
 from common import alarms, process, splits
 from common.domain import load_domain
@@ -115,7 +117,7 @@ def summary(labeled: Labeled) -> str:
     """Markdown: class counts, and the share of false and of real incidents with a report."""
     frame = labeled.frame.with_columns(
         false=pl.col(LABEL) == load_domain().no_fault(),
-        reported=pl.col(incident_features.N_REPORTS) > 0,
+        reported=pl.col(columns.N_REPORTS) > 0,
     )
     counts = frame.group_by(LABEL).len().sort(LABEL)
     presence = frame.group_by("false").agg(pl.len(), pl.col("reported").sum()).sort("false")
@@ -138,6 +140,49 @@ def summary(labeled: Labeled) -> str:
         ),
     ]
     return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class Rate:
+    wrong: int
+    total: int
+
+    @property
+    def rate(self) -> float | None:
+        return self.wrong / self.total if self.total else None
+
+
+@dataclass(frozen=True)
+class Mislabels:
+    overall: Rate
+    by_category: dict[str, Rate]  # by true category: every fault type, `no_fault` included
+
+    def mlflow_metrics(self) -> dict[str, float]:
+        """Counts and rates, overall and per true category (rates only where it has incidents)."""
+        out = {"incidents": float(self.overall.total), "mislabels": float(self.overall.wrong)}
+        if self.overall.rate is not None:
+            out["mislabel_rate"] = self.overall.rate
+        for c, r in self.by_category.items():
+            out[f"incidents_{c}"] = float(r.total)
+            if r.rate is not None:
+                out[f"mislabel_rate_{c}"] = r.rate
+        return out
+
+
+def mislabels(labeled: pl.DataFrame, predicted: pl.DataFrame) -> Mislabels:
+    """`predicted`'s categories (`classification.model.OUTPUT`) against `labeled`'s `LABEL`: a
+    mislabel is another fault category. Raises ValueError unless both hold the same incidents."""
+    key = columns.KEY
+    if sorted(labeled[key].to_list()) != sorted(predicted[key].to_list()):
+        raise ValueError("the predictions are not for the labeled incidents")
+    joined = labeled.select(key, LABEL).join(predicted.select(key, columns.CATEGORY), on=key)
+    wrong = joined.with_columns(wrong=pl.col(LABEL) != pl.col(columns.CATEGORY))
+    counts = {
+        label: Rate(int(n_wrong), n)
+        for label, n_wrong, n in wrong.group_by(LABEL).agg(pl.col("wrong").sum(), pl.len()).rows()
+    }
+    by = {c: counts.get(c, Rate(0, 0)) for c in load_domain().faults}
+    return Mislabels(Rate(int(wrong["wrong"].sum()), wrong.height), by)
 
 
 def main(argv: list[str] | None = None) -> int:

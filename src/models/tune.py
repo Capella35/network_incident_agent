@@ -20,12 +20,13 @@ import argparse
 import logging
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from functools import cache
 from importlib.resources import files
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import mlflow
 import optuna
@@ -212,6 +213,27 @@ class Objective:
         return value
 
 
+def optimize(
+    objective: Callable[[optuna.Trial], float],
+    *,
+    direction: Literal["minimize", "maximize"],
+    budget: Budget,
+    seed: int,
+    label: str,
+) -> optuna.Study:
+    """Run an Optuna study of `objective` within `budget` (R4), sampled from `seed`, and log its
+    trial count, time and peak memory into the active MLflow run. Raises
+    `process.OverBudgetError` (R1) after the trials if the process went over its memory budget."""
+    sampler = optuna.samplers.TPESampler(seed=seed)
+    study = optuna.create_study(direction=direction, sampler=sampler, study_name=label)
+    t0 = time.perf_counter()
+    study.optimize(objective, n_trials=budget.n_trials, timeout=budget.timeout_s)
+    seconds = time.perf_counter() - t0
+    peak = process.check_budget(label, detectors.load_config().memory_budget_mib)
+    mlflow.log_metrics({"trials": len(study.trials), "seconds": seconds, "peak_rss_mib": peak})
+    return study
+
+
 def run_study(data_dir: Path, name: str) -> Best | None:
     """Tune one candidate within the budget and log it; returns the best feasible trial (None if
     no trial met the false-incident budget). Raises `process.OverBudgetError` (R1) before the
@@ -223,9 +245,7 @@ def run_study(data_dir: Path, name: str) -> Best | None:
         "days": f"{data.days[0]}..{data.days[-1]} ({len(data.days)})",
     }
     objective = Objective(name, data, data_dir, tags)
-    cfg, dcfg = objective.cfg, objective.dcfg
-    sampler = optuna.samplers.TPESampler(seed=dcfg.seed)
-    study = optuna.create_study(direction="maximize", sampler=sampler, study_name=name)
+    cfg = objective.cfg
     with tracking.start_run(EXPERIMENT, run_name=name):
         mlflow.set_tags({**tags, "role": "study"})
         mlflow.log_params(
@@ -234,11 +254,8 @@ def run_study(data_dir: Path, name: str) -> Best | None:
                 "features": features.load_config().model_dump_json(),
             }
         )
-        t0 = time.perf_counter()
-        study.optimize(objective, n_trials=cfg.budget.n_trials, timeout=cfg.budget.timeout_s)
-        seconds = time.perf_counter() - t0
-        peak = process.check_budget(name, dcfg.memory_budget_mib)
-        mlflow.log_metrics({"trials": len(study.trials), "seconds": seconds, "peak_rss_mib": peak})
+        seed = objective.dcfg.seed
+        optimize(objective, direction="maximize", budget=cfg.budget, seed=seed, label=name)
         best = objective.best
         mlflow.set_tags(
             {

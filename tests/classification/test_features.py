@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from classification import columns as col
 from classification import features
 from common.changes import ChangeEvent
 from common.reports import ATTACH_MARGIN, FieldReport
@@ -115,7 +116,7 @@ CASES: dict[str, tuple[Any, Override, tuple[ChangeEvent, ...], dict[str, float]]
 
 
 def expected_row(nonzero: dict[str, float]) -> dict[str, Any]:
-    row: dict[str, Any] = dict.fromkeys(features.columns(), 0.0)
+    row: dict[str, Any] = dict.fromkeys(col.columns(), 0.0)
     return {**row, "minutes_since_change": None, **nonzero}
 
 
@@ -124,13 +125,19 @@ def test_each_fault_type_gives_its_expected_row(fault_type: str) -> None:
     storm, overrides, changes, nonzero = CASES[fault_type]
     c = correlated(storm, overrides, changes)
     row = features.incident_features(c, inputs(overrides, changes), [])
-    assert row.pop(features.KEY) == c.incident.incident_id
-    assert row.pop(features.REPORT_TEXT) == ""
+    assert row.pop(col.KEY) == c.incident.incident_id
+    assert row.pop(col.REPORT_TEXT) == ""
+    root = c.ranking.root
+    assert (row.pop(col.ROOT_LEVEL), row.pop(col.ROOT_SIGNATURE)) == (
+        root.level,
+        fault_type,
+    )
+    assert row[f"root_is_{root.level}"] == 1.0
     assert row == pytest.approx(expected_row(nonzero))
 
 
 def test_every_real_fault_type_has_a_case_and_a_match_column() -> None:
-    matches = {c.removeprefix("match_") for c in features.columns() if c.startswith("match_")}
+    matches = {c.removeprefix("match_") for c in col.columns() if c.startswith("match_")}
     assert matches == set(CASES)
 
 
@@ -145,7 +152,7 @@ def test_reports_attach_by_site_and_time_in_order() -> None:
         inputs(overrides),
         [later, elsewhere, too_early, first],
     )
-    assert (row["n_reports"], row[features.REPORT_TEXT]) == (
+    assert (row["n_reports"], row[col.REPORT_TEXT]) == (
         2,
         "calls dropping\ncustomers say no service",
     )
@@ -183,6 +190,7 @@ def test_frame_has_one_typed_row_per_incident() -> None:
     storm, overrides, changes, _ = CASES["cell_outage"]
     c = correlated(storm, overrides, changes)
     out = features.frame([c, c], inputs(overrides), [])
-    assert out.columns == [features.KEY, *features.columns(), features.REPORT_TEXT]
+    assert out.schema == col.schema()
+    assert out.columns[-3:] == [col.REPORT_TEXT, col.ROOT_LEVEL, col.ROOT_SIGNATURE]
     assert out.height == 2
     assert features.frame([], inputs({}), []).columns == out.columns

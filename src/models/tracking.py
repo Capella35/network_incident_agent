@@ -16,6 +16,7 @@ holds its KPI and column lists from fit time, so it scores the same after a conf
 
 from __future__ import annotations
 
+import logging
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -36,9 +37,12 @@ from common import splits
 from models.detectors import AlarmParams, Detector, load_config
 from streaming import features
 
+log = logging.getLogger("models.tracking")
+
 EXPERIMENT = "detector-candidates"
 MODEL = "detector"  # the registered model promotions go to (models.promote)
 ALIAS = "champion"
+PREVIOUS = "previous_champion"  # version tag: the version this one replaced
 _RUNTIME = ("numpy", "pandas", "polars", "pyarrow", "pydantic", "pyyaml", "scikit-learn")
 
 
@@ -105,18 +109,33 @@ def load_package(model_uri: str) -> Package:
     return Package(tuned, spec)
 
 
-def champion(client: MlflowClient) -> ModelVersion | None:
-    """The version `ALIAS` points to; None before the first promotion. Any other registry error
-    is raised: an unreachable server must never read as "no incumbent"."""
+def champion(client: MlflowClient, model: str = MODEL) -> ModelVersion | None:
+    """The version of registered model `model` that `ALIAS` points to; None before the first
+    promotion. Any other registry error is raised: an unreachable server must never read as
+    "no incumbent"."""
     try:
-        model = client.get_registered_model(MODEL)
+        registered = client.get_registered_model(model)
     except MlflowException as exc:
         if exc.error_code == "RESOURCE_DOES_NOT_EXIST":
             return None
         raise
-    if ALIAS not in model.aliases:
+    if ALIAS not in registered.aliases:
         return None
-    return client.get_model_version_by_alias(MODEL, ALIAS)
+    return client.get_model_version_by_alias(model, ALIAS)
+
+
+def register(
+    client: MlflowClient, model: str, uri: str, tags: dict[str, str], *, replaces: str | None
+) -> str:
+    """Register the logged model `uri` as a new version of `model` (created on first use) with
+    `tags`, and `PREVIOUS` = `replaces` (the champion version the gate judged against, None for
+    the first), then point `ALIAS` at it; returns the version."""
+    if replaces is not None:
+        tags = {**tags, PREVIOUS: replaces}
+    version = mlflow.register_model(uri, model, tags=tags)
+    client.set_registered_model_alias(model, ALIAS, version.version)
+    log.info("%s version %s is now %s", model, version.version, ALIAS)
+    return str(version.version)
 
 
 @dataclass(frozen=True)
@@ -232,11 +251,20 @@ def log_package(tuned: Tuned, spec: features.Spec) -> str:
 
 
 def _log_model(model: DetectorModel) -> str:
+    return log_pyfunc(model, packages=("common", "streaming", "models"))
+
+
+def log_pyfunc(
+    model: PythonModel, *, packages: tuple[str, ...], requirements: tuple[str, ...] = ()
+) -> str:
+    """Log `model` as the active run's pyfunc model `model`, shipping the source of the repo
+    `packages` it unpickles from, with the shared runtime pins plus `requirements` (pip lines);
+    returns the model URI."""
     info = mlflow.pyfunc.log_model(
         name="model",
         python_model=model,
-        pip_requirements=[f"{p}=={version(p)}" for p in _RUNTIME],
-        code_paths=[str(files(package)) for package in ("common", "streaming", "models")],
+        pip_requirements=[*(f"{p}=={version(p)}" for p in _RUNTIME), *requirements],
+        code_paths=[str(files(package)) for package in packages],
     )
     uri: str = info.model_uri
     return uri

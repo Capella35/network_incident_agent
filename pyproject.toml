@@ -16,6 +16,10 @@ dependencies = [
     "pydantic>=2.9",
     "pyyaml>=6.0",
     "scikit-learn>=1.7",
+    # One XGBoost: the CPU-only build on Linux (the full wheel pulls a CUDA library of several
+    # hundred MB); macOS has only the full one and needs `brew install libomp`.
+    "xgboost==3.2.0 ; sys_platform == 'darwin'",
+    "xgboost-cpu==3.2.0 ; sys_platform == 'linux'",
 ]
 
 [dependency-groups]

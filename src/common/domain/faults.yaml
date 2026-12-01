@@ -28,6 +28,8 @@ faults:
     description: Demand exceeds a cell's or site's capacity; latency and drops rise
     root_levels: [Cell, Site]
     severities: [minor, major]
+    # More than one severity: chosen by the root's level (DECISIONS.md 2026-11-29).
+    severity_by_level: {Cell: minor, Site: major}
     team: ran_capacity
 
   config_push:
