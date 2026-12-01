@@ -83,6 +83,10 @@ Chosen and committed in `correlation.yaml`: **window 6, settle 6, weights 1/1/1*
 
 `make correlate-check ARGS="--day 2013-12-03"` on the rebuilt correlator `correlation/1-6ac0818d` (evidence lookback 36 intervals): replay run `correlate-check-2013-12-03-227b0904` (165,888 rows, 8 SYNTHETIC faults, 9 change events): **MATCH**, 1,464 alarms, 7 streamed = 7 offline incidents. Correlator 264 MiB of its 384 MiB cap after the run, no OOM, no restart.
 
+## Milestone 4 label parity (2026-11-30)
+
+`make correlate-check ARGS="--day 2013-12-03"` with the streaming correlator labeling (`correlation/1-6ac0818d`, `classifier/4` pinned at start): replay run `correlate-check-2013-12-03-9e138413` (165,888 rows, 8 SYNTHETIC faults, 9 change events, 10 SYNTHETIC field reports): **MATCH**, 1,464 alarms, 7 streamed = 7 offline incidents; labels (category, severity, team, label violations, classifier version), confidences (exact) and report text (4 of 7 incidents with a report) identical. Correlator with the classifier loaded: peak RSS 349 MiB of its 384 MiB cap, anonymous 227 MiB, 0 OOM. Not a quality number: it proves streamed labels equal the offline ones.
+
 ## Agent results
 
 | Date | Split | LLM model | Agent config | Questions | Correct % | Hallucinated-entity % | Constraint-violation % | Ruled-out accuracy % | Unverified % | Tokens used |

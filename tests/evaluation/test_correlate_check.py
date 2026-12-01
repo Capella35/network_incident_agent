@@ -1,17 +1,20 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from classification.label import Label
 from evaluation import correlate_check as cc
 from evaluation import detect_check
 
 SITE = {"node_id": "SITE-1", "score": 3.0, "signature": "site_power"}
 AGG = {"node_id": "AGG-1", "score": 2.0, "signature": None}
-A = cc.Incident(("ALM-1", "ALM-2"), (SITE, AGG), ())
+LABEL = Label("site_power", "major", "field_ops", 0.875, (), "classifier/4")
+A = cc.Incident(("ALM-1", "ALM-2"), (SITE, AGG), (), "power gone at the site", LABEL)
 
 
 def test_identical_sides_match() -> None:
@@ -19,26 +22,38 @@ def test_identical_sides_match() -> None:
 
 
 def test_every_kind_of_difference_is_named() -> None:
-    moved = cc.Incident(("ALM-1",), A.candidates, ())
-    rescored = cc.Incident(A.alarm_ids, ({**SITE, "score": 3.0000000001}, AGG), ())
-    flagged = cc.Incident(A.alarm_ids, A.candidates, ("evidence incomplete: 1 telemetry rows",))
+    moved = replace(A, alarm_ids=("ALM-1",))
+    rescored = replace(A, candidates=({**SITE, "score": 3.0000000001}, AGG))
+    flagged = replace(A, violations=("evidence incomplete: 1 telemetry rows",))
+    unreported = replace(A, reported_description=None)
+    surer = replace(A, label=replace(LABEL, confidence=0.8750000001))
     assert cc.compare(
-        {"INC-a": A, "INC-b": A, "INC-c": A, "INC-s": A},
-        {"INC-a": moved, "INC-b": rescored, "INC-c": flagged, "INC-o": A},
+        {"INC-a": A, "INC-b": A, "INC-c": A, "INC-d": A, "INC-e": A, "INC-s": A},
+        {
+            "INC-a": moved,
+            "INC-b": rescored,
+            "INC-c": flagged,
+            "INC-d": unreported,
+            "INC-e": surer,
+            "INC-o": A,
+        },
     ) == [
         "only streamed: INC-s",
         "only offline: INC-o",
         "INC-a: alarm_ids differ",
         "INC-b: candidates differ",  # exact: no tolerance on scores
         "INC-c: violations differ",
+        "INC-d: reported_description differ",
+        "INC-e: label differ",  # exact: no tolerance on the confidence either
     ]
 
 
 def test_render_states_the_verdict_and_the_counts() -> None:
-    ok = cc.Report(date(2013, 12, 3), "run-1", 757, 6, 6, [])
+    ok = cc.Report(date(2013, 12, 3), "run-1", 757, 6, 6, "classifier/4", [])
     assert "2013-12-03 (validation, SYNTHETIC faults): MATCH" in cc.render(ok)
-    assert "Incidents: streamed 6, offline 6." in cc.render(ok)
-    bad = cc.Report(date(2013, 12, 3), "run-1", 757, 6, 5, ["only streamed: INC-s"])
+    assert "Incidents: streamed 6, offline 6. Labeled by: classifier/4." in cc.render(ok)
+    bad = cc.Report(date(2013, 12, 3), "run-1", 757, 6, 5, None, ["only streamed: INC-s"])
+    assert "Labeled by: no classifier (unlabeled)." in cc.render(bad)
     assert "MISMATCH" in cc.render(bad) and "- only streamed: INC-s" in cc.render(bad)
 
 
@@ -82,8 +97,21 @@ class FakeConn:
 
 
 def test_streamed_alarm_ids_are_sorted_whatever_order_the_database_gives() -> None:
-    conn = FakeConn(("INC-a", ["ALM-2", "ALM-1"], [SITE, AGG], []))
+    row = ("INC-a", ["ALM-2", "ALM-1"], [SITE, AGG], [], A.reported_description)
+    labels = ("site_power", "major", "field_ops", 0.875, [], "classifier/4")
+    conn = FakeConn((*row, *labels))
     assert cc.streamed_incidents(conn, "run-1", "v") == {"INC-a": A}  # type: ignore[arg-type]
+    unlabeled = FakeConn((*row, *(None,) * 4, [], None))
+    got = cc.streamed_incidents(unlabeled, "run-1", "v")  # type: ignore[arg-type]
+    assert got == {"INC-a": replace(A, label=None)}
+
+
+def test_the_classifier_is_the_one_version_the_run_names() -> None:
+    assert cc.classifier_of({"INC-a": A, "INC-b": A}) == "classifier/4"
+    assert cc.classifier_of({"INC-a": replace(A, label=None)}) is None
+    assert cc.classifier_of({}) is None
+    with pytest.raises(detect_check.CheckError, match="labeled by"):
+        cc.classifier_of({"INC-a": A, "INC-b": replace(A, label=None)})
 
 
 @pytest.mark.parametrize(
@@ -99,4 +127,4 @@ def test_a_missing_or_other_correlator_version_is_refused(
 
 
 def test_no_alarms_correlate_to_no_incidents() -> None:
-    assert cc.offline_incidents(Path("no-data"), date(2013, 12, 3), [], None) == {}  # type: ignore[arg-type]
+    assert cc.offline_incidents(Path("no-data"), date(2013, 12, 3), [], None, None) == {}  # type: ignore[arg-type]

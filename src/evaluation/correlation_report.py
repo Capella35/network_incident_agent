@@ -400,7 +400,7 @@ def prepare(data_dir: Path) -> Prepared:
     if truth.fingerprint != schedule:
         raise ValueError("the ground truth changed while scoring: run again")
     inputs = context_for(data_dir, days, reference).inputs
-    detector = alarms.detector_version(tracking.MODEL, champion_version)
+    detector = alarms.model_version(tracking.MODEL, champion_version)
     return Prepared(
         champion_version=champion_version,
         fault_schedule=schedule,

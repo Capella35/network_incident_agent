@@ -48,7 +48,7 @@ from producer import data_prep
 log = logging.getLogger("models.classify")
 
 EXPERIMENT = "classifier-tuning"
-MODEL = "classifier"  # the registered model; `tracking.ALIAS` marks the champion
+MODEL = tracking.CLASSIFIER  # the registered model; `tracking.ALIAS` marks the champion
 
 
 class Range(FrozenModel):

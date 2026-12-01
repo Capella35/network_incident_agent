@@ -297,7 +297,9 @@ services:
       - model-cache:/models-cache
     deploy:
       resources:
-        limits: { memory: 384m }  # R1; Grafana gave 128 MiB (above)
+        # R1. 384 -> 448 MiB (M4 Step 5, the user's choice): with the classifier loaded the peak
+        # RSS was 349 MiB (91% of 384; anonymous 227 MiB, the rest shared libraries).
+        limits: { memory: 448m }
 
   # Milestone 2 step 9 (make detect-check): the parity check, one-off, in the detector image, so
   # the offline side runs the same code and libraries as the job. Reads data/ (read-only: the

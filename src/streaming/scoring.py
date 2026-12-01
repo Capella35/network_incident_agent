@@ -73,7 +73,7 @@ NO_ALARMS = pl.DataFrame(  # an `AlarmMessage` per row, `schema_version` aside
 @dataclass(frozen=True)
 class Scorer:
     """What `step` scores with: the champion's alarm rule and feature spec, and the version
-    alarms name (`alarms.detector_version`). No mlflow types: Spark workers unpickle it."""
+    alarms name (`alarms.model_version`). No mlflow types: Spark workers unpickle it."""
 
     detector: detectors.Detector
     threshold: float
@@ -85,7 +85,7 @@ class Scorer:
     def of(cls, champion: tracking.Champion, model: str) -> Scorer:
         """The scorer for a loaded champion package (`tracking.load_champion`) of `model`."""
         tuned = champion.package.tuned
-        version = alarms.detector_version(model, champion.version)
+        version = alarms.model_version(model, champion.version)
         return cls(tuned.detector, tuned.threshold, tuned.alarm, champion.package.spec, version)
 
     def alarms(self, frame: pl.DataFrame, run: str) -> pl.DataFrame:
@@ -96,7 +96,7 @@ class Scorer:
 
 def stamp(hits: pl.DataFrame, run: str, detector: str) -> pl.DataFrame:
     """`detectors.alarms` rows of replay run `run` as `NO_ALARMS`: with their deterministic
-    alarm IDs, the run, and the detector version (`detector`, `alarms.detector_version`). The
+    alarm IDs, the run, and the detector version (`detector`, `alarms.model_version`). The
     one place alarm rows become messages, streaming and offline alike."""
     ids = [
         alarms.alarm_id(run, cell, start, detector)

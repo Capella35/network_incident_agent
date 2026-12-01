@@ -292,9 +292,9 @@ def job_scorer(client: MlflowClient, checkpoint: Path, cache: Path) -> scoring.S
     pinned = job.pinned_version(checkpoint)
     if pinned is None:
         raise CheckError(f"no detector version pinned to {checkpoint}: start the job (make detect)")
-    model, version = alarms.registered_version(pinned)
+    model, version = alarms.parse_model_version(pinned)
     current = tracking.champion(client)
-    champion = "none" if current is None else alarms.detector_version(model, current.version)
+    champion = "none" if current is None else alarms.model_version(model, current.version)
     try:
         loaded = tracking.load_version(client, version, cache=cache)
     except (MlflowException, OSError, ValueError) as exc:

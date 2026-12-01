@@ -14,6 +14,15 @@ changes (`DECISIONS.md` 2026-11-29, M3 Step 7, the user's choice):
 - **evidence first:** an incident is ranked once `telemetry_raw` holds every row of its span
   (`rank.evidence_window`; the sink can lag), or after `evidence_wait_seconds` with the rows
   present, the gap recorded as a violation.
+**Labels (M4 Step 5):** each incident is labeled as it is written, by the classifier that was
+`classifier@champion` when the service started (pinned: the alias moving later changes nothing
+until a restart; none registered: incidents are written unlabeled). Its features come from the
+same evidence rows its ranking used, and its field reports (SYNTHETIC) from Postgres
+`field_reports`, attached by place and time (`common.reports.reports_for`); their text is stored
+as `reported_description`. The replay logs a run's reports before its telemetry, but a settled
+incident's attach window (`ATTACH_MARGIN` past its last alarm) has passed in data time when it
+is written (`settle` = 6 intervals = the margin); only one written unsettled at a run's finish
+may see a report stamped after the run's last interval, as offline labeling does.
 Grouping and ranking are `correlation.group` / `correlation.rank`, as offline
 (`correlation.pipeline`); evidence is read from Postgres `telemetry_raw` / `change_events` as
 `readonly`, against the fitted reference packaged with each incident's detector version.
@@ -44,11 +53,14 @@ from psycopg import sql
 from psycopg.types.json import Jsonb
 from pydantic import PositiveFloat, PositiveInt, ValidationError
 
+from classification.label import UNLABELED, Label, Labeled, Labeler, label
+from classification.model import ClassifierModel
 from common import alarms, kafka, process, telemetry
 from common.alarms import AlarmMessage
 from common.changes import ChangeEvent
 from common.db import DbConfigError, DbSettings, Role, insert_into
 from common.domain.loader import FrozenModel, read_config
+from common.reports import FieldReport
 from common.telemetry import INTERVAL
 from correlation import evidence
 from correlation.config import Settings, correlator_version, load_settings
@@ -107,6 +119,7 @@ class Store(Protocol):
         ...
 
     def changes(self, run: str) -> tuple[ChangeEvent, ...]: ...
+    def reports(self, run: str) -> tuple[FieldReport, ...]: ...
 
     def last_interval(self, run: str) -> datetime | None:
         """The run's latest telemetry interval stored."""
@@ -116,7 +129,7 @@ class Store(Protocol):
         """When the detector last scored rows (its latest heartbeat with rows)."""
         ...
 
-    def write(self, written: Sequence[Correlated]) -> None: ...
+    def write(self, written: Sequence[Labeled]) -> None: ...
     def heartbeat(self, beat: Heartbeat) -> None: ...
 
 
@@ -135,7 +148,8 @@ class RunState:
 
 class Correlator:
     """The service's state and decisions, without Kafka or Postgres (`Store`). `spec_of` maps a
-    detector version to its package's feature spec (fitted reference + feature config)."""
+    detector version to its package's feature spec (fitted reference + feature config);
+    `labeler` labels each incident written (None: written unlabeled)."""
 
     def __init__(
         self,
@@ -144,9 +158,11 @@ class Correlator:
         spec_of: Callable[[str], features.Spec],
         *,
         settings: Settings,
+        labeler: Labeler | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self.store, self.index, self.settings, self.clock = store, index, settings, clock
+        self.labeler = labeler
         self.version = correlator_version(settings)
         self.runs: dict[str, RunState] = {}
         self._spec_of = cache(spec_of)  # a version's package never changes
@@ -181,14 +197,14 @@ class Correlator:
             state.put(a)
         return state
 
-    def due(self, cfg: ServiceConfig) -> list[Correlated]:
-        """Rank and return what is final now: incidents settled at each run's watermark, and
+    def due(self, cfg: ServiceConfig) -> list[Labeled]:
+        """Rank, label and return what is final now: incidents settled at each run's watermark, and
         every incident of runs quiet (with the detector) for `idle_flush_seconds`, at their last
         telemetry interval. Written incidents' alarms leave the pending set."""
         now, idle = self.clock(), timedelta(seconds=cfg.idle_flush_seconds)
         busy = self.store.detector_busy_at()
         detector_idle = busy is None or now - busy >= idle
-        out: list[Correlated] = []
+        out: list[Labeled] = []
         for run, state in self.runs.items():
             if not state.pending:
                 continue
@@ -202,9 +218,9 @@ class Correlator:
 
     def _final(
         self, run: str, state: RunState, *, until: datetime, finish: bool, cfg: ServiceConfig
-    ) -> list[Correlated]:
-        """The incidents final at `until` (finishing the run: all of them), ranked. One whose
-        span lacks telemetry rows waits, up to `evidence_wait_seconds`."""
+    ) -> list[Labeled]:
+        """The incidents final at `until` (finishing the run: all of them), ranked and labeled.
+        One whose span lacks telemetry rows waits, up to `evidence_wait_seconds`."""
         known = [a for a in state.pending.values() if a.interval_start <= until]
         grouped = group(known, self.index, settings=self.settings, until=until) if known else []
         incidents = [inc for inc in grouped if inc.settled or finish]
@@ -220,30 +236,28 @@ class Correlator:
             seconds=cfg.evidence_wait_seconds
         )
         changes = self.store.changes(run)
-        out = []
+        ranked: list[tuple[Correlated, Inputs]] = []
         for inc, frame, gap in zip(incidents, frames, gaps, strict=True):
             if gap and not waited:
                 continue  # its evidence may still come
-            out.append(Correlated(inc, self._rank(inc, state, frame, changes, gap)))
-            for a in inc.alarm_ids:  # written: never regrouped
+            spec = self._spec_of(inc.detector_model_version)
+            ev = evidence.frame(frame, spec.reference, spec.config)
+            inputs = Inputs(self.index, ev, changes, self.settings)
+            ranked.append((Correlated(inc, self._rank(inc, state, inputs, gap)), inputs))
+        # Labeled before the state changes: a failed report read or prediction leaves the
+        # alarms pending, as Postgres has them.
+        labeled = label(ranked, self.store.reports(run), self.labeler) if ranked else []
+        for w in labeled:
+            for a in w.correlated.incident.alarm_ids:  # written: never regrouped
                 del state.pending[a]
                 state.written.add(a)
         if not any(gaps) or waited:
             state.waiting_since = None
-        return out
+        return labeled
 
-    def _rank(
-        self,
-        inc: Incident,
-        state: RunState,
-        frame: pl.DataFrame,
-        changes: tuple[ChangeEvent, ...],
-        gap: int,
-    ) -> Ranking:
-        spec = self._spec_of(inc.detector_model_version)
-        ev = evidence.frame(frame, spec.reference, spec.config)
+    def _rank(self, inc: Incident, state: RunState, inputs: Inputs, gap: int) -> Ranking:
         members = [state.pending[a] for a in inc.alarm_ids]
-        ranking = rank(inc, members, Inputs(self.index, ev, changes, self.settings))
+        ranking = rank(inc, members, inputs)
         if not gap:
             return ranking
         note = f"evidence incomplete: {gap} telemetry rows of the incident's span missing"
@@ -251,6 +265,17 @@ class Correlator:
 
     def pending(self) -> int:
         return sum(len(s.pending) for s in self.runs.values())
+
+
+def load_labeler(client: Any, version: str, *, cache: Path) -> Labeler:
+    """Registered classifier version `version`, from its local copy under `cache`
+    (`tracking.load_python_model`). Raises ValueError if it is not a classifier."""
+    from models import tracking
+
+    model = tracking.load_python_model(client, tracking.CLASSIFIER, version, cache=cache)
+    if not isinstance(model, ClassifierModel):
+        raise ValueError(f"{tracking.CLASSIFIER} version {version} is not a fault classifier")
+    return Labeler(model.classifier, alarms.model_version(tracking.CLASSIFIER, version))
 
 
 def _missing(rows: pl.DataFrame, w: EvidenceWindow) -> int:
@@ -330,7 +355,7 @@ _ALARM_COLUMNS = tuple(f for f in AlarmMessage.model_fields if f != "schema_vers
 _INCIDENT_COLUMNS = (
     "incident_id", "replay_run_id", "opened_at", "updated_at", "settled", "affected_cells",
     "root_node_id", "root_node_level", "root_candidates", "constraint_violations",
-    "detector_model_version", "correlator_version",
+    "detector_model_version", "correlator_version", "reported_description", *Label.STORED,
 )  # fmt: skip
 _UPSERT_INCIDENT = insert_into("incidents", _INCIDENT_COLUMNS) + sql.SQL(
     " ON CONFLICT (incident_id) DO NOTHING"  # deterministic and written once: a re-run
@@ -399,6 +424,14 @@ class PgStore:
         )
         return tuple(ChangeEvent(*r) for r in rows)
 
+    def reports(self, run: str) -> tuple[FieldReport, ...]:
+        rows = self.reader.execute(
+            "SELECT report_id, site_id, reported_at, text FROM field_reports "
+            "WHERE replay_run_id = %s",
+            (run,),
+        )
+        return tuple(FieldReport(*r) for r in rows)
+
     def last_interval(self, run: str) -> datetime | None:
         row = self.reader.execute(
             "SELECT max(interval_start) FROM telemetry_raw WHERE replay_run_id = %s", (run,)
@@ -411,11 +444,11 @@ class PgStore:
         ).fetchone()
         return row[0]  # type: ignore[no-any-return]
 
-    def write(self, written: Sequence[Correlated]) -> None:
+    def write(self, written: Sequence[Labeled]) -> None:
         with self.writer.transaction():
-            for c in written:
-                i = c.incident
-                self.writer.execute(_UPSERT_INCIDENT, _incident_row(c))
+            for w in written:
+                i = w.correlated.incident
+                self.writer.execute(_UPSERT_INCIDENT, _incident_row(w))
                 for alarm_id in i.alarm_ids:
                     self.writer.execute(
                         _INSERT_LINK, (i.incident_id, i.correlator_version, alarm_id)
@@ -425,9 +458,9 @@ class PgStore:
         self.writer.execute(_INSERT_HEARTBEAT, astuple(beat))
 
 
-def _incident_row(c: Correlated) -> tuple[Any, ...]:
-    """`_INCIDENT_COLUMNS` of an incident and its ranking."""
-    i, r = c.incident, c.ranking
+def _incident_row(w: Labeled) -> tuple[Any, ...]:
+    """`_INCIDENT_COLUMNS` of an incident, its ranking and labels."""
+    i, r = w.correlated.incident, w.correlated.ranking
     return (
         i.incident_id,
         i.replay_run_id,
@@ -441,6 +474,8 @@ def _incident_row(c: Correlated) -> tuple[Any, ...]:
         list(r.violations),
         i.detector_model_version,
         i.correlator_version,
+        w.reported_description,
+        *(UNLABELED if w.label is None else w.label.row()),
     )
 
 
@@ -474,7 +509,7 @@ def main(argv: list[str] | None = None) -> int:
     stop = process.stop_on_signals(log)
 
     def spec_of(detector: str) -> features.Spec:
-        _model, version = alarms.registered_version(detector)
+        _model, version = alarms.parse_model_version(detector)
         return tracking.load_version(MlflowClient(), version, cache=Path(MODEL_CACHE)).package.spec
 
     extra: dict[str, str | int | bool] = {"client.id": GROUP_ID, "auto.offset.reset": "earliest"}
@@ -483,12 +518,30 @@ def main(argv: list[str] | None = None) -> int:
     with reader_settings.connect() as reader, writer_settings.connect() as writer:
         reader.autocommit = writer.autocommit = True  # every read sees the latest rows
         correlator = Correlator(
-            PgStore(reader, writer), load_index(reader), spec_of, settings=load_settings()
+            PgStore(reader, writer),
+            load_index(reader),
+            spec_of,
+            settings=load_settings(),
+            labeler=_champion_labeler(MlflowClient()),
         )
         log.info("correlating with %s; %d alarms pending", correlator.version, correlator.rebuild())
         beats = serve(consumer, correlator, load_service_config(), stop=stop)
     log.info("stopped after %d heartbeats", beats)
     return 0
+
+
+def _champion_labeler(client: Any) -> Labeler | None:
+    """The classifier `classifier@champion` points to now, pinned; None (logged) if none."""
+    from models import tracking
+
+    current = tracking.champion(client, tracking.CLASSIFIER)
+    if current is None:
+        model = f"{tracking.CLASSIFIER}@{tracking.ALIAS}"
+        log.warning("no %s: incidents are written unlabeled", model)
+        return None
+    labeler = load_labeler(client, str(current.version), cache=Path(MODEL_CACHE))
+    log.info("labeling with %s", labeler.version)
+    return labeler
 
 
 if __name__ == "__main__":

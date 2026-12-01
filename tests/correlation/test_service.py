@@ -4,19 +4,30 @@ clock (milestone 3, step 7). Alarms and `t(i)`: `tests/correlation/conftest.py`.
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
 
+import mlflow
 import polars as pl
+import pytest
+from mlflow import MlflowClient
+from mlflow.pyfunc.model import PythonModel
 
+from classification.label import Labeled, Labeler, label
+from classification.model import ClassifierModel
 from common.alarms import AlarmMessage
 from common.changes import ChangeEvent
+from common.reports import FieldReport
 from common.telemetry import INTERVAL, ROW_SCHEMA, TRAFFIC_FIELDS
 from correlation import evidence
 from correlation import service as svc
-from correlation.pipeline import Correlated, correlate
+from correlation.pipeline import correlate
 from correlation.rank import EvidenceWindow, Inputs
+from models import tracking
 from streaming import features
+from tests.classification.conftest import PARAMS, fitted, frame, row
 from tests.correlation.conftest import SETTINGS, alarm, t
 from tests.factories import INDEX, flat_baseline
 from tests.fakes import FakeConsumer, FakeKafkaMessage
@@ -55,7 +66,7 @@ def rows(start: datetime, end: datetime, cells: Sequence[str] = CELLS) -> pl.Dat
 @dataclass
 class FakeStore:
     alarms: list[AlarmMessage] = field(default_factory=list)  # Postgres `alarms`
-    written: list[Correlated] = field(default_factory=list)
+    written: list[Labeled] = field(default_factory=list)
     beats: list[svc.Heartbeat] = field(default_factory=list)
     busy_at: datetime | None = None
     last: datetime | None = None
@@ -63,9 +74,10 @@ class FakeStore:
     lagging_cells: set[str] = field(default_factory=set)  # ... of these cells only
     unstored: set[str] = field(default_factory=set)  # consumed, not yet in Postgres `alarms`
     events: list[str] = field(default_factory=list)
+    field_reports: list[FieldReport] = field(default_factory=list)
 
     def _done(self) -> set[str]:
-        return {a for w in self.written for a in w.incident.alarm_ids}
+        return {a for w in self.written for a in w.correlated.incident.alarm_ids}
 
     def open_runs(self, version: str) -> list[str]:
         return sorted({a.replay_run_id for a in self.alarms if a.alarm_id not in self._done()})
@@ -89,13 +101,16 @@ class FakeStore:
     def changes(self, run: str) -> tuple[ChangeEvent, ...]:
         return ()
 
+    def reports(self, run: str) -> tuple[FieldReport, ...]:
+        return tuple(self.field_reports)
+
     def last_interval(self, run: str) -> datetime | None:
         return self.last
 
     def detector_busy_at(self) -> datetime | None:
         return self.busy_at
 
-    def write(self, written: Sequence[Correlated]) -> None:
+    def write(self, written: Sequence[Labeled]) -> None:
         self.events.append("write")
         self.written += written
 
@@ -114,8 +129,14 @@ class Clock:
         self.now += timedelta(seconds=seconds)
 
 
-def _correlator(store: FakeStore, clock: Clock) -> svc.Correlator:
-    return svc.Correlator(store, INDEX, lambda _d: SPEC, settings=SETTINGS, clock=clock)
+def _correlator(store: FakeStore, clock: Clock, labeler: Labeler | None = None) -> svc.Correlator:
+    return svc.Correlator(
+        store, INDEX, lambda _d: SPEC, settings=SETTINGS, labeler=labeler, clock=clock
+    )
+
+
+def _labeler() -> Labeler:
+    return Labeler(fitted(replace(PARAMS, no_fault_below=0.0)), "classifier/9")
 
 
 def test_an_incident_is_written_once_settled_at_the_watermark() -> None:
@@ -126,7 +147,7 @@ def test_an_incident_is_written_once_settled_at_the_watermark() -> None:
     assert c.due(CFG) == []  # latest t(2) - 10 intervals: nothing settled yet
     c.add([alarm("CELL-3-1", 20)])  # watermark t(10): the first incident ended t(2), settle 6
     (w,) = c.due(CFG)
-    assert w.incident.affected_cells == ("CELL-1-1",) and w.incident.settled
+    assert w.correlated.incident.affected_cells == ("CELL-1-1",) and w.correlated.incident.settled
     assert c.pending() == 1  # the CELL-3-1 alarm waits
     assert c.due(CFG) == []  # written once
 
@@ -138,7 +159,8 @@ def test_a_quiet_run_is_finished_and_a_later_alarm_starts_a_new_incident() -> No
     store.last = t(12)  # telemetry reached t(12): the t(9) incident is not settled there
     clock.advance(61)
     finished = c.due(CFG)
-    assert [(w.incident.affected_cells, w.incident.settled) for w in finished] == [
+    incidents = [w.correlated.incident for w in finished]
+    assert [(i.affected_cells, i.settled) for i in incidents] == [
         (("CELL-1-1",), True),
         (("CELL-3-1",), False),  # written anyway: the run is finished
     ]
@@ -147,8 +169,8 @@ def test_a_quiet_run_is_finished_and_a_later_alarm_starts_a_new_incident() -> No
     c.add([alarm("CELL-3-1", 10)])  # resumed: never regroups a written incident
     clock.advance(61)
     (again,) = c.due(CFG)
-    assert again.incident.alarm_ids == (alarm("CELL-3-1", 10).alarm_id,)
-    assert again.incident.incident_id != finished[1].incident.incident_id
+    assert again.correlated.incident.alarm_ids == (alarm("CELL-3-1", 10).alarm_id,)
+    assert again.correlated.incident.incident_id != incidents[1].incident_id
 
 
 def test_an_incident_waits_for_its_evidence_then_records_the_gap() -> None:
@@ -161,7 +183,7 @@ def test_an_incident_waits_for_its_evidence_then_records_the_gap() -> None:
     assert c.pending() == 1
     clock.advance(CFG.evidence_wait_seconds)  # it never comes
     (w,) = c.due(CFG)
-    assert w.ranking.violations[-1].startswith("evidence incomplete: 1 telemetry rows")
+    assert w.correlated.ranking.violations[-1].startswith("evidence incomplete: 1 telemetry rows")
 
 
 def test_a_complete_incident_is_not_held_back_by_an_incomplete_one() -> None:
@@ -171,7 +193,7 @@ def test_a_complete_incident_is_not_held_back_by_an_incomplete_one() -> None:
     store.last, store.lagging_cells = t(1), {"CELL-3-1"}  # only AGG-2's evidence is late
     clock.advance(61)
     (w,) = c.due(CFG)
-    assert w.incident.aggregation_node == "AGG-1"
+    assert w.correlated.incident.aggregation_node == "AGG-1"
     assert c.pending() == 1  # the AGG-2 incident waits
 
 
@@ -200,6 +222,9 @@ def test_a_restart_rebuilds_every_open_run_and_drops_written_alarms() -> None:
 
 
 def test_streamed_incidents_equal_the_offline_correlation_of_the_same_alarms() -> None:
+    """Grouping, ranking, report text and labels (M4 Step 5): the streamed incidents, each
+    with its own evidence rows, equal the offline ones labeled through
+    `classification.label.label`."""
     cells_at = [
         ("CELL-1-1", 0),
         ("CELL-1-2", 1),
@@ -208,16 +233,32 @@ def test_streamed_incidents_equal_the_offline_correlation_of_the_same_alarms() -
         ("CELL-2-1", 31),
     ]
     batch = [alarm(cell, i) for cell, i in cells_at]
-    store, clock = FakeStore(), Clock()
-    c = _correlator(store, clock)
+    report = FieldReport("RPT-1", INDEX.parent("CELL-1-1"), t(1), "site down since morning")
+    store, clock, labeler = FakeStore(field_reports=[report]), Clock(), _labeler()
+    c = _correlator(store, clock, labeler)
     for a in reversed(batch):  # out of order, one at a time
         c.add([a])
     store.last = t(40)
     clock.advance(61)
     streamed = c.due(CFG)
     everything = evidence.frame(rows(t(-20), t(40)), SPEC.reference, SPEC.config)
-    offline = correlate(batch, Inputs(INDEX, everything, (), SETTINGS), until=t(40))
-    assert streamed == offline  # same incidents (IDs, membership) and the same rankings
+    inputs = Inputs(INDEX, everything, (), SETTINGS)
+    offline = correlate(batch, inputs, until=t(40))
+    assert [w.correlated for w in streamed] == offline  # the same incidents and rankings
+    assert streamed == label([(o, inputs) for o in offline], [report], labeler)
+    assert [w.reported_description for w in streamed] == [report.text, None, None]
+    versions = {None if w.label is None else w.label.classifier_version for w in streamed}
+    assert versions == {"classifier/9"}
+
+
+def test_without_a_classifier_incidents_are_written_unlabeled() -> None:
+    store, clock = FakeStore(), Clock()
+    c = _correlator(store, clock)
+    c.add([alarm("CELL-1-1", 0)])
+    store.last = t(1)
+    clock.advance(61)
+    (w,) = c.due(CFG)
+    assert (w.label, w.reported_description) == (None, None)
 
 
 def test_serve_writes_beats_then_commits() -> None:
@@ -294,3 +335,33 @@ def test_invalid_messages_are_skipped() -> None:
 
 def test_the_shipped_service_config_loads() -> None:
     assert svc.load_service_config().lateness_intervals >= 1
+
+
+class NotAClassifier(PythonModel):
+    def predict(self, context: Any, model_input: list[str], params: Any = None) -> list[str]:
+        return model_input
+
+
+def _register(model: PythonModel) -> str:
+    """Log `model` and register it as the classifier's champion; returns its version."""
+    with mlflow.start_run():
+        uri = tracking.log_pyfunc(model, packages=("common", "classification"))
+    current = tracking.champion(MlflowClient(), tracking.CLASSIFIER)
+    replaces = None if current is None else str(current.version)
+    return tracking.register(MlflowClient(), tracking.CLASSIFIER, uri, {}, replaces=replaces)
+
+
+def test_the_champion_classifier_is_loaded_pinned_or_none(
+    local_mlflow: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(svc, "MODEL_CACHE", str(tmp_path / "cache"))
+    client = MlflowClient()
+    assert svc._champion_labeler(client) is None  # none registered: written unlabeled
+    version = _register(ClassifierModel(fitted()))
+    labeler = svc._champion_labeler(client)
+    assert labeler is not None and labeler.version == f"classifier/{version}"
+    rows = frame([row("I", "backhaul")])
+    assert labeler.classifier.predict(rows).equals(fitted().predict(rows))
+    other = _register(NotAClassifier())
+    with pytest.raises(ValueError, match="not a fault classifier"):
+        svc.load_labeler(client, other, cache=tmp_path / "cache")

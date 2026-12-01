@@ -31,8 +31,9 @@ def test_alarm_id_is_deterministic_and_changes_with_every_part() -> None:
     assert len(others) == 4
 
 
-def test_detector_version_names_model_and_version() -> None:
-    assert alarms.detector_version("detector", "3") == "detector/3"
+def test_a_model_version_name_round_trips() -> None:
+    assert alarms.model_version("detector", "3") == "detector/3"
+    assert alarms.parse_model_version("classifier/4") == ("classifier", "4")
 
 
 def test_message_round_trips_as_json() -> None:
