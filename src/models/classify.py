@@ -34,10 +34,11 @@ from mlflow import MlflowClient
 from mlflow.entities.model_registry import ModelVersion
 from pydantic import NonNegativeInt, PositiveFloat, model_validator
 
-from classification import model
+from classification import features, model
 from common import splits
 from common.domain import load_domain
 from common.domain.loader import FrozenModel, read_config
+from correlation.config import correlator_version, load_settings
 from evaluation import labels
 from models import cli, tracking, tune
 from models.cli import REFUSED, Verdict
@@ -116,11 +117,15 @@ def gate(candidate: labels.Mislabels, baseline: labels.Mislabels, incumbent: int
 
 
 # Where a classifier was scored: two versions compare only if these tags match.
+# The correlator version covers the signatures and settings the features were ranked with;
+# the features revision, what the features mean.
 _SCORED_ON = (
     "data_snapshot",
     "fault_schedule_fingerprint",
     "train_fault_schedule",
     "detector_version",
+    "correlator_version",
+    "features_revision",
 )
 _MISLABELS = "validation.mislabels"
 
@@ -187,6 +192,8 @@ def _training_frames(data_dir: Path) -> tuple[labels.Labeled, labels.Labeled, di
         **tracking.validation_tags(data_prep.snapshot(data_dir, days), validation.fault_schedule),
         "train_fault_schedule": train.fault_schedule,
         "detector_version": validation.champion_version,
+        "correlator_version": correlator_version(load_settings()),
+        "features_revision": str(features.REVISION),
         "synthetic_reports": "yes",
     }
     return train, validation, tags

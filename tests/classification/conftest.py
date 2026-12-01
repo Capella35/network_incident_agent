@@ -30,6 +30,7 @@ def row(key: str, fault: str | None = None, **values: Any) -> dict[str, Any]:
         col.REPORT_TEXT: "",
         col.ROOT_LEVEL: "Cell",
         col.ROOT_SIGNATURE: None,
+        col.CHANGE_SEEN: False,
     }
     if fault is not None:
         level, words = PLANTED[fault]
@@ -42,7 +43,7 @@ def row(key: str, fault: str | None = None, **values: Any) -> dict[str, Any]:
             col.N_REPORTS: 1.0,
         }
         if fault == "config_push":
-            out[col.MINUTES_SINCE_CHANGE] = 10.0
+            out |= {col.MINUTES_SINCE_CHANGE: 10.0, col.CHANGE_SEEN: True}
     return out | values
 
 

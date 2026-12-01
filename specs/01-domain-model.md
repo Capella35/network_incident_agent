@@ -76,7 +76,7 @@ Each fault type has a **signature**: a set of predicates over the topology and K
 | `site_power` | Site | ≥ 90% of a site's cells drop to < 5% of baseline within 1 interval of each other | major | Field Ops |
 | `backhaul` | AggregationNode | ≥ 70% of sites under one aggregation node alarm within 2 intervals; sites under other aggregation nodes normal | critical | Transport |
 | `congestion` | Cell / Site | `load_ratio` > 0.9 and `latency_ms` or `drop_rate` above baseline; traffic *not* dropping | minor–major | RAN Capacity |
-| `config_push` | Site(s) | gradual degradation (slope over ≥ 3 intervals) starting within 2 intervals after a ChangeEvent on the same site(s) | major | Core/Config |
+| `config_push` | Site(s) | gradual degradation (slope over ≥ 3 intervals) starting within 2 intervals after a ChangeEvent on the same site(s); the first alarm may come up to 36 intervals after the change (a gradual fault alarms partway down) | major | Core/Config |
 | `no_fault` | — | none of the above hold (e.g., holiday traffic patterns) | — | — |
 
 **Consistency constraints** (checked in code on every incident and every agent answer):
