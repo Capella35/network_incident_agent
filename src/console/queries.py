@@ -11,8 +11,8 @@ from datetime import timedelta
 from typing import Any
 
 import polars as pl
-from psycopg.rows import dict_row
 
+from common.db import dict_rows
 from correlation import evidence
 from correlation.rank import evidence_lookback
 from streaming import features
@@ -22,16 +22,11 @@ EVIDENCE_AFTER = timedelta(hours=1)
 EVIDENCE_COLUMNS = ("traffic_ratio", "load_vs_baseline")  # charted, one line per cell
 
 
-def _rows(conn: Any, query: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
-    with conn.cursor(row_factory=dict_row) as cur:
-        return list(cur.execute(query, params).fetchall())
-
-
 def runs(conn: Any) -> list[tuple[str, str]]:
     """(replay run, correlator version) pairs with incidents, the latest stored first. A run
     correlated again under a new version keeps the old version's incidents (the same alarms in
     other incidents), so the console shows one version's incidents at a time."""
-    rows = _rows(
+    rows = dict_rows(
         conn,
         "SELECT replay_run_id, correlator_version FROM incidents "
         "GROUP BY replay_run_id, correlator_version ORDER BY max(stored_at) DESC",
@@ -42,7 +37,7 @@ def runs(conn: Any) -> list[tuple[str, str]]:
 def incidents(conn: Any, run: str, correlator: str) -> list[dict[str, Any]]:
     """The incidents correlator version `correlator` made of run `run`, in opening order:
     status, labels and root."""
-    return _rows(
+    return dict_rows(
         conn,
         "SELECT incident_id, status, opened_at, cardinality(affected_cells) AS cells, "
         "fault_category, severity, owning_team, classifier_confidence, label_violations, "
@@ -54,13 +49,13 @@ def incidents(conn: Any, run: str, correlator: str) -> list[dict[str, Any]]:
 
 def incident(conn: Any, incident_id: str) -> dict[str, Any] | None:
     """Every stored field of one incident; None if there is no such incident."""
-    rows = _rows(conn, "SELECT * FROM incidents WHERE incident_id = %s", (incident_id,))
+    rows = dict_rows(conn, "SELECT * FROM incidents WHERE incident_id = %s", (incident_id,))
     return rows[0] if rows else None
 
 
 def alarms(conn: Any, incident_id: str) -> list[dict[str, Any]]:
     """The incident's alarms in time order (cell, interval, score, KPIs that fired)."""
-    return _rows(
+    return dict_rows(
         conn,
         "SELECT a.cell_id, a.interval_start, a.score, a.kpis FROM incident_alarms ia "
         "JOIN alarms a USING (alarm_id) WHERE ia.incident_id = %s "
@@ -71,7 +66,7 @@ def alarms(conn: Any, incident_id: str) -> list[dict[str, Any]]:
 
 def audit(conn: Any, incident_id: str) -> list[dict[str, Any]]:
     """The incident's human actions, oldest first."""
-    return _rows(
+    return dict_rows(
         conn,
         "SELECT at, actor, action, from_status, to_status, details FROM incident_audit "
         "WHERE incident_id = %s ORDER BY at, event_id",

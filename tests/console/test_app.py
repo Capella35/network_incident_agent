@@ -142,6 +142,31 @@ def test_nobody_gets_in_with_a_wrong_password(store: Store) -> None:
     assert not at.dataframe  # no incident shown
 
 
+def test_no_database_and_no_action_before_a_login(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A1's console half: without a logged-in operator the page opens no connection at all."""
+
+    def refuse(_self: DbSettings) -> Store:
+        raise AssertionError("connected before a login")
+
+    monkeypatch.setattr(DbSettings, "connect", refuse)
+    for at in (AppTest.from_file(APP, default_timeout=30).run(), _logged_in(PASSWORD + "!")):
+        assert not at.exception
+        assert [b.label for b in at.button] == ["Log in"]
+
+
+def test_viewing_an_incident_and_its_draft_slot_writes_nothing(store: Store) -> None:
+    """A5: the page, the agent's draft slot included, changes no incident field; only an
+    operator's action writes (`console.actions`)."""
+    at = _logged_in()
+    assert "Agent draft" in [h.value for h in at.subheader]
+    assert any("never changes labels or the root" in c.value for c in at.caption)
+    at.run()  # a rerun reads again
+    assert store.written == []
+    assert store.status == LIFE.initial
+
+
 def test_an_operator_sees_the_incident_and_approves_it(store: Store) -> None:
     at = _logged_in()
     assert not at.exception
@@ -162,7 +187,7 @@ def test_a_correction_from_the_form_is_stored_in_the_operators_name(store: Store
     at.text_input[-1].input("checked on site")
     _button(at, "Correct").click().run()
     assert not at.error
-    correcting = next(n for n, a in LIFE.actions.items() if a.corrects)
+    (correcting,) = LIFE.correcting()
     (audit,) = store.audit()
     assert audit[1:3] == ("anna", correcting)
     assert audit[5].obj["correction"]["note"] == "checked on site"
