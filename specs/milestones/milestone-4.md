@@ -67,7 +67,8 @@ As in Milestones 2 and 3, **offline first, streaming second**. Labeled incidents
 - `make classification-report`: the champion classifier vs the signature baseline on the validation weeks (unseen templates): mislabel rate overall and per category, constraint-violation rate, confusion matrix; one MLflow run in `detector-evaluation`; `evals/results-log.md`.
 - **Done when:** the report is generated from MLflow-tracked runs and recorded.
 
-### Step 9 — Dashboard and close-out (~1 h)
+### Step 9 — Dashboard and close-out (~2 h)
+- Console hardening (the user's choices, 2026-12-01): the pages read over a `readonly` connection and only `console.actions.act` gets the `console_writer` one, so A5 holds in the database (the console's env gets `READONLY_PASSWORD`; test: the page's reads never use the writer); a correction's root may be a ranked candidate or a node of the incident's own topology (its cells, their sites and every ancestor up to the core; still checked against the fault's root levels; tests for a node outside it refused).
 - Generated Grafana panels for labels and human actions (`common.grafana`); re-check R1 (with the console), R3, S1, S4, S5, A5, Rule 6; the (M4) markers in `specs/05-classification.md` and `specs/07-human-gate.md` resolved; README; `DECISIONS.md`; handoff → Milestone 5.
 
 ### Decisions (the first four chosen by the user 2026-11-29; the fifth follows from the first)
