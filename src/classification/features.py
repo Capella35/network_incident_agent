@@ -16,16 +16,18 @@ when it ranks an incident, so streamed and offline features agree. Columns (name
 - KPI deltas over the incident's cells and span: `min_traffic_ratio`, `median_traffic_ratio`,
   `max_load_ratio`, `max_load_vs_baseline`;
 - onset shape: `onset_traffic_drop` and `onset_load_rise`, the mean at the first alarm's
-  interval against the mean over the lookback before it (sudden faults jump, gradual ones
-  were already moving);
-- `minutes_since_change`: from the last change event on the incident's sites within the
-  evidence window's lookback, at or before its first alarm; null if none (a change further
-  back is outside what streaming holds, like the rows);
+  interval against the mean over `rank.onset_lookback()` before it (sudden faults jump, gradual
+  ones were already moving);
+- `minutes_since_change`: from the last change event on the incident's sites that the
+  degradation-after-change signature accepts (a decline follows it, within the evidence
+  lookback, at or before the first alarm: `rank.changes_with_decline`); null if none. A harmless
+  change (the injector's decoys) does not count, however close (DECISIONS.md 2026-11-30);
 - `n_reports`, `report_text`: the field reports attached by place and time
   (`common.reports.reports_for`), texts joined in time order; TF-IDF is fitted in training.
 Not features, kept for the label's constraint check and the signature-only baseline (step 4):
 `root_level` and `root_signature`, the top candidate's level and best-matching signature (null
-if none matches).
+if none matches), and `change_seen`: any change on the incident's sites within the evidence
+lookback, at or before its first alarm.
 Statistics leave out data-gap rows (null traffic ratio), and are null when none is left.
 """
 
@@ -37,6 +39,7 @@ from typing import Any
 import polars as pl
 
 from classification.columns import (
+    CHANGE_SEEN,
     KEY,
     MINUTES_SINCE_CHANGE,
     N_REPORTS,
@@ -51,7 +54,19 @@ from common.domain import load_domain
 from common.reports import FieldReport, reports_for
 from common.telemetry import INTERVAL
 from correlation.pipeline import Correlated
-from correlation.rank import EvidenceWindow, Inputs, evidence_window
+from correlation.rank import (
+    EvidenceWindow,
+    Inputs,
+    changes_with_decline,
+    evidence_window,
+    onset_lookback,
+)
+
+# Bump when a feature's meaning changes, so classifiers scored on other features are never
+# compared (`models.classify`). 2 (2026-11-30): `minutes_since_change` counts only a change
+# followed by a decline; the onset shape keeps its span (`rank.onset_lookback`) while the
+# evidence lookback grew.
+REVISION = 2
 
 
 def incident_features(
@@ -70,7 +85,8 @@ def incident_features(
         "n_sites": len(sites),
         "duration_intervals": (incident.updated_at - incident.opened_at) // INTERVAL + 1,
         **_kpi_deltas(c, inputs, window),
-        MINUTES_SINCE_CHANGE: _minutes_since_change(inputs, sites, window),
+        MINUTES_SINCE_CHANGE: _minutes_since_change(c, inputs),
+        CHANGE_SEEN: _change_seen(inputs, sites, window),
         N_REPORTS: len(attached),
         REPORT_TEXT: "\n".join(r.text for r in attached),
         **{f"root_is_{level}": float(c.ranking.root.level == level) for level in levels()},
@@ -98,7 +114,8 @@ def _matches(c: Correlated) -> dict[str, float]:
 
 def _kpi_deltas(c: Correlated, inputs: Inputs, window: EvidenceWindow) -> dict[str, Any]:
     at = pl.col("interval_start")
-    span, before, onset = at >= window.span_start, at < window.span_start, at == window.span_start
+    span, onset = at >= window.span_start, at == window.span_start
+    before = at.is_between(window.span_start - onset_lookback(), window.span_start, closed="left")
 
     def kpi(column: str, where: pl.Expr) -> pl.Expr:
         return pl.col(column).filter(where, pl.col("traffic_ratio").is_not_null())  # no gaps
@@ -120,13 +137,17 @@ def _kpi_deltas(c: Correlated, inputs: Inputs, window: EvidenceWindow) -> dict[s
     ).row(0, named=True)
 
 
-def _minutes_since_change(
-    inputs: Inputs, sites: Sequence[str], window: EvidenceWindow
-) -> float | None:
-    opened, start = window.span_start, window.start
-    before = [
-        e.applied_at
+def _minutes_since_change(c: Correlated, inputs: Inputs) -> float | None:
+    if changes := changes_with_decline(c.incident, inputs):
+        latest = max(e.applied_at for e in changes)
+        return (c.incident.opened_at - latest).total_seconds() / 60
+    return None
+
+
+def _change_seen(inputs: Inputs, sites: Sequence[str], window: EvidenceWindow) -> bool:
+    """A change on the incident's sites within the evidence lookback, at or before its first
+    alarm, followed by a decline or not: what the `config_push` constraint asks for."""
+    return any(
+        e.site_id in sites and window.start <= e.applied_at <= window.span_start
         for e in inputs.changes
-        if e.site_id in sites and start <= e.applied_at <= opened
-    ]
-    return (opened - max(before)).total_seconds() / 60 if before else None
+    )

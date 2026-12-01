@@ -20,6 +20,29 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-11-30 — Milestone 4: config_push signature window (follow-up to step 4)
+
+**What was built (branch `m4/config-push-window`, from `m4/step-4-classifier`):**
+- Diagnosis: the config_push signature never matched (0/16 training, 0/5 validation). The injector logs the change 1–2 intervals before onset and ramps over 3–6; the champion detector first alarms on these gradual faults 6–36 intervals after onset; the signature looked for the change only lead + slope = 5 intervals before the first alarm. Read from the change, the decline is there on 16/23 training and 7/9 validation faults.
+- `fault_signatures.yaml`: `alarm_lag_max_intervals: 36` (the training weeks' longest lag); `rank._degradation_after_change` searches that far; `evidence_lookback()` follows; `rank.onset_lookback()` keeps the old 5 for the classifier's onset shape; `rank.changes_with_decline` shares the signature's test (rows sorted per call, not the frame).
+- `correlator_version` covers the signatures' predicates and thresholds (it covered only `correlation.yaml`): `correlation/1-5f660d48` → `1-6ac0818d`.
+- `classification.features`: `minutes_since_change` from a change followed by a decline only (decoys pulled 2 site_power incidents to config_push); new `change_seen` flag for the config_push constraint; `REVISION = 2`. `models.classify` compares champions only under the same correlator version and features revision.
+
+**Tests run and results:**
+- `make check`: 718 passed + 1 skipped, 90.92% coverage. New: long-lag rank test (found at the limit, not beyond), version changes with a threshold, decoy change not counted, change without a clean decline meets the constraint.
+- `make correlation-report` (run bd9bf45b, correlator `1-6ac0818d`): unchanged, 58 incidents, root #1 94.7% (36/38), 0.29 false incidents/day.
+- Signature now matches config_push 5/5 validation, 11/16 training; fires on 1/72 other training incidents, 0/53 validation.
+- `make classify` (study 02e7aa55): **6/58 (10.3%)** vs the signature baseline's 11/58 (was 16/58) → `classifier` v4. Per category: cell_outage 0/16, site_power 1/24, backhaul 0/8, config_push 0/5 (was 3/5), congestion 1/1, no_fault 4/4. Peak 1,353 MiB of 1,536.
+- `make correlate-check ARGS="--day 2013-12-03"` on the rebuilt correlator `1-6ac0818d`: **MATCH**, 1,464 alarms, 7 = 7 incidents (run `correlate-check-2013-12-03-227b0904`); correlator 264 of 384 MiB after the run, no OOM. Detector, correlator and sink stopped afterwards.
+- Reviewed: `/code-review` medium (3 important fixed: constraint on `change_seen`, onset span pinned, decoy rate measured; 5 nits fixed: hash ranking fields only, per-call sort, dedup, test lag from config, memory note). `/simplify` not run separately (small diff, reviewed inline).
+
+**Decisions made:** (also in DECISIONS.md)
+- The alarm-lag window and its value; the correlator version over the signatures; the change feature counts only a declining change (the user's choice); the gate's comparability tags.
+
+**Open items:**
+- 4 of 16 training config pushes still fail the 3-interval decline (noise); no minimum decline size added.
+- Remaining mislabels are structural: no_fault and congestion have no training examples; one site_power split to a Cell root.
+
 ## 2026-11-30 — Milestone 4, step 4: classifier, tuning, registration
 
 **What was built (branch `m4/step-4-classifier`):**

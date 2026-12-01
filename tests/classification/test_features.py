@@ -127,6 +127,7 @@ def test_each_fault_type_gives_its_expected_row(fault_type: str) -> None:
     row = features.incident_features(c, inputs(overrides, changes), [])
     assert row.pop(col.KEY) == c.incident.incident_id
     assert row.pop(col.REPORT_TEXT) == ""
+    assert row.pop(col.CHANGE_SEEN) is bool(changes)  # only the config_push case logs one
     root = c.ranking.root
     assert (row.pop(col.ROOT_LEVEL), row.pop(col.ROOT_SIGNATURE)) == (
         root.level,
@@ -167,6 +168,18 @@ def test_a_change_after_the_first_alarm_or_on_another_site_is_not_counted() -> N
     assert row["minutes_since_change"] is None
 
 
+def test_a_harmless_change_before_a_sudden_fault_is_not_counted() -> None:
+    """A decoy change on the site just before a site power loss: no decline follows it (traffic
+    drops at once and stays down), so it is not the incident's change."""
+    storm, overrides, _, _ = CASES["site_power"]
+    decoy = (ChangeEvent("CHG-9", "SITE-1", t(-1)),)
+    row = features.incident_features(
+        correlated(storm, overrides, decoy), inputs(overrides, decoy), []
+    )
+    assert row["minutes_since_change"] is None
+    assert row[col.CHANGE_SEEN]  # but it is a change event on the site, for the constraint
+
+
 def test_a_change_counts_only_within_the_evidence_lookback() -> None:
     storm, overrides, _, _ = CASES["config_push"]
     lookback = evidence_lookback() // INTERVAL  # intervals before the first alarm, t(0)
@@ -191,6 +204,11 @@ def test_frame_has_one_typed_row_per_incident() -> None:
     c = correlated(storm, overrides, changes)
     out = features.frame([c, c], inputs(overrides), [])
     assert out.schema == col.schema()
-    assert out.columns[-3:] == [col.REPORT_TEXT, col.ROOT_LEVEL, col.ROOT_SIGNATURE]
+    assert out.columns[-4:] == [
+        col.REPORT_TEXT,
+        col.ROOT_LEVEL,
+        col.ROOT_SIGNATURE,
+        col.CHANGE_SEEN,
+    ]
     assert out.height == 2
     assert features.frame([], inputs({}), []).columns == out.columns

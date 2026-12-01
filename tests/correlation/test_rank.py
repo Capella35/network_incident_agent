@@ -7,7 +7,7 @@ from __future__ import annotations
 import pytest
 
 from common.changes import ChangeEvent
-from common.domain.signatures import Predicate
+from common.domain.signatures import Predicate, load_signatures
 from correlation.rank import PREDICATES, Candidate, Inputs, rank, violations
 from tests.correlation.conftest import (
     CELL,
@@ -78,6 +78,24 @@ def test_config_push_that_alarms_partway_down_its_decline() -> None:
     falling = {(c, i): {"traffic_ratio": 0.9 - 0.1 * (i + 2)} for c in cells for i in range(-2, 5)}
     r = ranked(alarms(cells, range(2, 5)), falling, (ChangeEvent("CHG-1", "SITE-1", t(-2)),))
     assert (r.root.node_id, r.root.signature) == ("SITE-1", "config_push")
+
+
+def test_config_push_found_hours_after_its_change() -> None:
+    """A slow decline the detector first alarms on hours after the change (the training weeks
+    saw up to 36 intervals): the change is found up to the limit, not beyond it."""
+    cells = ["CELL-1-1", "CELL-1-2"]
+    lag = int(load_signatures()["config_push"].thresholds["alarm_lag_max_intervals"])
+    storm = alarms(cells, range(3))
+    (incident,) = correlate(storm)
+    for at, found in ((-(lag - 1), True), (-lag, True), (-lag - 1, False)):
+        # the same decline each time, starting right after its change
+        falling = {
+            (c, i): {"traffic_ratio": 0.9 - 0.01 * (i - at)} for c in cells for i in range(at, 3)
+        }
+        changes = (ChangeEvent("CHG-1", "SITE-1", t(at)),)
+        rows = evidence(falling, range(at - 2, 5))
+        r = rank(incident, storm, Inputs(INDEX, rows, changes, SETTINGS))
+        assert (r.root.signature == "config_push") is found, at
 
 
 def test_an_incident_matching_no_signature_records_the_violation() -> None:

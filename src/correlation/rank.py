@@ -103,7 +103,23 @@ class _Case:
 
 def evidence_lookback() -> timedelta:
     """How far before an incident's first alarm `rank` reads evidence: a degradation is read
-    from the change before it (`_degradation_after_change`), at most lead + slope intervals."""
+    from the change before it (`_degradation_after_change`), at most `alarm_lag_max_intervals`
+    before the first alarm."""
+    longest = max(
+        (
+            s.thresholds["alarm_lag_max_intervals"]
+            for s in load_signatures().values()
+            if s.predicate is Predicate.DEGRADATION_AFTER_CHANGE
+        ),
+        default=0.0,
+    )
+    return longest * INTERVAL
+
+
+def onset_lookback() -> timedelta:
+    """How long a gradual degradation runs before it would alarm at once: a degradation-after-
+    change signature's lead + slope. The classifier's onset shape compares the first alarm with
+    this span before it, not with the whole evidence lookback (hours of normal traffic)."""
     longest = max(
         (
             s.thresholds["change_lead_max_intervals"] + s.thresholds["slope_min_intervals"]
@@ -290,23 +306,60 @@ def _overload(node: str, case: _Case, t: dict[str, float]) -> float:
 
 
 def _degradation_after_change(node: str, case: _Case, t: dict[str, float]) -> float:
-    """A change on the site, at or before the first alarm, after which the site's mean traffic
-    starts falling within `change_lead_max_intervals` and keeps falling for at least
-    `slope_min_intervals`. A gradual degradation alarms partway down, so the decline is read
-    from the change on (changes up to lead + slope intervals before the first alarm), not from
-    the first alarm."""
-    lead, slope = t["change_lead_max_intervals"], t["slope_min_intervals"]
-    opened = case.incident.opened_at
-    earliest = opened - (lead + slope) * INTERVAL
-    cells = case.index.cells_under(node)
-    return max(
-        (
-            _decline_after(case.evidence, cells, c.applied_at, case.incident.updated_at, t)
-            for c in case.changes
-            if c.site_id == node and earliest <= c.applied_at <= opened
-        ),
-        default=0.0,
+    """A change on the site, at most `alarm_lag_max_intervals` before the first alarm, after
+    which the site's mean traffic starts falling within `change_lead_max_intervals` and keeps
+    falling for at least `slope_min_intervals`. A gradual degradation alarms partway down, often
+    long after its change, so the decline is read from the change on, not from the first
+    alarm."""
+    declines = _change_declines(
+        node, case.incident, t, evidence=case.evidence, index=case.index, changes=case.changes
     )
+    return max((match for _, match in declines), default=0.0)
+
+
+def _change_declines(
+    site: str,
+    incident: Incident,
+    t: dict[str, float],
+    *,
+    evidence: pl.DataFrame,
+    index: Index,
+    changes: Sequence[ChangeEvent],
+) -> list[tuple[ChangeEvent, float]]:
+    """Each change on `site` within reach of `incident` (`_degradation_after_change`), with
+    whether a decline follows it (1.0) or not (0.0)."""
+    opened = incident.opened_at
+    earliest = opened - t["alarm_lag_max_intervals"] * INTERVAL
+    cells = index.cells_under(site)
+    return [
+        (c, _decline_after(evidence, cells, c.applied_at, incident.updated_at, t))
+        for c in changes
+        if c.site_id == site and earliest <= c.applied_at <= opened
+    ]
+
+
+def changes_with_decline(incident: Incident, inputs: Inputs) -> list[ChangeEvent]:
+    """The changes on `incident`'s sites that a degradation-after-change signature accepts: a
+    decline follows them. A harmless change (no decline after it) is not one, however close.
+    Each change once, in change-log order."""
+    site_of = inputs.index.cell_sites()
+    sites = sorted({site_of[c] for c in incident.affected_cells})
+    accepted = {
+        change.change_id: change
+        for s in load_signatures().values()
+        if s.predicate is Predicate.DEGRADATION_AFTER_CHANGE
+        for site in sites
+        for change, match in _change_declines(
+            site,
+            incident,
+            s.thresholds,
+            evidence=inputs.evidence,
+            index=inputs.index,
+            changes=inputs.changes,
+        )
+        if match == 1.0
+    }
+    return [c for c in inputs.changes if c.change_id in accepted]
 
 
 def _decline_after(
@@ -320,7 +373,10 @@ def _decline_after(
         evidence.filter(
             pl.col("cell_id").is_in(cells), pl.col("interval_start").is_between(start, end)
         )
-        .group_by("interval_start")
+        # A fixed row order: a mean adds floats in row order, and offline and streaming rows
+        # arrive in different orders (exact parity); sorting the few rows here, not the frame.
+        .sort("interval_start", "cell_id")
+        .group_by("interval_start", maintain_order=True)
         .agg(pl.col("traffic_ratio").mean())
         .sort("interval_start")["traffic_ratio"]
         .drop_nulls()

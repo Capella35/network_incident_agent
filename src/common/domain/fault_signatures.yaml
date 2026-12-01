@@ -47,8 +47,14 @@ signatures:
   config_push:
     description: >-
       Gradual degradation (a slope over at least slope_min_intervals) starting within
-      change_lead_max_intervals after a ChangeEvent on the same site(s).
+      change_lead_max_intervals after a ChangeEvent on the same site(s), first alarming at most
+      alarm_lag_max_intervals after the change.
     predicate: degradation_after_change
     thresholds:
       slope_min_intervals: 3
       change_lead_max_intervals: 2
+      # A gradual fault alarms only partway down, often hours after its change: on the training
+      # weeks (SYNTHETIC config pushes, champion detector v1, 2026-11-30) the first alarm came
+      # 2-36 intervals after the change. With lead + slope (5) as the limit the change was out of
+      # reach on 15 of 16 detected config pushes, so the signature never matched.
+      alarm_lag_max_intervals: 36

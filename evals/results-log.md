@@ -22,6 +22,7 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-11-29 | validation | 80c52048 (fault schedule 62d292f4) | **M3 Step 4 correlation report** (`make correlation-report`): champion alarms → correlator `correlation/1-5c9250ba` (untuned: window 1, settle 6, weights 1/1/1) | `detector` v1 + correlator, run a0f7933c (MLflow `detector-evaluation`) | 71.9% (41/57 faults matched by an incident) | – | 0.29 (4 false of 81 incidents; provisional M2 grouping: 0.29) | 2013-12-02 → 12-15 (14) | **86.2%** (50/58 multi-cell incidents; #1-2: 98.3%) | – |
 | 2026-11-29 | validation | 80c52048 (fault schedule 62d292f4) | **M3 Step 6 tuned correlator** `correlation/1-5f660d48` (window 6, settle 6, weights 1/1/1), chosen by `make tune-correlation` (grid runs 9e6ec630, f260495b) | `detector` v1 + correlator, report run 1022c294 | 71.9% (41/57 faults matched) | – | 0.29 (4 false of 58 incidents) | 2013-12-02 → 12-15 (14) | **94.7%** (36/38 multi-cell incidents; #1-2 97.4%; per fault 93.5%, 29/31) | – |
 | 2026-11-29 | validation | 80c52048 (fault schedule 62d292f4) | **M3 Step 10 Milestone 3 validation report** (`make correlation-report` on `main` c575880, after the streaming correlator, parity check and dashboards): correlator `correlation/1-5f660d48` | `detector` v1 + correlator, report run **1c6ca70e** (MLflow `detector-evaluation`) | 71.9% (41/57 faults matched) | – | 0.29 (4 false of 58 incidents; compression 67.97) | 2013-12-02 → 12-15 (14) | **94.7%** (36/38 multi-cell; #1-2 97.4%; per fault 93.5%, 29/31): identical to 1022c294 | – |
+| 2026-11-30 | validation | 80c52048 (fault schedule 62d292f4) | **config_push signature window** (`alarm_lag_max_intervals` 36; branch `m4/config-push-window`): correlator `correlation/1-6ac0818d` | `detector` v1 + correlator, report run **bd9bf45b** (MLflow `detector-evaluation`) | 71.9% (41/57 faults matched) | – | 0.29 (4 false of 58 incidents; compression 67.95) | 2013-12-02 → 12-15 (14) | **94.7%** (36/38; #1-2 97.4%; per fault 93.5%): unchanged; the config_push signature now matches 5/5 | **classifier v4: 10.3%** (6/58; study 02e7aa55; signature baseline 11/58) |
 
 ## Milestone 2 validation report (2026-11-28)
 
@@ -77,6 +78,10 @@ Chosen and committed in `correlation.yaml`: **window 6, settle 6, weights 1/1/1*
 ## Milestone 3 parity check (2026-11-29)
 
 `make correlate-check ARGS="--day 2013-12-03"` (validation, SYNTHETIC faults, schedule 62d292f4): replay run `correlate-check-2013-12-03-4510f991` (165,888 rows: 6 clean history days + 2013-12-02..03 injected, 8 faults, 9 change events). Streaming correlator `correlation/1-5f660d48` vs `correlation.pipeline.correlate` over the same 1,464 stored alarms, evidence from the data files: **MATCH**, 7 = 7 incidents; IDs, membership, ranked candidates (exact scores) and violations identical. Correlator 172 MiB of 384, 0 OOM. Not a quality number: it proves the streaming path gives the offline numbers above.
+
+## Parity after the config_push signature window (2026-11-30)
+
+`make correlate-check ARGS="--day 2013-12-03"` on the rebuilt correlator `correlation/1-6ac0818d` (evidence lookback 36 intervals): replay run `correlate-check-2013-12-03-227b0904` (165,888 rows, 8 SYNTHETIC faults, 9 change events): **MATCH**, 1,464 alarms, 7 streamed = 7 offline incidents. Correlator 264 MiB of its 384 MiB cap after the run, no OOM, no restart.
 
 ## Agent results
 

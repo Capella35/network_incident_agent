@@ -16,8 +16,8 @@ fitted on labels handed in by training code (`models.classify`).
   candidate's level.
 - **Constraint check** (`specs/01-domain-model.md` §4): a label that does not fit the root's
   level or lacks its change event is kept and its violations listed, never hidden. A change
-  event counts when the features saw one (`minutes_since_change`: on an incident's site within
-  the evidence lookback, as streaming holds it).
+  event counts when the features saw one (`change_seen`: on an incident's site within the
+  evidence lookback, as streaming holds it, whether a decline followed or not).
 """
 
 from __future__ import annotations
@@ -85,7 +85,7 @@ def label_rows(
     ):
         fault, level = domain.fault(category), row[col.ROOT_LEVEL]
         severity = fault.severity_at(level)
-        has_change = row[col.MINUTES_SINCE_CHANGE] is not None
+        has_change = bool(row[col.CHANGE_SEEN])
         rows.append(
             {
                 col.KEY: row[col.KEY],

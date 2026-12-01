@@ -44,7 +44,7 @@ THRESHOLDS: dict[Predicate, frozenset[str]] = {
     Predicate.SITES_ALARMING: frozenset({"sites_alarming_share_min", "onset_spread_max_intervals"}),
     Predicate.OVERLOAD: frozenset({"load_ratio_min"}),
     Predicate.DEGRADATION_AFTER_CHANGE: frozenset(
-        {"slope_min_intervals", "change_lead_max_intervals"}
+        {"slope_min_intervals", "change_lead_max_intervals", "alarm_lag_max_intervals"}
     ),
 }
 

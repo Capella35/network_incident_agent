@@ -14,6 +14,7 @@ N_REPORTS = "n_reports"
 MINUTES_SINCE_CHANGE = "minutes_since_change"
 ROOT_LEVEL = "root_level"
 ROOT_SIGNATURE = "root_signature"
+CHANGE_SEEN = "change_seen"
 _NUMERIC = (
     "n_alarms",
     "n_cells",
@@ -49,11 +50,13 @@ def columns() -> list[str]:
 
 def schema() -> dict[str, type[pl.DataType]]:
     """`features.frame`'s columns: `KEY`, `columns()`, then the strings `REPORT_TEXT`,
-    `ROOT_LEVEL`, `ROOT_SIGNATURE`."""
+    `ROOT_LEVEL`, `ROOT_SIGNATURE` and the flag `CHANGE_SEEN` (not features: for the constraint
+    check and the baseline)."""
     return {
         KEY: pl.String,
         **dict.fromkeys(columns(), pl.Float64),
         **dict.fromkeys((REPORT_TEXT, ROOT_LEVEL, ROOT_SIGNATURE), pl.String),
+        CHANGE_SEEN: pl.Boolean,
     }
 
 

@@ -10,6 +10,7 @@ alarm, so with `settle >= window` an alarm the window admits never finds it sett
 from __future__ import annotations
 
 import hashlib
+import json
 from functools import cache
 from importlib.resources import files
 from typing import Annotated, Self
@@ -17,6 +18,7 @@ from typing import Annotated, Self
 from pydantic import Field, PositiveInt, model_validator
 
 from common.domain.loader import FrozenModel, read_config
+from common.domain.signatures import load_signatures
 
 # Finite: an infinite weight times a zero term is NaN, and NaN scores sort arbitrarily.
 Weight = Annotated[float, Field(ge=0, allow_inf_nan=False)]
@@ -59,9 +61,14 @@ REVISION = 1
 
 
 def correlator_version(settings: Settings) -> str:
-    """`correlation/<REVISION>-<8 hex of the settings>`: incidents (and their IDs) made by
-    different code or settings never collide (`infra/db/005_incidents.sql`). Any settings
-    change, the scoring weights included, gives new incident IDs; the YAML's `version` (its
-    schema) does not count, `REVISION` does."""
-    digest = hashlib.sha256(settings.model_dump_json().encode()).hexdigest()[:8]
+    """`correlation/<REVISION>-<8 hex of the settings and the fault signatures>`: incidents (and
+    their IDs) made by different code, settings or signatures never collide
+    (`infra/db/005_incidents.sql`). Any settings change, the scoring weights included, and any
+    signature threshold (they decide the ranking) gives new incident IDs; the YAML's `version`
+    (its schema) does not count, `REVISION` does."""
+    signatures = {  # what ranks: not the description text
+        name: [s.predicate, s.thresholds] for name, s in load_signatures().items()
+    }
+    payload = settings.model_dump_json() + json.dumps(signatures, sort_keys=True)
+    digest = hashlib.sha256(payload.encode()).hexdigest()[:8]
     return f"correlation/{REVISION}-{digest}"
