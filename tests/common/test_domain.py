@@ -149,6 +149,15 @@ def test_fault_types_load_with_roots_severities_teams() -> None:
     assert list(Severity) == ["minor", "major", "critical"]  # ordered, lowest first
 
 
+def test_severity_at_a_root_level() -> None:
+    d = load_domain()
+    assert d.fault("congestion").severity_at("Cell") is Severity.MINOR
+    assert d.fault("congestion").severity_at("Site") is Severity.MAJOR
+    assert d.fault("congestion").severity_at("AggregationNode") is None  # never rooted there
+    assert d.fault("backhaul").severity_at("Cell") is Severity.CRITICAL  # one severity: always
+    assert d.fault("no_fault").severity_at("Cell") is None
+
+
 def test_unknown_fault_raises() -> None:
     with pytest.raises(KeyError, match="unknown fault type"):
         load_domain().fault("cosmic_rays")
@@ -165,6 +174,14 @@ def test_unknown_fault_raises() -> None:
         ("severities: [minor, major]", "severities: [major, major]", "duplicate severities"),
         ("  backhaul:\n", "  backhaul:\n    name: cell_outage\n", "must not set 'name'"),
         ("    team: null", "    team: null\n    needs_change_event: true", "only for a real fault"),
+        ("severity_by_level: {Cell: minor, Site: major}", "", "severity_by_level must map"),
+        ("{Cell: minor, Site: major}", "{Cell: minor, Site: minor}", "severity_by_level must map"),
+        ("{Cell: minor, Site: major}", "{Cell: minor, Core: major}", "severity_by_level must map"),
+        (
+            "    team: transport",
+            "    team: transport\n    severity_by_level: {AggregationNode: critical}",
+            "only with several severities",
+        ),
     ],
 )
 def test_rejects_bad_fault_definitions(domain_copy: Path, old: str, new: str, match: str) -> None:

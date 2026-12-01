@@ -44,7 +44,13 @@ RULES = (
     # correlator's offline evidence comes from `replay.telemetry_for`, which uses it.)
     Rule(
         "evaluation",
-        allowed_in=("evaluation", "models.tune", "models.promote", "models.ensemble"),
+        allowed_in=(
+            "evaluation",
+            "models.tune",
+            "models.promote",
+            "models.ensemble",
+            "models.classify",  # the classifier's training labels and mislabel counts (M4)
+        ),
         why="Rule 6",
         transitive=True,
     ),
@@ -272,3 +278,40 @@ def test_detector_job_reaches_neither_ground_truth_nor_injector() -> None:
     reached = reachable("streaming.job", graph)
     assert "streaming.scoring" in reached
     assert {m for m in reached if m.startswith(("evaluation", "producer"))} == set()
+
+
+def test_classifier_reaches_neither_ground_truth_nor_injector() -> None:
+    """The classifier labels from inference-time data only (Rule 6): `classification` and what
+    it imports never reach `evaluation` (ground truth) or the injector; training code that gets
+    labels from `evaluation` lives in `models.classify`, which inference never imports."""
+    graph = {module_name(p, SRC): imported_modules(p, SRC) for p in sorted(SRC.rglob("*.py"))}
+    for module in ("classification.model", "classification.features"):
+        reached = reachable(module, graph)
+        assert {m for m in reached if m.startswith(("evaluation", "producer.injector"))} == set()
+        assert "models.classify" not in reached
+
+
+def test_classifier_training_reaching_evaluation_is_allowed_but_inference_is_caught(
+    tmp_path: Path,
+) -> None:
+    _plant(tmp_path, "models/classify.py", "from evaluation import labels\n")  # allowed
+    _plant(tmp_path, "classification/model.py", "from evaluation.labels import LABEL\n")
+    _plant(tmp_path, "classification/features.py", "from models import classify\n")
+    assert violations(tmp_path) == [
+        "classification.features imports evaluation (Rule 6)",  # through models.classify
+        "classification.model imports evaluation (Rule 6)",
+    ]
+
+
+def test_logged_classifier_imports_only_what_it_ships() -> None:
+    """A logged classifier unpickles `classification.model` with only its `code_paths` (common,
+    classification; `models.classify`) on hand: nothing it reaches may live elsewhere in src/."""
+    graph = {module_name(p, SRC): imported_modules(p, SRC) for p in sorted(SRC.rglob("*.py"))}
+    repo = {m.split(".")[0] for m in graph}
+    reached = reachable("classification.model", graph)
+    assert "classification.columns" in reached
+    assert {
+        m
+        for m in reached
+        if m.split(".")[0] in repo and not m.startswith(("common", "classification"))
+    } == set()

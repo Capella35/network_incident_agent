@@ -20,6 +20,30 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-11-30 — Milestone 4, step 4: classifier, tuning, registration
+
+**What was built (branch `m4/step-4-classifier`):**
+- Dependency: XGBoost 3.2.0, `xgboost-cpu` on Linux (the full wheel pulls a CUDA library of several hundred MB) and `xgboost` on macOS, which needs the OpenMP runtime: the user installed Homebrew, then `brew install libomp`.
+- `src/classification/model.py`: `Classifier` (XGBoost native API, softmax over the 5 real fault types so congestion stays a class with no training example; TF-IDF fitted on training report text; one thread, fixed seed), the `no_fault` rule (best signature match < `no_fault_below`), severity and team derived from the category (`faults.yaml`; new `severity_by_level` for congestion), the constraint check into `label_violations` (root level, change event), `signature_baseline`, and the pyfunc `ClassifierModel`. `classification/columns.py`: column names, so the logged model ships only `common` + `classification`.
+- `src/models/classify.py` + `classify.yaml` + `make classify`: labeled training/validation incidents (`evaluation.labels`), the baseline run, an Optuna study (one nested run per trial), the gate (fewer mislabels than the baseline and than a champion scored on the same data), registration as `classifier@champion`. `evaluation.labels.mislabels` (overall and per true category).
+- Shared, not copied: `tracking.register` (both gates, with the replaced version passed in), `tracking.log_pyfunc`, `tune.optimize` (budgeted, seeded study: R1/R4), `cli.Verdict` / `REFUSED`, `tracking.champion(model=)`.
+
+**Tests run and results:**
+- `make check`: 714 passed + 1 skipped, 90.89% coverage. New: `tests/classification/test_model.py`, `tests/models/test_classify.py`, mislabel scoring, `severity_by_level` validation, import boundaries (classification never reaches `evaluation`; the logged classifier reaches only what it ships).
+- **Done when met.** `make classify` (SYNTHETIC faults and reports, champion `detector` v1): baseline run `26676f55` **16/58 (27.6%)**, study run `367e4ce2` (60 trials, 2.1 s, peak 1,317 MiB of 1,536) **9/58 (15.5%)** → registered `classifier` v1. Per true category, classifier vs baseline: cell_outage 0/16 vs 4/16, site_power 1/24 vs 6/24, backhaul 0/8 vs 0/8, congestion 1/1 vs 1/1, config_push 3/5 vs 5/5, no_fault 4/4 vs 0/4. Best: max_depth 3, 17 rounds, learning rate 0.043, 60 TF-IDF terms, `no_fault_below` 0 (rule off).
+- First run (rule always on, continuous threshold): 16/58, identical to the baseline per category, **refused** (kept in MLflow). Diagnosis: every one of the 16 is a real incident with all signature matches 0.0, the 5 config_push among them (`match_config_push` is 0 on all 16 training and 5 validation config_push incidents). Rule off on the same settings: 9/58; TF-IDF on or off: no difference. A confidence cut as well does not help (the false incidents get 0.31–0.47, 8 real ones 0.31–0.45).
+- Reviewed: `/simplify` (4 reviewers: shared registration and study loop, light columns module, dead severity/team check dropped, test helpers) and `/code-review` medium (7 nits fixed: gate vs the champion, `xgboost-cpu` pinned in the logged model, `register(replaces=)`, whole-number int bounds, two docstrings, spec 05 brought in line).
+- Guardrails touched: Rule 6 pass (labels only through `evaluation` in `models.classify`; boundary tests for `classification`), Rule 7 pass (`labels` refuses the test weeks), R1 pass (peak 1,317 MiB < 1,536), R4 pass (60 trials / 600 s cap), S5 pass (exact pins, `uv.lock`), Rule 9 pass (reports and runs labeled SYNTHETIC), Rule 15 unaffected.
+
+**Decisions made:** (also in DECISIONS.md)
+- The user: let tuning switch the `no_fault` rule off (0.05 grid from 0); tuning chose off.
+- Build: model in `classification/`, training in `models.classify`; severity/team derived (`severity_by_level`); gate vs baseline and champion; `xgboost-cpu` on Linux.
+
+**Open items:**
+- The config_push signature never matches (HANDOFF Next step 4); false incidents are always mislabeled while the rule is off.
+- Step 5: the correlator image needs `xgboost-cpu` (and likely `libgomp1` in the slim base).
+- Validation numbers are tuned on the same 58 incidents (optimistic); the honest ones come at M6.
+
 ## 2026-11-30 — Milestone 4, step 3: training data and features
 
 **What was built (branch `m4/step-3-training-data`):**

@@ -6,7 +6,8 @@ baseline, `correlation.evidence`), the change log and the field reports (both SY
 Never ground truth (Rule 6): the label is joined in `src/evaluation/`, for training only.
 
 Evidence is read only inside `rank.evidence_window`, the rows the streaming correlator holds
-when it ranks an incident, so streamed and offline features agree. Columns (`columns()`):
+when it ranks an incident, so streamed and offline features agree. Columns (named in
+`classification.columns`: `columns()`, `schema()`):
 - blast radius: `n_alarms`, `n_cells`, `n_sites`, `duration_intervals` (no aggregation-node
   count: an incident is grouped under one aggregation node, so it would always be 1);
 - `root_is_<level>`: 1.0 for the top candidate's topology level, else 0.0;
@@ -22,6 +23,9 @@ when it ranks an incident, so streamed and offline features agree. Columns (`col
   back is outside what streaming holds, like the rows);
 - `n_reports`, `report_text`: the field reports attached by place and time
   (`common.reports.reports_for`), texts joined in time order; TF-IDF is fitted in training.
+Not features, kept for the label's constraint check and the signature-only baseline (step 4):
+`root_level` and `root_signature`, the top candidate's level and best-matching signature (null
+if none matches).
 Statistics leave out data-gap rows (null traffic ratio), and are null when none is left.
 """
 
@@ -32,42 +36,22 @@ from typing import Any
 
 import polars as pl
 
+from classification.columns import (
+    KEY,
+    MINUTES_SINCE_CHANGE,
+    N_REPORTS,
+    REPORT_TEXT,
+    ROOT_LEVEL,
+    ROOT_SIGNATURE,
+    levels,
+    match_column,
+    schema,
+)
 from common.domain import load_domain
 from common.reports import FieldReport, reports_for
 from common.telemetry import INTERVAL
 from correlation.pipeline import Correlated
 from correlation.rank import EvidenceWindow, Inputs, evidence_window
-
-KEY = "incident_id"
-REPORT_TEXT = "report_text"
-N_REPORTS = "n_reports"
-_NUMERIC = (
-    "n_alarms",
-    "n_cells",
-    "n_sites",
-    "duration_intervals",
-    "min_traffic_ratio",
-    "median_traffic_ratio",
-    "max_load_ratio",
-    "max_load_vs_baseline",
-    "onset_traffic_drop",
-    "onset_load_rise",
-    "minutes_since_change",
-    N_REPORTS,
-)
-
-
-def _levels() -> list[str]:
-    return [e.name for e in load_domain().topology_types()]
-
-
-def columns() -> list[str]:
-    """The feature columns, in a fixed order (without `KEY` and `REPORT_TEXT`)."""
-    return [
-        *_NUMERIC,
-        *(f"root_is_{level}" for level in _levels()),
-        *(f"match_{fault}" for fault in load_domain().real_faults()),
-    ]
 
 
 def incident_features(
@@ -86,25 +70,22 @@ def incident_features(
         "n_sites": len(sites),
         "duration_intervals": (incident.updated_at - incident.opened_at) // INTERVAL + 1,
         **_kpi_deltas(c, inputs, window),
-        "minutes_since_change": _minutes_since_change(inputs, sites, window),
+        MINUTES_SINCE_CHANGE: _minutes_since_change(inputs, sites, window),
         N_REPORTS: len(attached),
         REPORT_TEXT: "\n".join(r.text for r in attached),
-        **{f"root_is_{level}": float(c.ranking.root.level == level) for level in _levels()},
+        **{f"root_is_{level}": float(c.ranking.root.level == level) for level in levels()},
         **_matches(c),
+        ROOT_LEVEL: c.ranking.root.level,
+        ROOT_SIGNATURE: c.ranking.root.signature,
     }
 
 
 def frame(
     correlated: Sequence[Correlated], inputs: Inputs, reports: Sequence[FieldReport]
 ) -> pl.DataFrame:
-    """One feature row per incident, columns `KEY`, `columns()`, `REPORT_TEXT`."""
-    schema = {
-        KEY: pl.String,
-        **dict.fromkeys(columns(), pl.Float64),
-        REPORT_TEXT: pl.String,
-    }
+    """One feature row per incident, with `columns.schema()`."""
     rows = [incident_features(c, inputs, reports) for c in correlated]
-    return pl.DataFrame(rows, schema=schema, orient="row")
+    return pl.DataFrame(rows, schema=schema(), orient="row")
 
 
 def _matches(c: Correlated) -> dict[str, float]:
@@ -112,7 +93,7 @@ def _matches(c: Correlated) -> dict[str, float]:
     for candidate in c.ranking.candidates:
         for fault, match in candidate.matches:
             best[fault] = max(best[fault], match)
-    return {f"match_{fault}": match for fault, match in best.items()}
+    return {match_column(fault): match for fault, match in best.items()}
 
 
 def _kpi_deltas(c: Correlated, inputs: Inputs, window: EvidenceWindow) -> dict[str, Any]:

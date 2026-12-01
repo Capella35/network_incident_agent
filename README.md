@@ -121,7 +121,7 @@ It uses read-only, typed tools built on the domain model (`specs/01-domain-model
 
 ## Quickstart (works today, Milestone 1)
 
-Needs Docker Desktop (~5 GB memory), [`uv`](https://docs.astral.sh/uv/), and Python 3.11.
+Needs Docker Desktop (~5 GB memory), [`uv`](https://docs.astral.sh/uv/), and Python 3.11; on macOS also the OpenMP runtime for XGBoost (`brew install libomp`).
 
 ```bash
 make setup                        # .venv from uv.lock + git hooks (gitleaks, ruff)

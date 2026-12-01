@@ -174,11 +174,21 @@ class Fault(FrozenModel):
     severities: tuple[Severity, ...]
     team: str | None
     needs_change_event: bool = False
+    # Required when there is more than one severity: the severity for each root level.
+    severity_by_level: Mapping[str, Severity] = Field(default_factory=dict)
 
     @property
     def is_real(self) -> bool:
         """False only for the "nothing wrong" label (no root, no severity, no team)."""
         return bool(self.root_levels)
+
+    def severity_at(self, level: str) -> Severity | None:
+        """The severity of this fault rooted at a `level` node: its one severity, or the
+        `severity_by_level` entry; None for the "nothing wrong" label or a level it is never
+        rooted at (when the severity depends on the level)."""
+        if len(self.severities) == 1:
+            return self.severities[0]
+        return self.severity_by_level.get(level)
 
     @model_validator(mode="after")
     def _real_or_label(self) -> Fault:
@@ -189,6 +199,17 @@ class Fault(FrozenModel):
         for field in ("root_levels", "severities"):
             if dupes := _dupes(map(str, getattr(self, field))):
                 raise ValueError(f"fault {self.name!r}: duplicate {field} {dupes}")
+        by_level = self.severity_by_level
+        if len(self.severities) > 1:
+            if set(by_level) != set(self.root_levels) or set(by_level.values()) != set(
+                self.severities
+            ):
+                raise ValueError(
+                    f"fault {self.name!r}: severity_by_level must map each root level to one "
+                    "of its severities, using them all"
+                )
+        elif by_level:
+            raise ValueError(f"fault {self.name!r}: severity_by_level only with several severities")
         return self
 
 

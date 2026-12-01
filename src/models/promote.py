@@ -29,15 +29,14 @@ from mlflow.entities.model_registry import ModelVersion
 from common import process
 from evaluation import metrics, report
 from models import cli, detectors, tracking, tune
-from models.tracking import ALIAS, MODEL, champion
+from models.cli import REFUSED, Verdict
+from models.tracking import ALIAS, MODEL, PREVIOUS, champion
 from streaming import features
 
 log = logging.getLogger("models.promote")
 
 EXPERIMENT = "detector-promotion"
-PREVIOUS = "previous_champion"  # version tag: the version this one replaced
 ROLLED_BACK = "rolled_back"  # version tag: `--rollback` moved the alias off it
-REFUSED = 2  # exit code when the gate refuses (1: the run failed)
 TAG = "validation."  # prefix of the version tags holding `Numbers`
 
 
@@ -97,12 +96,6 @@ class Numbers:
             )
         except KeyError as exc:
             raise ValueError(f"incumbent has no validation tag {exc}") from None
-
-
-@dataclass(frozen=True)
-class Verdict:
-    promote: bool
-    reason: str
 
 
 def gate(candidate: Numbers, incumbent: Numbers | None, max_false_per_day: float) -> Verdict:
@@ -203,9 +196,9 @@ def promote(data_dir: Path, candidate: str) -> Decision:
             uri = tracking.log_package(tuned, spec)
             process.check_budget("promote", budget)  # pickling the reference is the last peak
             tags = {**cand.tags(), "candidate": candidate, "study": study.info.run_id}
-            if current is not None:
-                tags[PREVIOUS] = str(current.version)
-            mlflow.set_tag("registered_version", _register(client, uri, tags))
+            replaces = None if current is None else str(current.version)
+            version = tracking.register(client, MODEL, uri, tags, replaces=replaces)
+            mlflow.set_tag("registered_version", version)
         # last: a failure above leaves the run FAILED, never claiming a decision it did not make
         mlflow.set_tag("verdict", "promoted" if verdict.promote else "refused")
     return Decision(md, verdict.promote)
@@ -221,15 +214,6 @@ def _refuse_known(client: MlflowClient, current: ModelVersion | None, study_id: 
             raise ValueError(
                 f"study {study_id[:8]} was rolled back (version {version.version}); tune again"
             )
-
-
-def _register(client: MlflowClient, uri: str, tags: dict[str, str]) -> str:
-    """Register the logged model `uri` (the registered model is created on first use) and point
-    `ALIAS` at the new version."""
-    version = mlflow.register_model(uri, MODEL, tags=tags)
-    client.set_registered_model_alias(MODEL, ALIAS, version.version)
-    log.info("%s version %s is now %s", MODEL, version.version, ALIAS)
-    return str(version.version)
 
 
 def rollback() -> str:

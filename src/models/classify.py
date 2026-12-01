@@ -1,0 +1,287 @@
+"""Fault classifier: tuning, signature-only baseline, gate, registration (milestone 4, step 4;
+specs/05-classification.md).
+
+    python -m models.classify [--data-dir data]
+    make classify
+
+The labeled incidents (`evaluation.labels`: the champion detector and the correlator offline,
+SYNTHETIC faults and reports) of the training weeks fit `classification.model.Classifier`; each
+Optuna trial scores one fit on the validation weeks' incidents, objective: the mislabel rate
+(`labels.mislabels`, which alone joins the ground truth, Rule 6). Never the test weeks (Rule 7).
+The signature-only baseline (the top candidate's signature as the category) is scored the same
+way. MLflow (`EXPERIMENT`): a baseline run, and a study run with one nested run per trial and the
+best trial's model, its per-category mislabel rates, and the gate's decision. The gate registers
+the best trial as `MODEL`@`ALIAS` only if it mislabels fewer validation incidents than the
+baseline and than the champion, if it was scored on the same incidents; a refusal is recorded
+on the study run (exit 2, as `make promote`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+from dataclasses import asdict, dataclass, fields
+from functools import cache
+from importlib.resources import files
+from pathlib import Path
+from typing import get_type_hints
+
+import mlflow
+import optuna
+import xgboost as xgb
+from mlflow import MlflowClient
+from mlflow.entities.model_registry import ModelVersion
+from pydantic import NonNegativeInt, PositiveFloat, model_validator
+
+from classification import model
+from common import splits
+from common.domain import load_domain
+from common.domain.loader import FrozenModel, read_config
+from evaluation import labels
+from models import cli, tracking, tune
+from models.cli import REFUSED, Verdict
+from models.tune import Budget
+from producer import data_prep
+
+log = logging.getLogger("models.classify")
+
+EXPERIMENT = "classifier-tuning"
+MODEL = "classifier"  # the registered model; `tracking.ALIAS` marks the champion
+
+
+class Range(FrozenModel):
+    low: float
+    high: float
+    log: bool = False
+    step: PositiveFloat | None = None  # a float searched on a grid from `low` (not with `log`)
+
+    @model_validator(mode="after")
+    def _valid(self) -> Range:
+        if self.low > self.high or (self.log and self.low <= 0):
+            raise ValueError(f"need low <= high (and low > 0 on a log scale): {self}")
+        if self.log and self.step is not None:
+            raise ValueError(f"a step on a log scale: {self}")
+        return self
+
+
+class Config(FrozenModel):
+    seed: NonNegativeInt
+    budget: Budget
+    search: dict[str, Range]
+
+    @model_validator(mode="after")
+    def _every_param(self) -> Config:
+        if set(self.search) != {f.name for f in fields(model.Params)}:
+            raise ValueError(f"search: one range per classifier parameter {_PARAM_TYPES}")
+        ints = {n: r for n, r in self.search.items() if _PARAM_TYPES[n] is int}
+        if stepped := [n for n, r in ints.items() if r.step]:
+            raise ValueError(f"search: a step only on float parameters, not {stepped}")
+        if fractional := [
+            n for n, r in ints.items() if not (r.low.is_integer() and r.high.is_integer())
+        ]:
+            raise ValueError(f"search: whole-number bounds for integer parameters {fractional}")
+        return self
+
+
+_PARAM_TYPES = get_type_hints(model.Params)
+
+
+@cache
+def load_config() -> Config:
+    return read_config(Config, files("models").joinpath("classify.yaml"))
+
+
+def suggest(trial: optuna.Trial, search: dict[str, Range]) -> model.Params:
+    """One trial's parameters: integers for the int fields of `model.Params`."""
+    values: dict[str, float] = {}
+    for name, r in search.items():
+        if _PARAM_TYPES[name] is int:
+            values[name] = trial.suggest_int(name, int(r.low), int(r.high), log=r.log)
+        else:
+            values[name] = trial.suggest_float(name, r.low, r.high, log=r.log, step=r.step)
+    return model.Params(**values)  # type: ignore[arg-type]
+
+
+def gate(candidate: labels.Mislabels, baseline: labels.Mislabels, incumbent: int | None) -> Verdict:
+    """Registered only if the candidate mislabels fewer incidents than the baseline and than
+    `incumbent`, the champion's mislabels on the same validation incidents (None: no champion,
+    or one scored on other data, which then cannot be compared)."""
+    c, b = candidate.overall.wrong, baseline.overall.wrong
+    if c >= b:
+        return Verdict(False, f"mislabels {c}, not fewer than the signature baseline's {b}")
+    if incumbent is not None and c >= incumbent:
+        return Verdict(False, f"mislabels {c}, not fewer than the champion's {incumbent}")
+    return Verdict(True, f"mislabels {c}, fewer than the signature baseline's {b}")
+
+
+# Where a classifier was scored: two versions compare only if these tags match.
+_SCORED_ON = (
+    "data_snapshot",
+    "fault_schedule_fingerprint",
+    "train_fault_schedule",
+    "detector_version",
+)
+_MISLABELS = "validation.mislabels"
+
+
+def incumbent_mislabels(champion: ModelVersion | None, tags: dict[str, str]) -> int | None:
+    """The champion's validation mislabels if it was scored where `tags` say this run is, else
+    None."""
+    if champion is None or any(champion.tags.get(k) != tags[k] for k in _SCORED_ON):
+        return None
+    return int(champion.tags[_MISLABELS])
+
+
+@dataclass(frozen=True)
+class Best:
+    trial: int
+    classifier: model.Classifier
+    mislabels: labels.Mislabels
+
+
+class Objective:
+    """One trial: fit on the training incidents, label the validation ones, count mislabels, log
+    a nested run; remember the best trial (the first of equals)."""
+
+    def __init__(self, train: labels.Labeled, validation: labels.Labeled, seed: int) -> None:
+        self.train, self.validation, self.seed = train, validation, seed
+        self.targets = train.frame[labels.LABEL].to_list()
+        self.best: Best | None = None
+
+    def __call__(self, trial: optuna.Trial) -> float:
+        params = suggest(trial, load_config().search)
+        clf = model.Classifier.fit(self.train.frame, self.targets, params, seed=self.seed)
+        found = labels.mislabels(self.validation.frame, clf.predict(self.validation.frame))
+        with tracking.start_run(EXPERIMENT, f"xgboost-{trial.number}", nested=True):
+            mlflow.set_tag("role", "trial")
+            mlflow.log_params(asdict(params))
+            mlflow.log_metrics(found.mlflow_metrics())
+        if self.best is None or found.overall.wrong < self.best.mislabels.overall.wrong:
+            self.best = Best(trial.number, clf, found)
+        rate = found.overall.rate
+        if rate is None:
+            raise ValueError("no validation incidents to score")
+        return rate
+
+
+@dataclass(frozen=True)
+class Decision:
+    report: str  # Markdown
+    registered: bool
+
+
+def _training_frames(data_dir: Path) -> tuple[labels.Labeled, labels.Labeled, dict[str, str]]:
+    """The labeled training and validation incidents, and the run tags that say where they came
+    from. Raises ValueError if the champion detector changed between the two."""
+    train = labels.labeled(data_dir, splits.Split.TRAIN)
+    validation = labels.labeled(data_dir, splits.Split.VALIDATION)
+    if train.champion_version != validation.champion_version:
+        raise ValueError("the champion detector changed while labeling: run again")
+    days = [
+        day
+        for split in (splits.Split.TRAIN, splits.Split.VALIDATION)
+        for day in data_prep.require_processed_days(data_dir, split)
+    ]
+    tags = {
+        **tracking.validation_tags(data_prep.snapshot(data_dir, days), validation.fault_schedule),
+        "train_fault_schedule": train.fault_schedule,
+        "detector_version": validation.champion_version,
+        "synthetic_reports": "yes",
+    }
+    return train, validation, tags
+
+
+def run(data_dir: Path) -> Decision:
+    """Score the baseline, tune, gate and register (module docstring). Raises ValueError as
+    `labels.labeled`, `process.OverBudgetError` (R1) before anything is registered."""
+    cfg = load_config()
+    train, validation, tags = _training_frames(data_dir)
+    baseline = labels.mislabels(validation.frame, model.signature_baseline(validation.frame))
+    with tracking.start_run(EXPERIMENT, run_name="signature-baseline"):
+        mlflow.set_tags({**tags, "role": "baseline"})
+        mlflow.log_metrics(baseline.mlflow_metrics())
+    objective = Objective(train, validation, cfg.seed)
+    with tracking.start_run(EXPERIMENT, run_name="xgboost") as study_run:
+        mlflow.set_tags({**tags, "role": "study"})
+        mlflow.log_param("classify", cfg.model_dump_json())
+        tune.optimize(
+            objective, direction="minimize", budget=cfg.budget, seed=cfg.seed, label="classify"
+        )
+        best = objective.best
+        if best is None:
+            raise ValueError("no trial finished within the budget")
+        client = MlflowClient()
+        current = tracking.champion(client, MODEL)
+        verdict = gate(best.mislabels, baseline, incumbent_mislabels(current, tags))
+        md = report(baseline, best, verdict)
+        mlflow.log_params({**asdict(best.classifier.params), "best_trial": best.trial})
+        mlflow.log_metrics(best.mislabels.mlflow_metrics())
+        mlflow.log_text(md, "classification.md")
+        uri = tracking.log_pyfunc(
+            model.ClassifierModel(best.classifier),
+            packages=("common", "classification"),  # it imports only `classification.columns`
+            # The Linux build: the correlator loads it in its image (macOS installs `xgboost`).
+            requirements=(f"xgboost-cpu=={xgb.__version__}",),
+        )
+        if verdict.promote:
+            version_tags = {
+                **tags,
+                "study": study_run.info.run_id,
+                _MISLABELS: str(best.mislabels.overall.wrong),
+                "validation.incidents": str(best.mislabels.overall.total),
+                "validation.baseline_mislabels": str(baseline.overall.wrong),
+            }
+            replaces = None if current is None else str(current.version)
+            version = tracking.register(client, MODEL, uri, version_tags, replaces=replaces)
+            mlflow.set_tag("registered_version", version)
+        # last: a failure above leaves the run FAILED, never claiming a decision it did not make
+        mlflow.set_tag("verdict", "registered" if verdict.promote else "refused")
+    return Decision(md, verdict.promote)
+
+
+def report(baseline: labels.Mislabels, best: Best, verdict: Verdict) -> str:
+    """Markdown: mislabels / incidents (rate) per true category and overall, and the verdict."""
+
+    def cell(r: labels.Rate) -> str:
+        return "n/a (0 incidents)" if r.rate is None else f"{r.wrong}/{r.total} ({r.rate:.1%})"
+
+    found = best.mislabels
+    return "\n".join(
+        [
+            "## Fault classifier vs signature-only baseline "
+            "(validation weeks, SYNTHETIC faults and reports)",
+            "",
+            f"Mislabels / incidents (rate) by true category; the study's best: trial {best.trial}.",
+            "",
+            "| True category | Signature baseline | Classifier |",
+            "|---|---:|---:|",
+            *(
+                f"| {c} | {cell(baseline.by_category[c])} | {cell(found.by_category[c])} |"
+                for c in load_domain().faults
+            ),
+            f"| **overall** | {cell(baseline.overall)} | {cell(found.overall)} |",
+            "",
+            f"**{'Registered' if verdict.promote else 'Not registered'}:** {verdict.reason}.",
+            "",
+        ]
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    ap.add_argument("--data-dir", type=Path, default=Path("data"))
+    args = ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    optuna.logging.set_verbosity(optuna.logging.WARNING)
+    try:
+        decision = run(args.data_dir)
+    except cli.RUN_ERRORS as exc:
+        log.error("%s", exc)
+        return 1
+    sys.stdout.write(decision.report)
+    return 0 if decision.registered else REFUSED
+
+
+if __name__ == "__main__":
+    sys.exit(main())

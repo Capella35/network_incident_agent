@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import polars as pl
 import pytest
 
-from classification import features
+from classification import columns as col
 from common import splits
 from common.domain import load_domain
 from common.reports import FieldReport
@@ -122,7 +122,7 @@ def test_labeled_joins_each_incidents_label_to_its_feature_row(
     rows = out.frame.sort("n_cells").select(labels.LABEL, "n_cells", "n_reports").rows()
     assert rows == [(load_domain().no_fault(), 1.0, 0.0), ("site_power", 2.0, 1.0)]
     assert (out.champion_version, out.fault_schedule) == ("7", SCHEDULE)
-    assert out.frame[features.KEY].n_unique() == 2
+    assert out.frame[col.KEY].n_unique() == 2
 
 
 def test_labeled_refuses_alarms_scored_on_another_schedule(
@@ -132,3 +132,30 @@ def test_labeled_refuses_alarms_scored_on_another_schedule(
     for split in labels.SPLITS:
         with pytest.raises(ValueError, match="schedule changed"):
             labels.labeled(Path("data"), split)
+
+
+def _predicted(keys: list[str], categories: list[str]) -> pl.DataFrame:
+    return pl.DataFrame({col.KEY: keys, col.CATEGORY: categories})
+
+
+def test_mislabels_count_other_categories_overall_and_per_true_category() -> None:
+    nothing = load_domain().no_fault()
+    truth = pl.DataFrame(
+        {
+            col.KEY: ["a", "b", "c", "d"],
+            labels.LABEL: ["site_power", "site_power", "backhaul", nothing],
+        }
+    )
+    found = labels.mislabels(
+        truth, _predicted(["d", "c", "b", "a"], [nothing, "backhaul", "cell_outage", "site_power"])
+    )
+    assert (found.overall.wrong, found.overall.total, found.overall.rate) == (1, 4, 0.25)
+    assert found.by_category["site_power"] == labels.Rate(1, 2)
+    assert found.by_category["congestion"] == labels.Rate(0, 0)  # no incident: no rate
+    metrics = found.mlflow_metrics()
+    assert metrics["mislabel_rate"] == 0.25
+    assert (metrics["mislabel_rate_site_power"], metrics["incidents_site_power"]) == (0.5, 2.0)
+    assert "mislabel_rate_congestion" not in metrics
+    assert metrics["incidents_congestion"] == 0.0
+    with pytest.raises(ValueError, match="not for the labeled incidents"):
+        labels.mislabels(truth, _predicted(["a"], ["site_power"]))

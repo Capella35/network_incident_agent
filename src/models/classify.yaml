@@ -1,0 +1,24 @@
+# Fault classifier tuning (milestone 4, step 4; specs/05-classification.md). Fitted on the
+# training weeks' labeled incidents, tuned with Optuna on the validation weeks' (SYNTHETIC faults
+# and reports), objective: the mislabel rate. Test weeks never (Rule 7).
+version: 1
+
+seed: 7
+
+# Guardrail R4: the study stops at whichever comes first (a trial takes well under a second).
+budget:
+  n_trials: 60
+  timeout_s: 600
+
+# One range per `classification.model.Params` field: an int field is searched as integers.
+# log: log-scale search; step: a float searched on that grid.
+search:
+  max_depth: {low: 2, high: 6}
+  n_rounds: {low: 10, high: 300, log: true}
+  learning_rate: {low: 0.02, high: 0.5, log: true}
+  min_child_weight: {low: 0.1, high: 5.0, log: true}
+  max_tfidf_terms: {low: 0, high: 300}   # 0: no report text
+  # Best signature match under this: no_fault. On a grid from 0, which turns the rule off: a real
+  # incident often matches no signature at all (0.0; 16 of 54 on validation, 2026-11-30), so any
+  # threshold above 0 labels it no_fault, and a continuous search never tries 0 (DECISIONS.md).
+  no_fault_below: {low: 0.0, high: 1.0, step: 0.05}
