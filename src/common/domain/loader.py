@@ -244,6 +244,10 @@ class Lifecycle(FrozenModel):
         """The actions a human may take on an incident in `status`, in `lifecycle.yaml` order."""
         return [name for name, a in self.actions.items() if status in a.from_]
 
+    def correcting(self) -> list[str]:
+        """The actions that carry a correction (`corrects`), in `lifecycle.yaml` order."""
+        return [name for name, a in self.actions.items() if a.corrects]
+
 
 class Domain(FrozenModel):
     entities: dict[str, EntityType]

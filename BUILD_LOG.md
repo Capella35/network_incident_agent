@@ -20,6 +20,28 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-12-01 — Milestone 4, step 7: human-gate, S4, A5 tests; corrections export
+
+**What was built (branch `m4/step-7-human-gate-tests`, from `main` at `ff5aec8`):**
+- `tests/console/test_human_gate.py`: S4 read from `infra/db/*.sql` (a GRANT parser: column grants, `TABLE`, quoted roles, `WITH GRANT OPTION`, role membership, default privileges): `console_writer` writes only `incidents` status / `human_decision_by` / `human_correction` and new `incident_audit` rows; `readonly` and PUBLIC write nothing; `pipeline_writer` never writes a human field or the audit. A5: no console module but `actions.py` holds a SQL write (plain, `psycopg.sql` template, f-string, `insert_into`). Both with planted cases. Runs in CI (no Docker); the live grants stay in `tests/integration/test_human_gate_schema.py`.
+- Import-boundary rule (Rule 4, A1): only `console.app` reaches `console.actions`, also through a helper.
+- Page tests (`AppTest`): no database connection before a login (none at all on a wrong password); viewing an incident, the agent draft slot included, writes nothing.
+- `src/console/corrections.py` + `make corrections`: as `readonly`, every corrected incident → one Parquet row (key, replay run, correlator / detector / classifier versions, the classifier's category, the operator's category / severity / team / root / level / note, who and when from the latest correcting audit row). Checked before it replaces the last export: each row must give back its stored `human_correction`, the file must read back as written (temp file + rename). Never retrains.
+- Shared: `common.db.dict_rows` (dict-row reads; the console's queries use it), `Lifecycle.correcting()`.
+
+**Tests run and results:**
+- `make check`: 797 passed + 1 skipped, 91.31% coverage. `make test-integration`: 59 passed.
+- Planted violations in the real files, one at a time (restored after): label column granted to `console_writer` → S4 test fails; INSERT on `incident_audit` for `readonly` → fails; `status` granted to `pipeline_writer` → fails; a write (plain string, then a `psycopg.sql` template) in the draft slot of `app.py` → write test fails; `console.queries` importing `console.actions` → boundary test fails; login skipped (`_login() or "service"`) → 2 page tests fail; `target` ignoring `from` states → 14 transition tests + 1 fail; `act` without an operator → fails.
+- **Done when:** `make corrections` on the stack: 1 corrected incident (`INC-d061b17d-c042-5442-b092-c099c0c0cb25`, classifier `backhaul`, corrected `backhaul` / critical / transport / `AGG-1` (AggregationNode), by `ops.admin` 2026-12-01 08:51:43 UTC = audit event 10) → `data/corrections/corrections.parquet`; read back independently, equal to the stored `human_correction`.
+- Reviewed: `/simplify` (4 reviewers; applied: `dict_rows` shared with `console.queries`, `Lifecycle.correcting()`, the per-row check before the write, one test fake, the schema parsed once; skipped: moving `Correction` to a write-free module (drift is caught by the tests, which build rows with `Correction.stored()`), deriving the test's allowed columns from `actions.py` (the test restates the rule on purpose), reads over a `readonly` connection in the console (an open item)). `/code-review` medium: 2 important fixed (a rejected export overwrote the last good file → temp file + rename; an INNER lateral join dropped corrections without a matching audit row → LEFT JOIN, exported with no `corrected_by`), 5 nits fixed (write scan misses `psycopg.sql` / f-strings / `schema.table`; grant parser misses `WITH GRANT OPTION`, quotes, `TABLE`, membership; no `pipeline_writer` rule; CLAUDE.md), 1 skipped (a non-object `human_correction` gives a traceback: only `actions.act` writes it, S4).
+
+**Decisions made:** (also in DECISIONS.md)
+- Export format and place (Parquet under `data/corrections/`, a data script's output, git-ignored; `readonly` role); the gate's static checks read the schema files (CI) and the live grants stay an integration test.
+
+**Open items:**
+- The console reads over its `console_writer` connection; reading over `readonly` and handing `console_writer` only to `actions.act` would make A5 a database guarantee (needs a second password in the console's env).
+- Whether a correction may pick a root outside the correlator's candidates (Step 6 open item, the user's call).
+
 ## 2026-12-01 — Milestone 4, step 6: console
 
 **What was built (branch `m4/step-6-console`, from `main` at `c35be3e`):**

@@ -1,5 +1,5 @@
 .PHONY: help setup lint format typecheck test check data topology calibrate baseline features candidates evaluate validation-report correlation-report labels classify tune-correlation train union diagnose separation promote rollback inject clean clean-stack clean-plan \
-	env-check up down ps logs spark-smoke detect detect-stop correlate correlate-stop correlate-check console console-stop console-user detect-check detect-reset db-migrate db-topology replay sink replay-check dashboards \
+	env-check up down ps logs spark-smoke detect detect-stop correlate correlate-stop correlate-check console console-stop console-user corrections detect-check detect-reset db-migrate db-topology replay sink replay-check dashboards \
 	test-integration
 
 # Local stack. .env is read by Compose and sourced for Python; its values are never printed.
@@ -139,6 +139,9 @@ console-stop: env-check  ## Stop the incident console
 
 console-user:  ## Print a CONSOLE_OPERATORS entry (ARGS="<name>"; prompts for the password); paste it into the env file
 	uv run python -m console.auth $(ARGS)
+
+corrections: env-check  ## Milestone 4 Step 7: export human corrections (readonly role) as labeled data for a REVIEWED retrain, round-trip checked (ARGS="--out <file.parquet>"; default data/corrections/; stack running)
+	$(LOAD_ENV) uv run python -m console.corrections $(ARGS)
 
 detect-check: env-check  ## Milestone 2 Definition of done: replay a validation day, streamed alarms == offline (ARGS="--day 2013-12-03"; make detect first)
 	$(COMPOSE) --profile spark run --rm --build detect-check $(ARGS)

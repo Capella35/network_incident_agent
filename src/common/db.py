@@ -10,9 +10,11 @@ import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import Any
 
 import psycopg
 from psycopg import sql
+from psycopg.rows import dict_row
 
 
 class Role(StrEnum):
@@ -79,3 +81,9 @@ def insert_into(table: str, columns: Sequence[str]) -> sql.Composed:
         sql.SQL(", ").join(map(sql.Identifier, columns)),
         sql.SQL(", ").join(sql.Placeholder() * len(columns)),
     )
+
+
+def dict_rows(conn: Any, query: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
+    """`query`'s rows over `conn`, each as a column -> value dict."""
+    with conn.cursor(row_factory=dict_row) as cur:
+        return list(cur.execute(query, params).fetchall())
