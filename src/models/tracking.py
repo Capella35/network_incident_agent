@@ -41,6 +41,7 @@ log = logging.getLogger("models.tracking")
 
 EXPERIMENT = "detector-candidates"
 MODEL = "detector"  # the registered model promotions go to (models.promote)
+CLASSIFIER = "classifier"  # the fault classifier's registered model (models.classify)
 ALIAS = "champion"
 PREVIOUS = "previous_champion"  # version tag: the version this one replaced
 _RUNTIME = ("numpy", "pandas", "polars", "pyarrow", "pydantic", "pyyaml", "scikit-learn")
@@ -80,7 +81,7 @@ class Tuned:
 
 
 def _load_tuned(model_uri: str) -> tuple[Tuned, features.Spec | None]:
-    model = mlflow.pyfunc.load_model(model_uri).unwrap_python_model()
+    model = _unwrap(model_uri)
     if not isinstance(model, DetectorModel) or model.threshold is None or model.alarm is None:
         raise ValueError(f"{model_uri}: no tuned detector with a threshold")
     return Tuned(model.detector, model.threshold, model.alarm), model.spec
@@ -162,11 +163,30 @@ def load_version(client: MlflowClient, version: str, *, cache: Path) -> Champion
     here: the job and the parity check share `cache` (`make clean` removes it). Raises
     MlflowException if there is no such version, ValueError (`load_package`) if it is not a
     package, OSError / MlflowException if the copy cannot be made."""
-    registered = client.get_model_version(MODEL, version)
+    copy, registered = _version_copy(client, MODEL, version, cache)
+    return Champion(load_package(str(copy)), registered)
+
+
+def load_python_model(client: MlflowClient, model: str, version: str, *, cache: Path) -> Any:
+    """The unwrapped pyfunc model of registered version `version` of `model` (e.g. the
+    classifier), from its copy under `cache`/`model` (`local_copy`, kept as `load_version`
+    keeps them). Raises MlflowException if there is no such version, OSError / MlflowException
+    if the copy cannot be made or loaded; the caller checks the type."""
+    copy, _ = _version_copy(client, model, version, cache / model)
+    return _unwrap(str(copy))
+
+
+def _unwrap(model_uri: str) -> Any:
+    """The python model inside the pyfunc model at `model_uri`."""
+    return mlflow.pyfunc.load_model(model_uri).unwrap_python_model()
+
+
+def _version_copy(client: MlflowClient, model: str, version: str, cache: Path) -> tuple[Path, str]:
+    """The local copy of a registered version (`local_copy`) and its version number."""
+    registered = client.get_model_version(model, version)
     # The run ID too: a version number can come back after its version is deleted.
     target = cache / f"{registered.version}-{registered.run_id}"
-    copy = local_copy(f"models:/{MODEL}/{registered.version}", target)
-    return Champion(load_package(str(copy)), str(registered.version))
+    return local_copy(f"models:/{model}/{registered.version}", target), str(registered.version)
 
 
 def local_copy(model_uri: str, target: Path) -> Path:

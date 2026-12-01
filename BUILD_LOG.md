@@ -20,6 +20,28 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-11-30 — Milestone 4, step 5: streaming labels + parity
+
+**What was built (branch `m4/step-5-streaming-labels`, from `main` after #30 and #31):**
+- Merge order done: #30 (Step 4) and #31 (config_push window) squash-merged by the user; #31 retargeted to `main` by merging `main` into its branch (`git merge -s ours`, the squash's tree equal to the Step 4 commit; force-push is blocked).
+- `classification/label.py` (new): `Labeler`, `Label` (with its stored row form), `Labeled`, `label()`: ranked incidents → report text + labels, the one path for streaming and the parity check.
+- `correlation.service`: loads `classifier@champion` at start and pins it (`_champion_labeler`, `load_labeler`); each final incident is ranked and labeled from the same per-incident evidence, then written with `reported_description`, the labels and `classifier_model_version`; field reports read from Postgres (`PgStore.reports`); state changes only after labeling succeeds. No champion: unlabeled (the user's choice).
+- `evaluation.correlate_check`: labels the offline incidents with the version the streamed ones name (`classifier_of`), compares report text and labels with exact confidences.
+- `models.tracking.load_python_model` (any registered pyfunc by version, local copy), `CLASSIFIER`; `classification.features.to_frame`; `common.alarms.model_version` / `parse_model_version` (renamed from `detector_version` / `registered_version`).
+
+**Tests run and results:**
+- `make check`: 722 passed + 1 skipped, 90.94% coverage. New: labeled streaming = offline (`label`), unlabeled path, champion loading (pinned / none / not a classifier, throwaway MLflow), label row round trip, check comparisons (label, confidence exact, report text, mixed versions refused). `make test-integration`: 59 passed (labels and an unlabeled incident stored; field reports read per run).
+- `make correlate-check ARGS="--day 2013-12-03"`: **MATCH** three times (before review: run `3f5f005a`; after the review's refactor: `f3c25c73`; final code: `9e138413`), 1,464 alarms, 7 = 7 incidents, labeled by `classifier/4`. Labels on 2013-12-03: backhaul ×2, site_power ×4 (two flagged "not rooted at a AggregationNode"), cell_outage ×1; confidences 0.30–0.62.
+- Correlator memory (cap 384 MiB), final run sampled every 2 s: peak RSS 349 MiB (91%), anonymous 227 MiB, cgroup peak 330 MiB, 0 throttling, 0 OOM. The second run's cgroup peak reached the cap through reclaimable page cache (247 throttling events, no OOM).
+- Reviewed: `/simplify` (4 reviewers: labeling moved to `classification`, `Label` row form, version helpers renamed, shared classifier test fixture and pyfunc unwrap; skipped: a reader in `producer.reports` (the generator: correlation must not reach it), a uniform model-cache layout); `/code-review` medium (memory finding checked against the measurement; state changed only after labeling; report timing documented; loader tests added; 2 docstrings fixed). The refactor also fixed an unlabeled write that would have put NULL into the NOT NULL `label_violations`.
+
+**Decisions made:** (also in DECISIONS.md)
+- No champion → unlabeled (the user's choice); classifier pinned at start; one labeling path; report timing; no image change; version helpers renamed.
+
+**Open items:**
+- R1: the correlator's peak RSS was 91% of its 384 MiB cap with the classifier loaded; **the user chose to raise the cap to 448 MiB** (compose file + DECISIONS). Not yet run at 448 (no behavior change below the cap).
+- Detector, correlator and sink stopped.
+
 ## 2026-11-30 — Milestone 4: config_push signature window (follow-up to step 4)
 
 **What was built (branch `m4/config-push-window`, from `m4/step-4-classifier`):**

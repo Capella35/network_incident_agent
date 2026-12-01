@@ -27,14 +27,15 @@ TOPIC = "alarms"  # created by infra/kafka/create-topics.sh
 _NAMESPACE = uuid.UUID("27636bde-9576-4300-bcfc-4a432ee275ce")
 
 
-def detector_version(model: str, version: str) -> str:
-    """How an alarm names the registered model version that raised it, e.g. `detector/1`."""
+def model_version(model: str, version: str) -> str:
+    """How a registered model version is named where it is stored, e.g. `detector/1` on an
+    alarm (its detector) or `classifier/4` on an incident (its labels)."""
     return f"{model}/{version}"
 
 
-def registered_version(detector: str) -> tuple[str, str]:
-    """(model, version) of an alarm's detector version (`detector_version`'s inverse)."""
-    model, _, version = detector.rpartition("/")
+def parse_model_version(named: str) -> tuple[str, str]:
+    """(model, version) of a `model_version` name (its inverse)."""
+    model, _, version = named.rpartition("/")
     return model, version
 
 

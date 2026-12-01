@@ -12,22 +12,9 @@ import pytest
 from classification import columns as col
 from classification import model
 from common.domain import load_domain
-from tests.classification.conftest import TRAIN_TYPES, frame, row, training
+from tests.classification.conftest import PARAMS, TRAIN_TYPES, fitted, frame, row, training
 
-PARAMS = model.Params(
-    max_depth=3,
-    n_rounds=30,
-    learning_rate=0.3,
-    min_child_weight=0.5,
-    max_tfidf_terms=50,
-    no_fault_below=0.5,
-)
 NOTHING = load_domain().no_fault()
-
-
-def fitted(params: model.Params = PARAMS) -> model.Classifier:
-    x, y = training()
-    return model.Classifier.fit(x, y, params, seed=7)
 
 
 def test_each_trained_fault_type_is_labeled_with_its_rule_fields() -> None:

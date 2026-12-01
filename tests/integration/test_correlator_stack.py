@@ -4,13 +4,16 @@ incidents, their alarms and heartbeats are stored once. Writes are rolled back."
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
 import psycopg
 import pytest
 
+from classification.label import Label, Labeled
 from common.alarms import AlarmMessage
+from common.reports import FieldReport
 from common.telemetry import MODELED_FIELDS, TRAFFIC_FIELDS
 from correlation import evidence
 from correlation import service as svc
@@ -18,6 +21,7 @@ from correlation.config import correlator_version
 from correlation.group import group
 from correlation.pipeline import Correlated
 from correlation.rank import EvidenceWindow, Inputs, rank
+from producer.reports import write_field_reports
 from producer.sink import PgWriter
 from streaming import features, job
 from tests.correlation.conftest import SETTINGS
@@ -82,8 +86,26 @@ def test_unwritten_write_and_heartbeat_round_trip(writer_conn: psycopg.Connectio
             features.load_config(),
         )
         ranking = rank(inc, stored, Inputs(INDEX, ev, (), SETTINGS))
-        store.write([Correlated(inc, ranking)])
-        store.write([Correlated(inc, ranking)])  # a re-run: stored once
+        label = Label("site_power", "major", "field_ops", 0.875, ("a note",), "classifier/4")
+        written = Labeled(Correlated(inc, ranking), "power gone at the site", label)
+        store.write([written])
+        store.write([written])  # a re-run: stored once
+        stored_label = writer_conn.execute(
+            "SELECT reported_description, fault_category, severity, owning_team, "
+            "classifier_confidence, label_violations, classifier_model_version "
+            "FROM incidents WHERE incident_id = %s",
+            (inc.incident_id,),
+        ).fetchone()
+        assert Label.of_row(stored_label[1:]) == label
+        assert stored_label[0] == written.reported_description
+        bare = replace(inc, incident_id=unique("INC-unlabeled"), alarm_ids=())
+        store.write([Labeled(Correlated(bare, ranking), None, None)])  # no classifier
+        unlabeled = writer_conn.execute(
+            "SELECT reported_description, fault_category, label_violations, "
+            "classifier_model_version FROM incidents WHERE incident_id = %s",
+            (bare.incident_id,),
+        ).fetchone()
+        assert unlabeled == (None, None, [], None)
         n = writer_conn.execute(
             "SELECT count(*) FROM incident_alarms WHERE incident_id = %s", (inc.incident_id,)
         ).fetchone()
@@ -97,6 +119,15 @@ def test_unwritten_write_and_heartbeat_round_trip(writer_conn: psycopg.Connectio
             "SELECT count(*) FROM correlator_heartbeats WHERE job_id = %s", (beat.job_id,)
         ).fetchone()
         assert n == (1,)
+
+
+def test_field_reports_are_read_for_their_run(writer_conn: psycopg.Connection[Any]) -> None:
+    run, at = unique("corr"), telemetry_message().interval_start
+    report = FieldReport("RPT-1", "SITE-1", at, "power gone at the site")
+    with writer_conn.transaction(force_rollback=True):
+        write_field_reports(writer_conn, run, [report])
+        write_field_reports(writer_conn, unique("other"), [report])
+        assert svc.PgStore(writer_conn, writer_conn).reports(run) == (report,)
 
 
 def test_the_topology_loads_from_postgres(writer_conn: psycopg.Connection[Any]) -> None:

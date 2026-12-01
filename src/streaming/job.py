@@ -370,7 +370,7 @@ def version_marker(checkpoint: str | Path) -> Path:
 
 
 def pinned_version(checkpoint: str | Path) -> str | None:
-    """The detector version (`alarms.detector_version`) pinned to `checkpoint`; None before the
+    """The detector version (`alarms.model_version`) pinned to `checkpoint`; None before the
     job's first start on it."""
     marker = version_marker(checkpoint)
     return marker.read_text().split()[0] if marker.exists() else None

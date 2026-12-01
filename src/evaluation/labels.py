@@ -104,7 +104,7 @@ def labeled(data_dir: Path, split: splits.Split) -> Labeled:
     messages = correlation_report.messages(
         scoring.alarms,
         run=correlation_report.offline_run(split),
-        detector=alarms.detector_version(tracking.MODEL, scoring.version),
+        detector=alarms.model_version(tracking.MODEL, scoring.version),
     )
     correlated = correlate(messages, context.inputs, until=correlation_report.last_interval(days))
     frame = incident_features.frame(correlated, context.inputs, context.field_reports)

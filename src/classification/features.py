@@ -100,7 +100,12 @@ def frame(
     correlated: Sequence[Correlated], inputs: Inputs, reports: Sequence[FieldReport]
 ) -> pl.DataFrame:
     """One feature row per incident, with `columns.schema()`."""
-    rows = [incident_features(c, inputs, reports) for c in correlated]
+    return to_frame([incident_features(c, inputs, reports) for c in correlated])
+
+
+def to_frame(rows: Sequence[dict[str, Any]]) -> pl.DataFrame:
+    """`incident_features` rows as a frame with `columns.schema()` (each row may come with its
+    own inputs: the streaming correlator's evidence is per incident)."""
     return pl.DataFrame(rows, schema=schema(), orient="row")
 
 

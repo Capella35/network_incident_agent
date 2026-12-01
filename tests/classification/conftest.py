@@ -8,6 +8,7 @@ from typing import Any
 import polars as pl
 
 from classification import columns as col
+from classification import model
 
 # What a planted incident of each fault type shows: its root level and the report words a field
 # engineer might use (SYNTHETIC); its own signature fits.
@@ -59,3 +60,19 @@ TRAIN_TYPES = ("cell_outage", "site_power", "backhaul", "config_push")
 def training(per_type: int = 5) -> tuple[pl.DataFrame, list[str]]:
     rows = [row(f"T-{f}-{i}", f) for f in TRAIN_TYPES for i in range(per_type)]
     return frame(rows), [f for f in TRAIN_TYPES for _ in range(per_type)]
+
+
+PARAMS = model.Params(
+    max_depth=3,
+    n_rounds=30,
+    learning_rate=0.3,
+    min_child_weight=0.5,
+    max_tfidf_terms=50,
+    no_fault_below=0.5,
+)
+
+
+def fitted(params: model.Params = PARAMS) -> model.Classifier:
+    """A classifier fitted on `training()` (seeded: deterministic)."""
+    x, y = training()
+    return model.Classifier.fit(x, y, params, seed=7)
