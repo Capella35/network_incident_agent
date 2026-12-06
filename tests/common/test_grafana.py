@@ -216,3 +216,19 @@ def test_correlation_dashboard_reads_one_run_and_version_and_labels_synthetic() 
     stat = next(p for p in dash["panels"] if p["type"] == "stat")
     assert stat["targets"][0]["rawSql"] == grafana.UNCORRELATED_MINUTES_SQL
     assert [p["id"] for p in dash["panels"]] == list(range(1, len(dash["panels"]) + 1))
+
+
+def test_classification_dashboard_reads_one_run_and_version_and_never_ground_truth() -> None:
+    dash = grafana.classification_dashboard()
+    assert [v["name"] for v in dash["templating"]["list"]] == ["run", "version"]
+    sqls = [t["rawSql"] for p in dash["panels"] for t in p["targets"]]
+    assert len(sqls) == 5
+    for q in sqls:  # never mixes runs or correlator versions
+        assert "replay_run_id = '$run'" in q and "correlator_version = '$version'" in q
+    joined = " ".join(sqls)
+    assert "incident_audit" in joined and "human_correction" in joined
+    assert "ground_truth" not in joined and "fault_id" not in joined  # Rule 6
+    assert "SYNTHETIC" in dash["description"]  # Rule 9
+    for name in load_domain().faults:  # categories come from the data, not the generator
+        assert name not in joined
+    assert [p["id"] for p in dash["panels"]] == list(range(1, len(dash["panels"]) + 1))

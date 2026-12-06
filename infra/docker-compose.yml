@@ -314,7 +314,7 @@ services:
     build:
       context: ..
       dockerfile: infra/console/Dockerfile
-    image: netops-console:m4-step6
+    image: netops-console:m4-step9
     profiles: ["console"]
     depends_on:
       postgres:
@@ -330,6 +330,8 @@ services:
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
       POSTGRES_DB: ${POSTGRES_DB:-netops}
+      # The pages read as `readonly`; `console_writer` only for an action (M4 Step 9).
+      READONLY_PASSWORD: ${READONLY_PASSWORD:?set READONLY_PASSWORD in .env}
       CONSOLE_WRITER_PASSWORD: ${CONSOLE_WRITER_PASSWORD:?set CONSOLE_WRITER_PASSWORD in .env}
       CONSOLE_OPERATORS: ${CONSOLE_OPERATORS:-}
       POLARS_MAX_THREADS: "1"

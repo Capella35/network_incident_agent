@@ -1,5 +1,5 @@
 """What the console reads (milestone 4, step 6): fixed queries, parameters only, as the
-`console_writer` role (SELECT on what it shows; `infra/db/008_human_gate.sql`).
+`readonly` role (step 9: the pages never hold the `console_writer` connection).
 
 Incidents sit on a SYNTHETIC topology; on fault-injected replays their faults and field reports
 are SYNTHETIC, and the MODELED KPIs (load, latency, drops) are modeled from load.

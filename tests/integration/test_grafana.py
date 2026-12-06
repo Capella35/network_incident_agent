@@ -149,7 +149,13 @@ def _panel_results(uid: str, run: str, version: str) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize(
-    "uid", [grafana.DETECTION_UID, grafana.DETECTOR_HEALTH_UID, grafana.CORRELATION_UID]
+    "uid",
+    [
+        grafana.DETECTION_UID,
+        grafana.DETECTOR_HEALTH_UID,
+        grafana.CORRELATION_UID,
+        grafana.CLASSIFICATION_UID,
+    ],
 )
 def test_generated_dashboards_provisioned_and_their_queries_run(uid: str) -> None:
     _panel_results(uid, "no-such-run", "no-such-version")
@@ -182,6 +188,25 @@ def test_correlation_panels_show_the_latest_replayed_run() -> None:
     data = {k: v for k, v in results.items() if k[0] in titles}
     empty = [k for k, v in data.items() if not _rows(v)]
     assert len(data) == sum(len(p["targets"]) for p in panels) and not empty, (run, version, empty)
+
+
+def test_classification_panels_show_a_run_an_operator_acted_on() -> None:
+    """Milestone 4 Step 9: every panel has rows for the newest run with a corrected incident
+    (a correction is also an audited action and a status change)."""
+    status, found = _query(  # the panels' window: validation days
+        "SELECT i.replay_run_id, i.correlator_version FROM incidents i "
+        "JOIN incident_audit a USING (incident_id) WHERE i.human_correction IS NOT NULL "
+        "AND $__timeFilter(i.opened_at) ORDER BY a.at DESC LIMIT 1",
+        VALIDATION_FROM,
+        VALIDATION_TO,
+    )
+    assert status == 200, found
+    if not _rows(found):
+        pytest.skip("no corrected incident on validation days: correct one (make console)")
+    run, version = _rows(found)[0]
+    results = _panel_results(grafana.CLASSIFICATION_UID, run, version)
+    empty = [k for k, v in results.items() if not _rows(v)]
+    assert len(results) == 5 and not empty, (run, version, empty)
 
 
 @pytest.mark.parametrize(

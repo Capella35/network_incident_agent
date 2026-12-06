@@ -150,11 +150,11 @@ Moved to `specs/00-overview.md` → Definition of done (2026-11-22). Changing a 
 
 - **Groq model:** chosen at Milestone 5, by tool-calling reliability on the agent eval set.
 - **Data versioning:** DVC vs. plain versioned snapshots (plain snapshots recommended).
-- **Owning team (M4):** derive from the predicted fault category by lookup instead of predicting it; predict severity only for `congestion`.
-- **SYNTHETIC dispatch matrix (M4):** `dispatch.yaml` mapping fault type + region/time/vendor to a team, deterministic, modeled on public frameworks.
+- ~~**Owning team (M4)**~~ resolved 2026-11-29: severity and team derived from the predicted category (congestion's severity from the root's level); DECISIONS.md.
+- **SYNTHETIC dispatch matrix (deferred from M4):** `dispatch.yaml` mapping fault type + region/time/vendor to a team, deterministic, modeled on public frameworks. Not needed for M4 (team follows the category); revisit with the agent (M5) or the write-up.
 - **SYNTHETIC runbooks + `get_runbook` tool (M5):** cited by the agent, passed as data.
 - **Concurrent investigations (M5):** one agent run per incident, severity queue, shared global budget; possible `related_open_incidents` tool.
-- **Class imbalance in the incident classifier (M4):** per-class metrics and macro-F1, class weights, more training-split faults; validation/test keep their natural mix; watch `no_fault`.
+- **Class imbalance in the incident classifier (from M4):** per-category mislabels are reported (M4 Step 8); class weights and more training-split faults not tried. `no_fault` is 4/4 wrong on validation (the rule is off, DECISIONS 2026-11-30); congestion has 1 validation incident. Revisit before the M6 test run.
 - **Detection delay with censoring (M2 Steps 5–6):** Kaplan–Meier time-to-detection (missed and window-cut faults censored); Step 6 optimises the KM median.
-- **Severity from load (M4):** latency and drop rate saturate under overload; use `load_ratio`.
+- ~~**Severity from load (M4)**~~ resolved 2026-11-29: severity is derived from the category and root level, not predicted from load.
 - **MCP wrapper for agent tools:** decide after Milestone 5's quality bar is met.

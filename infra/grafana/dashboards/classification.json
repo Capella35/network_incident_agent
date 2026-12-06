@@ -1,0 +1,256 @@
+{
+  "description": "The classifier's labels on one run's incidents and what operators did with them. Opens on the validation weeks (data time): pick the time range of another run. Labels from the registered classifier on detector incidents; on injected replays the faults and field reports are SYNTHETIC. Human status, corrections and the audit trail are written only by the console, by a logged-in operator.",
+  "editable": false,
+  "graphTooltip": 1,
+  "panels": [
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "netops-postgres"
+      },
+      "description": "Unlabeled: written while no classifier was registered.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "netops-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COALESCE(fault_category, 'unlabeled') AS category, count(*) AS incidents\nFROM incidents\nWHERE replay_run_id = '$run' AND correlator_version = '$version' AND $__timeFilter(opened_at)\nGROUP BY 1 ORDER BY 2 DESC",
+          "refId": "A"
+        }
+      ],
+      "title": "Incidents by fault category (classifier)",
+      "type": "barchart"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "netops-postgres"
+      },
+      "description": "Lifecycle status (`lifecycle.yaml`); only a console action moves it.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 0
+      },
+      "id": 2,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "netops-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT status, count(*) AS incidents\nFROM incidents\nWHERE replay_run_id = '$run' AND correlator_version = '$version' AND $__timeFilter(opened_at)\nGROUP BY 1 ORDER BY 2 DESC",
+          "refId": "A"
+        }
+      ],
+      "title": "Incidents by status (human decisions)",
+      "type": "barchart"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "netops-postgres"
+      },
+      "description": "Labeled data for a reviewed retrain (`make corrections`); the classifier's labels are kept beside them.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 0
+      },
+      "id": 3,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "netops-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COALESCE(fault_category, 'unlabeled') AS classifier,\n  human_correction->>'fault_category' AS operator, count(*) AS incidents\nFROM incidents\nWHERE replay_run_id = '$run' AND correlator_version = '$version' AND $__timeFilter(opened_at) AND human_correction IS NOT NULL\nGROUP BY 1, 2 ORDER BY 3 DESC",
+          "refId": "A"
+        }
+      ],
+      "title": "Corrections: classifier vs operator category",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "netops-postgres"
+      },
+      "description": "Label violations: a label that breaks a domain constraint is kept and flagged, never hidden. Labels from the registered classifier on detector incidents; on injected replays the faults and field reports are SYNTHETIC. Human status, corrections and the audit trail are written only by the console, by a logged-in operator.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 8
+      },
+      "id": 4,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "netops-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT incident_id, opened_at, fault_category, severity, owning_team,\n  classifier_confidence, label_violations, classifier_model_version, status,\n  human_decision_by\nFROM incidents\nWHERE replay_run_id = '$run' AND correlator_version = '$version' AND $__timeFilter(opened_at)\nORDER BY opened_at",
+          "refId": "A"
+        }
+      ],
+      "title": "Labels (replay run $run, $version)",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "netops-postgres"
+      },
+      "description": "Every action an operator took on this run's incidents, newest first (append-only).",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 17
+      },
+      "id": 5,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "netops-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT a.at, a.actor, a.action, a.from_status, a.to_status, a.incident_id\nFROM incident_audit a JOIN incidents i USING (incident_id)\nWHERE replay_run_id = '$run' AND correlator_version = '$version'\nORDER BY a.at DESC LIMIT 50",
+          "refId": "A"
+        }
+      ],
+      "title": "Human actions (audit trail, wall clock)",
+      "type": "table"
+    }
+  ],
+  "refresh": "1m",
+  "schemaVersion": 39,
+  "tags": [
+    "netops",
+    "synthetic-topology"
+  ],
+  "templating": {
+    "list": [
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "netops-postgres"
+        },
+        "definition": "SELECT replay_run_id FROM incidents GROUP BY 1 ORDER BY max(stored_at) DESC",
+        "label": "Replay run",
+        "name": "run",
+        "query": "SELECT replay_run_id FROM incidents GROUP BY 1 ORDER BY max(stored_at) DESC",
+        "refresh": 1,
+        "sort": 0,
+        "type": "query"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "netops-postgres"
+        },
+        "definition": "SELECT correlator_version FROM incidents WHERE replay_run_id = '$run' GROUP BY 1 ORDER BY max(stored_at) DESC",
+        "label": "Correlator version",
+        "name": "version",
+        "query": "SELECT correlator_version FROM incidents WHERE replay_run_id = '$run' GROUP BY 1 ORDER BY max(stored_at) DESC",
+        "refresh": 1,
+        "sort": 0,
+        "type": "query"
+      }
+    ]
+  },
+  "time": {
+    "from": "2013-12-01T23:00:00.000Z",
+    "to": "2013-12-15T23:00:00.000Z"
+  },
+  "timezone": "utc",
+  "title": "Classification and human actions (milestone 4)",
+  "uid": "netops-classification",
+  "version": 1
+}

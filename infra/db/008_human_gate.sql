@@ -67,8 +67,8 @@ GRANT UPDATE (updated_at, settled, affected_cells, root_node_id, root_node_level
     ON incidents TO pipeline_writer;
 COMMIT;
 
--- The console reads what it shows and changes status and the human fields only (S4); its
--- audit rows are append-only (no UPDATE or DELETE).
+-- The console changes status and the human fields only (S4); its audit rows are append-only
+-- (no UPDATE or DELETE). Its reads were narrowed in 010_console_reads.sql (M4 step 9).
 GRANT SELECT ON incidents, incident_alarms, alarms, telemetry_raw, change_events,
                 topology_nodes, topology_edges, incident_audit TO console_writer;
 GRANT UPDATE (status, human_decision_by, human_correction) ON incidents TO console_writer;
