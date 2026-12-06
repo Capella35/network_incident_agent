@@ -13,7 +13,7 @@ placeholder() {
 }
 
 for name in POSTGRES_PASSWORD PIPELINE_WRITER_PASSWORD READONLY_PASSWORD CONSOLE_WRITER_PASSWORD \
-  GRAFANA_ADMIN_PASSWORD; do
+  AGENT_WRITER_PASSWORD GRAFANA_ADMIN_PASSWORD; do
   value=$(printenv "$name" || true)
   if [ -z "$value" ]; then
     echo "preflight: $name is empty; set it in .env" >&2

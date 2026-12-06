@@ -1,0 +1,112 @@
+"""The ops agent against the running Postgres (milestone 5, step A; guardrails S4, A2, P1).
+
+- `agent_writer` inserts agent runs and steps and nothing else: no read, no incident field, no
+  audit row, no update or delete of a run.
+- Every tool runs as `readonly` on a stored incident and returns a result, not an error.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Iterator
+from datetime import timedelta
+from typing import Any
+
+import psycopg
+import pytest
+from psycopg.types.json import Jsonb
+
+from agent.config import load_config
+from agent.tools import Scope, call
+from common.db import Role, dict_rows
+from tests.integration.conftest import settings_for
+
+pytestmark = pytest.mark.integration
+REFUSED = psycopg.errors.InsufficientPrivilege
+
+_RUN = (
+    "INSERT INTO agent_runs (run_id, incident_id, question, operator, provider, model, "
+    "started_at, finished_at, status, answer, llm_calls, tool_calls, tokens_in, tokens_out) "
+    "VALUES (%s, 'INC-x', 'why?', 'ops.test', 'groq', 'm', now(), now(), 'answered', %s, "
+    "1, 0, 10, 5)"
+)
+
+
+@pytest.fixture
+def agent_writer() -> Iterator[psycopg.Connection[Any]]:
+    with settings_for(Role.AGENT_WRITER).connect() as conn, conn.transaction(force_rollback=True):
+        yield conn
+
+
+def _refused(conn: psycopg.Connection[Any], query: str) -> None:
+    with pytest.raises(REFUSED), conn.transaction():  # a savepoint: the test goes on after it
+        conn.execute(query)
+
+
+def test_the_agent_writer_inserts_a_run_and_its_steps(
+    agent_writer: psycopg.Connection[Any],
+) -> None:
+    run = uuid.uuid4()
+    agent_writer.execute(_RUN, (run, Jsonb({"answer": "x"})))
+    agent_writer.execute(
+        "INSERT INTO agent_steps (run_id, step, kind, at, model, outcome) "
+        "VALUES (%s, 1, 'llm', now(), 'm', 'ok')",
+        (run,),
+    )
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT 1 FROM agent_runs",  # it writes its own rows; it reads nothing
+        "SELECT 1 FROM incidents",
+        "SELECT 1 FROM telemetry_raw",
+        "UPDATE agent_runs SET status = 'failed'",
+        "DELETE FROM agent_steps",
+        "UPDATE incidents SET status = status",
+        "INSERT INTO incident_audit (incident_id) VALUES ('INC-x')",
+    ],
+)
+def test_the_agent_writer_does_nothing_else(
+    agent_writer: psycopg.Connection[Any], query: str
+) -> None:
+    _refused(agent_writer, query)
+
+
+@pytest.fixture
+def investigation() -> Iterator[tuple[Scope, dict[str, Any]]]:
+    """A `readonly` scope on a stored incident whose ranking holds its signature checks."""
+    with settings_for(Role.READONLY).connect() as conn:
+        rows = dict_rows(
+            conn,
+            "SELECT incident_id, replay_run_id, opened_at, root_node_id, root_candidates "
+            "FROM incidents WHERE root_candidates -> 0 ? 'matches' "
+            "ORDER BY stored_at DESC LIMIT 1",
+        )
+        if not rows:
+            pytest.skip("no ranked incidents stored: replay a day with detect, sink, correlate")
+        yield Scope(conn, rows[0]["replay_run_id"], load_config().tools), rows[0]
+
+
+def test_every_tool_answers_on_a_stored_incident(
+    investigation: tuple[Scope, dict[str, Any]],
+) -> None:
+    scope, inc = investigation
+    root, start = inc["root_node_id"], inc["opened_at"]
+    window = {"start": (start - timedelta(hours=1)).isoformat(), "end": start.isoformat()}
+    fault = inc["root_candidates"][0]["signature"] or next(
+        iter(inc["root_candidates"][0]["matches"])
+    )
+    calls = {
+        "get_incident": {"incident_id": inc["incident_id"]},
+        "get_topology": {"node_id": root, "depth": 1},
+        "query_kpis": {"node_ids": [root], "kpis": ["load_ratio"], **window},
+        "list_alarms": {"node_id": root, **window},
+        "list_change_events": {"node_ids": [root], **window},
+        "check_signature": {"fault_type": fault, "incident_id": inc["incident_id"]},
+    }
+    for name, args in calls.items():
+        obs = call(scope, name, args)
+        assert obs.error is None, f"{name}: {obs.error}"
+    topo = call(scope, "get_topology", calls["get_topology"]).result
+    assert topo is not None and topo["node"]["node_id"] == root

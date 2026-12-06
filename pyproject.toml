@@ -51,7 +51,7 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 # One package per component under src/ (see DECISIONS.md 2026-11-14). Add each as it gets code.
-packages = ["src/common", "src/producer", "src/streaming", "src/models", "src/evaluation", "src/correlation", "src/classification", "src/console"]
+packages = ["src/common", "src/producer", "src/streaming", "src/models", "src/evaluation", "src/correlation", "src/classification", "src/console", "src/agent"]
 
 [tool.ruff]
 line-length = 100
@@ -83,7 +83,7 @@ max-positional-args = 5
 [tool.mypy]
 python_version = "3.11"
 mypy_path = "src"
-packages = ["common", "producer", "streaming", "models", "evaluation", "correlation", "classification", "console"]
+packages = ["common", "producer", "streaming", "models", "evaluation", "correlation", "classification", "console", "agent"]
 strict = true
 plugins = ["pydantic.mypy"]
 

@@ -2,7 +2,8 @@
 A1, A5), each shown to fail on a planted violation.
 
 - S4: in the schema files, the console's role writes only incident status, the human fields and
-  new audit rows; `readonly` (Grafana, later the agent) and PUBLIC write nothing. The running
+  new audit rows; the agent runner's role only inserts agent runs and steps (M5); `readonly`
+  (Grafana, the agent's tools) and PUBLIC write nothing. The running
   database's grants are checked by `tests/integration/test_human_gate_schema.py`.
 - One write path (A1's console half, A5): no console module but `console.actions` holds a write
   statement, so nothing else the console draws (the agent's draft slot included) can change an
@@ -31,6 +32,8 @@ CONSOLE_WRITES = {
         "incident_id", "actor", "action", "from_status", "to_status", "details",
     },
 }  # fmt: skip
+# The agent runner's only writes (infra/db/011_agent.sql): new runs and their steps.
+AGENT_WRITES = {("agent_runs", "INSERT"), ("agent_steps", "INSERT")}
 READ_ONLY = {Role.READONLY.value, "public"}
 # The pipeline never takes a human decision (Rule 4): not these columns, not the audit trail.
 HUMAN_FIELDS = CONSOLE_WRITES[("incidents", "UPDATE")]
@@ -78,6 +81,8 @@ def s4_violations(given: list[Grant]) -> list[str]:
             if allowed is None or g.columns is None or not g.columns <= allowed:
                 cols = "all columns" if g.columns is None else ", ".join(sorted(g.columns))
                 found.append(f"console_writer gets {g.privilege} ({cols}) on {g.table}")
+        elif g.role == Role.AGENT_WRITER and (g.table, g.privilege) not in AGENT_WRITES:
+            found.append(f"agent_writer gets {g.privilege} on {g.table}")
         elif g.role == Role.PIPELINE_WRITER and (
             g.table == "incident_audit"
             or (g.table == "incidents" and (g.columns is None or g.columns & HUMAN_FIELDS))
@@ -95,6 +100,8 @@ def test_the_schema_gives_the_console_status_human_fields_and_audit_rows_only() 
     assert s4_violations(schema) == []
     writes = {(g.table, g.privilege) for g in schema if g.role == Role.CONSOLE_WRITER}
     assert set(CONSOLE_WRITES) <= writes  # the parser sees the real grants
+    agent = {(g.table, g.privilege) for g in schema if g.role == Role.AGENT_WRITER}
+    assert {w for w in agent if w[1] not in READS} == AGENT_WRITES
 
 
 def test_planted_grants_are_caught() -> None:
@@ -110,7 +117,10 @@ def test_planted_grants_are_caught() -> None:
     GRANT console_writer TO readonly;                                       -- membership
     GRANT UPDATE (settled, status) ON incidents TO pipeline_writer;
     GRANT INSERT ON incident_audit TO pipeline_writer;
+    GRANT UPDATE ON agent_runs TO agent_writer;                             -- a rewrite
+    GRANT INSERT ON incidents TO agent_writer;
     GRANT SELECT ON incidents TO console_writer, readonly;                  -- fine
+    GRANT INSERT ON agent_steps TO agent_writer;                            -- fine
     GRANT UPDATE (settled) ON incidents TO pipeline_writer;                 -- fine
     """
     assert s4_violations(grants(planted)) == [
@@ -126,6 +136,8 @@ def test_planted_grants_are_caught() -> None:
         "readonly gets MEMBERSHIP on console_writer",
         "pipeline_writer gets UPDATE on incidents (a human decision)",
         "pipeline_writer gets INSERT on incident_audit (a human decision)",
+        "agent_writer gets UPDATE on agent_runs",
+        "agent_writer gets INSERT on incidents",
     ]
 
 

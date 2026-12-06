@@ -1,0 +1,20 @@
+# Ops agent settings (milestone 5; specs/06-ops-agent.md, guardrails C2-C5, A2).
+# The provider, model and key come from the environment (LLM_PROVIDER, LLM_MODEL, LLM_API_KEY),
+# never from this file. Values marked (default) are the guardrails' starting points.
+version: 1
+
+enabled: false            # C2: off by default; a run also needs LLM_API_KEY
+# Same provider only, on a provider failure only (DECISIONS 2026-12-06). null until the account's
+# limits page shows it free (M5 Step A).
+fallback_model: null
+
+caps:
+  llm_calls_per_run: 200      # C3 (default)
+  tokens_per_run: 200000      # C3 (default)
+  tool_calls_per_question: 8  # C4 (default)
+
+tools:
+  max_span_hours: 6       # A2: a time range's longest span (36 intervals)
+  max_nodes: 5            # A2: node IDs per call
+  max_depth: 2            # A2: topology levels below a node
+  max_rows: 48            # A2 + the provider's tokens per minute: rows per result
