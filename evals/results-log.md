@@ -23,6 +23,27 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-11-29 | validation | 80c52048 (fault schedule 62d292f4) | **M3 Step 6 tuned correlator** `correlation/1-5f660d48` (window 6, settle 6, weights 1/1/1), chosen by `make tune-correlation` (grid runs 9e6ec630, f260495b) | `detector` v1 + correlator, report run 1022c294 | 71.9% (41/57 faults matched) | – | 0.29 (4 false of 58 incidents) | 2013-12-02 → 12-15 (14) | **94.7%** (36/38 multi-cell incidents; #1-2 97.4%; per fault 93.5%, 29/31) | – |
 | 2026-11-29 | validation | 80c52048 (fault schedule 62d292f4) | **M3 Step 10 Milestone 3 validation report** (`make correlation-report` on `main` c575880, after the streaming correlator, parity check and dashboards): correlator `correlation/1-5f660d48` | `detector` v1 + correlator, report run **1c6ca70e** (MLflow `detector-evaluation`) | 71.9% (41/57 faults matched) | – | 0.29 (4 false of 58 incidents; compression 67.97) | 2013-12-02 → 12-15 (14) | **94.7%** (36/38 multi-cell; #1-2 97.4%; per fault 93.5%, 29/31): identical to 1022c294 | – |
 | 2026-11-30 | validation | 80c52048 (fault schedule 62d292f4) | **config_push signature window** (`alarm_lag_max_intervals` 36; branch `m4/config-push-window`): correlator `correlation/1-6ac0818d` | `detector` v1 + correlator, report run **bd9bf45b** (MLflow `detector-evaluation`) | 71.9% (41/57 faults matched) | – | 0.29 (4 false of 58 incidents; compression 67.95) | 2013-12-02 → 12-15 (14) | **94.7%** (36/38; #1-2 97.4%; per fault 93.5%): unchanged; the config_push signature now matches 5/5 | **classifier v4: 10.3%** (6/58; study 02e7aa55; signature baseline 11/58) |
+| 2026-12-05 | validation | 80c52048 (fault schedule 62d292f4; training 0d110e5e) | **M4 Step 8 classification report** (`make classification-report`): `classifier@champion` re-loaded from the registry, on the incidents of `detector` v1 + correlator `correlation/1-6ac0818d`; vs the signature-only baseline | **`classifier` v4 (champion)**, run **2e310091** (MLflow `detector-evaluation`) | – | – | – | 2013-12-02 → 12-15 (14) | – | **10.3% (6/58)**; baseline 19.0% (11/58) |
+
+## Milestone 4 classification report (2026-12-05)
+
+MLflow run **2e310091** (experiment `detector-evaluation`, role `classification-report`; artifacts `report.md`, `incidents.csv`). `make classification-report` on branch `m4/step-8-classification-report` (from `main` 58ddf45): `classifier@champion` = **v4** (loaded from the registry, as the streaming correlator loads it) and the signature-only baseline label the **58 validation incidents** of the champion `detector` v1 + correlator `correlation/1-6ac0818d` (2013-12-02 → 2013-12-15, 14 days; **SYNTHETIC faults and field reports**, validation report templates that the fit never saw: it was fitted on the training weeks' templates). Both mislabel counts equal the ones v4's gate recorded (6 and 11). Peak RSS 1,065 MiB (budget 1,536). **Optimistic:** the classifier was tuned on these weeks; the v1 bar (≤ 10% mislabels, per category) is judged once on the test weeks at M6.
+
+| True category | Incidents | Signature baseline | Classifier v4 |
+|---|---:|---:|---:|
+| cell_outage | 16 | 4 (25.0%) | 0 (0.0%) |
+| site_power | 24 | 6 (25.0%) | 1 (4.2%) |
+| backhaul | 8 | 0 | 0 |
+| congestion | 1 | 1 (100%) | 1 (100%) |
+| config_push | 5 | 0 | 0 |
+| no_fault | 4 | 0 | 4 (100%) |
+| **overall** | 58 | **11 (19.0%)** | **6 (10.3%)** |
+
+**Constraint violations:** classifier 2/58 (3.4%), baseline 0/58. Both are `site_power` labels on incidents rooted at an aggregation node: the congestion incident and one false incident. Both are mislabels that the check flags.
+
+**Confusion (classifier):** 52 on the diagonal. Off it: site_power → cell_outage 1, congestion → site_power 1, no_fault → cell_outage 3, no_fault → site_power 1. The baseline's 11 errors are all real incidents with no matching signature, labeled "nothing wrong" (cell_outage 4, site_power 6, congestion 1). Its 4 `no_fault` are right only because it calls every unmatched incident that.
+
+Read: the classifier fixes every baseline miss on real outages and keeps backhaul and config_push perfect. It labels every false incident a real fault, because tuning switched the "nothing wrong" rule off (DECISIONS 2026-11-30). Congestion is a single incident. 10.3% sits just above the ≤ 10% bar, on optimistic numbers.
 
 ## Milestone 2 validation report (2026-11-28)
 

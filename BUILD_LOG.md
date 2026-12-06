@@ -20,6 +20,52 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-12-05 — Milestone 4, step 8: classification report
+
+**What was built (branch `m4/step-8-classification-report`, from `main` at `58ddf45`, after PR #34 was merged):**
+- `src/evaluation/classification_report.py` + `make classification-report`. It loads `classifier@champion` from the registry with `correlation.service.load_labeler`, the same path the streaming correlator uses, and the signature-only baseline. Both label the validation incidents from `evaluation.labels.labeled`. Reported for both:
+  - mislabels, overall and per true category (`labels.mislabels`);
+  - the constraint-violation rate;
+  - the true × predicted confusion matrix.
+
+  One MLflow run in `detector-evaluation` (role `classification-report`) holds the metrics, `report.md` and `incidents.csv`.
+- **Refusals:**
+  - A champion scored on other data, detector, correlator or features is refused *before* the costly labeling: the tags come from the ground-truth meta files and the detector champion's version.
+  - The labeled incidents are then rechecked against those tags.
+  - Both mislabel counts must equal the ones the champion's gate recorded.
+  - No detector champion names `make promote`.
+  - A category unknown to the domain stops the confusion matrix.
+- **Shared code:**
+  - `models.classify.scored_on` / `scored_where` (the gate's "scored on" tags, now used by the gate and the report) and the `MISLABELS` / `BASELINE_MISLABELS` tag names;
+  - `labels.Rate.text` and `labels.mislabel_table`, moved out of the gate's report;
+  - `ground_truth.fingerprint` (meta only; it also checks that the meta file exists);
+  - `tests/models/labeled.py`, the hand-written labeled incidents shared by the classify and report tests.
+- **Reviewed:**
+  - `/simplify` (4 reviewers) fixed: the early refusal, polars `write_csv`, violations computed once, one rate formatter, the table moved to `labels`, `code_version` reused, the duplicate test constant. The shared join helper for `confusion` was skipped: `mislabels` already checks that the incidents are the same.
+  - `/code-review` medium found 5 nits, all fixed: the missing detector champion, provenance (the classifier's code vs the report's), unknown categories, a missing meta file, a brittle test header parse.
+
+**Tests run and results:**
+- `make check`: 806 passed + 1 skipped, coverage 91.44%.
+- **Done when (report from MLflow-tracked runs, recorded):** `make classification-report`, run **2e310091**.
+  - `classifier` v4 mislabels 6/58 (10.3%); the signature baseline 11/58 (19.0%), both equal to v4's gate.
+  - Per true category: cell_outage 0/16, site_power 1/24, backhaul 0/8, congestion 1/1, config_push 0/5, no_fault 4/4.
+  - Constraint violations: classifier 2/58 (both `site_power` on aggregation-node roots, both mislabels), baseline 0/58.
+  - Peak RSS 1,065 of 1,536 MiB.
+  - Recorded in `evals/results-log.md`.
+- **Guardrails touched:**
+  - Rule 6 passes: ground truth is joined only in `evaluation/`, and no import-boundary rule was widened.
+  - Rule 7 passes: validation weeks only.
+  - R1 passes: 1,065 of 1,536 MiB.
+  - Rule 9 passes: SYNTHETIC and optimistic are labeled in the report and the log.
+
+**Decisions made:** none new. The report checks itself against the gate's recorded counts instead of re-scoring the incumbent (a refusal instead of a silent difference).
+
+**Open items:**
+- The validation numbers are optimistic (the classifier was tuned on these weeks). The ≤ 10% bar is judged once on the test weeks at M6; 10.3% here.
+- `no_fault` is 4/4 wrong (the rule is off, DECISIONS 2026-11-30).
+- On macOS, MLflow warns that the model pins `xgboost-cpu` (the Linux build); the host has `xgboost`. Expected.
+- Pre-existing wording: "not rooted at a AggregationNode" (article).
+
 ## 2026-12-01 — Milestone 4, step 7: human-gate, S4, A5 tests; corrections export
 
 **What was built (branch `m4/step-7-human-gate-tests`, from `main` at `ff5aec8`):**

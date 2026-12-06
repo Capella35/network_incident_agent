@@ -1,0 +1,156 @@
+"""`evaluation.classification_report`: confusion matrix, violation rate, the gate check, and a whole
+run against a champion registered by `models.classify` on hand-written incidents (milestone 4,
+step 8)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import mlflow
+import polars as pl
+import pytest
+from mlflow import MlflowClient
+
+from classification import columns as col
+from classification import model
+from common import splits
+from evaluation import classification_report as cr
+from evaluation import labels, report
+from models import classify, tracking
+from tests.classification.conftest import TRAIN_TYPES, frame, row
+from tests.models.labeled import NOTHING, fake_labels, validation_frame
+
+
+def _labeled(truth: list[str]) -> pl.DataFrame:
+    rows = frame([row(f"I-{i}", None) for i in range(len(truth))])
+    return rows.with_columns(pl.Series(labels.LABEL, truth))
+
+
+def _predicted(categories: list[str], violations: list[list[str]] | None = None) -> pl.DataFrame:
+    n = len(categories)
+    return pl.DataFrame(
+        {
+            col.KEY: [f"I-{i}" for i in range(n)],
+            col.CATEGORY: categories,
+            col.SEVERITY: [None] * n,
+            col.TEAM: [None] * n,
+            col.CONFIDENCE: [None] * n,
+            col.VIOLATIONS: violations or [[] for _ in range(n)],
+        },
+        schema=model.OUTPUT,
+    )
+
+
+def test_the_confusion_matrix_counts_true_against_predicted() -> None:
+    labeled = _labeled(["backhaul", "backhaul", "site_power", NOTHING])
+    predicted = _predicted(["backhaul", "site_power", "site_power", "backhaul"])
+    counts = cr.confusion(labeled, predicted)
+    assert counts == {
+        ("backhaul", "backhaul"): 1,
+        ("backhaul", "site_power"): 1,
+        ("site_power", "site_power"): 1,
+        (NOTHING, "backhaul"): 1,
+    }
+    table = cr.confusion_table(counts)
+    header = [c.strip() for c in table[0].strip("|").split("|")]
+    backhaul_row = next(line for line in table if line.startswith("| backhaul |"))
+    cells = [c.strip() for c in backhaul_row.strip("|").split("|")]
+    assert cells[header.index("backhaul")] == "1"
+    assert cells[header.index("site_power")] == "1"
+    assert cells[header.index("congestion")] == "0"
+    assert len(table) == 2 + len(header) - 1  # header, rule, one row per category
+    with pytest.raises(ValueError, match="outside the domain"):
+        cr.confusion(labeled, predicted.with_columns(pl.lit("renamed").alias(col.CATEGORY)))
+
+
+def test_the_violation_rate_counts_incidents_with_any_violation() -> None:
+    labeled = _labeled(["config_push", "backhaul", "backhaul"])
+    predicted = _predicted(
+        ["config_push", "backhaul", "backhaul"], [["no change event", "wrong level"], [], []]
+    )
+    assert cr.Scored.of(labeled, predicted).violations == labels.Rate(1, 3)
+
+
+def _scored(wrong: list[str]) -> cr.Scored:
+    return cr.Scored.of(_labeled(["backhaul", "backhaul"]), _predicted(wrong))
+
+
+def test_counts_must_equal_the_gates() -> None:
+    gated = SimpleNamespace(
+        version="1", tags={classify.MISLABELS: "0", classify.BASELINE_MISLABELS: "1"}
+    )
+    right, one_wrong = _scored(["backhaul", "backhaul"]), _scored(["backhaul", "site_power"])
+    cr.require_gated(gated, right, one_wrong)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="differ from its gate"):
+        cr.require_gated(gated, one_wrong, one_wrong)  # type: ignore[arg-type]
+
+
+@pytest.fixture
+def champion(local_mlflow: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`classifier@champion` v1 registered by a `make classify` run on hand-written incidents
+    (the baseline mislabels the 4 real ones; the classifier none); the training schedule as
+    `classify` saw it."""
+    fake_labels(monkeypatch, validation_frame(baseline_right=False))
+    assert classify.main([]) == 0
+    schedules = {splits.Split.TRAIN: "train-fp", splits.Split.VALIDATION: "val-fp"}
+    monkeypatch.setattr(cr.ground_truth, "fingerprint", lambda _d, split: schedules[split])
+    monkeypatch.setattr(cr, "_detector_version", lambda _c: "4")
+
+
+def test_a_run_logs_the_report_from_the_registered_champion(champion: None) -> None:
+    assert cr.main([]) == 0
+    (run,) = mlflow.search_runs(
+        experiment_names=[report.EXPERIMENT],
+        filter_string=f"tags.role = '{cr.ROLE}'",
+        output_format="list",
+    )
+    m = run.data.metrics
+    assert (m["mislabels"], m["baseline.mislabels"], m["incidents"]) == (0.0, 4.0, 5.0)
+    assert m["violations"] == 0.0 and m["violation_rate"] == 0.0
+    assert run.data.tags["classifier_version"] == "1"
+    assert run.data.tags["fault_schedule_fingerprint"] == "val-fp"
+    md = mlflow.artifacts.load_text(f"runs:/{run.info.run_id}/report.md")
+    assert "| **overall** | 4/5 (80.0%) | 0/5 (0.0%) |" in md
+    assert "## Confusion matrix: classifier" in md
+    lines = mlflow.artifacts.load_text(f"runs:/{run.info.run_id}/incidents.csv").splitlines()
+    header = [col.KEY, labels.LABEL, col.CATEGORY, col.CONFIDENCE, col.VIOLATIONS]
+    assert lines[0] == ",".join([*header, "baseline_category"])
+    assert len(lines) == 1 + len(TRAIN_TYPES) + 1
+
+
+def test_a_champion_scored_on_other_data_is_refused(
+    champion: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cr.ground_truth, "fingerprint", lambda _d, _s: "another")
+    monkeypatch.setattr(
+        cr.labels, "labeled", lambda *_a: pytest.fail("labeled before the cheap refusal")
+    )
+    with pytest.raises(ValueError, match="scored on other data"):
+        cr.run(Path())
+
+
+def test_a_detector_changed_while_labeling_is_refused(
+    champion: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cr, "_detector_version", lambda _c: "5")
+    with pytest.raises(ValueError, match="scored on other data"):
+        cr.run(Path())
+    monkeypatch.setattr(classify, "scored_where", lambda *_a: True)  # the registry said 5
+    with pytest.raises(ValueError, match="changed: run again"):
+        cr.run(Path())
+
+
+def test_a_champion_whose_gate_counted_otherwise_is_refused(champion: None) -> None:
+    MlflowClient().set_model_version_tag(tracking.CLASSIFIER, "1", classify.MISLABELS, "3")
+    with pytest.raises(ValueError, match="differ from its gate"):
+        cr.run(Path())
+
+
+def test_no_champion_is_a_one_line_error(local_mlflow: None) -> None:
+    assert cr.main([]) == 1
+
+
+def test_no_detector_champion_is_named(local_mlflow: None) -> None:
+    with pytest.raises(ValueError, match="make promote"):
+        cr._detector_version(MlflowClient())
