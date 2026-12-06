@@ -79,7 +79,7 @@ Planned, not built yet: the ops agent (Milestone 5; the console shows an empty d
 - **Comments say why, not what.** Docstrings state the contract (inputs, outputs, what is SYNTHETIC/MODELED); the code says the rest.
 - **Many options = keyword-only.** At most 5 positional and 7 total parameters (ruff enforces); group related settings into a small frozen dataclass (e.g. `sink.LoopSettings`).
 - **Verify library APIs against the installed version** (type stubs, `mypy`), not from memory.
-- Enforced by ruff (complexity ≤ 10, no commented-out code, refactor rules), mypy strict, and a **coverage floor of 85%** (`make test` fails below it). Review the diff before verifying it (the `milestone-step` skill runs `/simplify`, then `/code-review`, at the end of Build).
+- Enforced by ruff (complexity ≤ 10, no commented-out code, refactor rules), mypy strict, and a **coverage floor of 85%** (`make test` fails below it). Review the diff before verifying it (`/simplify`, then `/code-review` medium, once per milestone in its last step, since 2026-12-06).
 
 ## Common mistakes to avoid
 - Using ground-truth fault labels outside `src/evaluation/` (Rule 6), or reading test-week data while tuning (Rule 7).

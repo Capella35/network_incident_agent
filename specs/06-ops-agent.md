@@ -10,7 +10,7 @@ Lets an ops engineer investigate an incident by asking questions; answers cite e
 - **Only aggregated, synthetic, or modeled data goes to the LLM** (Rule 11). Never secrets, env values, file paths, or raw config.
 - **Tool failures are observations (decided 2026-11-28).** When a tool call fails or its parameters are rejected, the error goes back to the agent as a structured error observation (tool name, the rejected or failed parameters, the reason), counts against the C4 tool-call cap, and is logged in the run trace (C6). A tool failure never crashes the run and is never silently dropped. The M5 test plan includes one test with a deliberately failing tool.
 - **Ending at the cap (decided 2026-11-28).** When the C4 cap is reached with no conclusion, the agent returns the structured answer of §5 with `fault_type: unknown`, marked **unverified**, citing the checks it did complete. It never stops without an answer and never continues past the cap.
-- **Provider interface:** Groq by default (`LLM_PROVIDER`, `LLM_MODEL`, `LLM_API_KEY`), swappable. Off by default; hard per-run call/token caps, max tool calls per question, rate limiter, every step traced (guardrails C1–C6). **No fallback provider** (`DECISIONS.md` 2026-11-28): after C5's retries the run fails visibly and the incident shows "no draft yet". Tool calls use the provider's native function calling (to be confirmed by the agent eval set).
+- **Provider interface:** Groq by default (`LLM_PROVIDER`, `LLM_MODEL`, `LLM_API_KEY`), swappable. Off by default; hard per-run call/token caps, max tool calls per question, rate limiter, every step traced (guardrails C1–C6). **No fallback provider** (`DECISIONS.md` 2026-11-28): after C5's retries the run switches once to a fallback model **on the same provider**, if free on the account (2026-12-06), with the same prompt and the switch traced; if that fails too, the run fails visibly and the incident shows "no draft yet". Only a provider failure switches models, never a failed answer check. Tool calls use the provider's native function calling (to be confirmed by the agent eval set).
 - **Code layout (M5):** instructions (system prompt + ontology card generator) and tools kept apart inside `src/agent/`, so each tool has its own test and the prompt has no hand-copied facts.
 
 
@@ -29,7 +29,7 @@ A compact, auto-generated summary of `entities.yaml`, `kpis.yaml`, and `faults.y
 | `describe_kpi(name)`, `describe_fault_type(name)` | Catalog entries |
 | `similar_past_incidents(incident_id)` | Past incidents with the same root level and fault type |
 
-All are read-only, with fixed parameterized queries.
+All are read-only, with fixed parameterized queries. **Cut for v1 (2026-12-06, DECISIONS):** M5 builds 6 of these: `describe_kpi` and `describe_fault_type` are covered by the ontology card in the prompt (§2), and `similar_past_incidents` is dropped.
 
 ## 4. Differential diagnosis procedure
 The agent is instructed to reason like a NOC engineer:
