@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -9,6 +10,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from agent.config import ToolLimits
+from agent.prompt import UNKNOWN
+from agent.provider import Reply, ToolCall
 from agent.tools import Scope
 from common.domain import load_domain
 from tests.console.conftest import NODE, node
@@ -98,3 +101,85 @@ def incident_row(**over: Any) -> dict[str, Any]:
         "alarms": 4,
     }  # fmt: skip
     return row | over
+
+
+# --- The model, scripted -------------------------------------------------------------------
+
+
+@dataclass
+class ScriptedProvider:
+    """Replies (or raises) from `script` in order, recording each call's model; every call past
+    the script is a test error."""
+
+    script: list[Any]
+    models: list[str] = field(default_factory=list)
+    seen: list[list[dict[str, Any]]] = field(default_factory=list)
+
+    def complete(self, model: str, messages: Any, tools: Any) -> Any:
+        self.models.append(model)
+        self.seen.append([dict(m) for m in messages])
+        assert self.script, "the model was called more often than scripted"
+        step = self.script.pop(0)
+        if isinstance(step, Exception):
+            raise step
+        return step
+
+
+@dataclass
+class FakeClock:
+    """Monotonic seconds that only `sleep` moves; records every pause."""
+
+    t: float = 0.0
+    pauses: list[float] = field(default_factory=list)
+
+    def monotonic(self) -> float:
+        return self.t
+
+    def sleep(self, s: float) -> None:
+        self.pauses.append(s)
+        self.t += s
+
+    def now(self) -> datetime:
+        return T0 + timedelta(seconds=self.t)
+
+
+def tool_reply(name: str, tokens: int = 10, **args: Any) -> Reply:
+    call = ToolCall(f"call-{name}", name, json.dumps(args, default=str))
+    return Reply(None, "thinking", (call,), tokens, tokens)
+
+
+def text_reply(text: str, tokens: int = 10) -> Reply:
+    return Reply(text, None, (), tokens, tokens)
+
+
+def answer_text(**over: Any) -> str:
+    """A §5 answer, `unknown` with no claims by default."""
+    body = {"answer": "x", "root_node": None, "fault_type": UNKNOWN, "hypotheses": [],
+            "citations": []}  # fmt: skip
+    return json.dumps(body | over)
+
+
+# --- One investigated incident: a cell outage-like fault on `CELL` --------------------------
+
+CELL_FAULT = next(f for f in DOMAIN.real_faults() if DOMAIN.fault(f).root_levels == (level(CELL),))
+CHANGE_FAULT = next(f for f in DOMAIN.real_faults() if DOMAIN.fault(f).needs_change_event)
+ALARM = DOMAIN.entity("Alarm").make_id(uuid="00000000-0000-4000-8000-000000000010")
+CHANGE = DOMAIN.entity("ChangeEvent").make_id(n=7)
+
+
+def world(**over: Any) -> Answers:
+    """The database around `INCIDENT`: ranked with `CELL_FAULT` met on `CELL`, one alarm at
+    +10 min, one change event on `SITE` 5 min before onset; `over` replaces answers by key."""
+    candidates = [
+        {"node_id": CELL, "score": 0.9, "signature": CELL_FAULT, "matches": {CELL_FAULT: 1.0}},
+        {"node_id": SITE, "score": 0.5, "signature": None, "matches": {CHANGE_FAULT: 0.0}},
+    ]
+    answers: Answers = {
+        "FROM incidents i": [incident_row(root_candidates=candidates)],
+        "SELECT root, node_id FROM down": [{"root": CELL, "node_id": CELL}],
+        "SELECT node_id FROM topology_nodes": [{"node_id": n} for n in (CORE, AGG, SITE, CELL)],
+        "SELECT DISTINCT parent_id": [{"parent_id": SITE}],
+        "FROM alarms": [{"alarm_id": ALARM, "interval_start": at(10)}],
+        "FROM change_events": [{"change_id": CHANGE, "site_id": SITE, "applied_at": at(-5)}],
+    }
+    return answers | over

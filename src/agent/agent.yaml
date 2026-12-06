@@ -13,6 +13,14 @@ caps:
   tokens_per_run: 200000      # C3 (default)
   tool_calls_per_question: 8  # C4 (default)
 
+# C5: the client-side limiter, set below the account's free-tier limits for the model (the docs
+# show 30 requests and 8K tokens per minute; the account's limits page is the source: Step B).
+rate_limit:
+  requests_per_minute: 20
+  tokens_per_minute: 6000
+  retries: 3              # on a rate limit or an unavailable provider, at most 3 (C5)
+  backoff_seconds: 2      # doubled per retry unless the provider says when to retry
+
 tools:
   max_span_hours: 6       # A2: a time range's longest span (36 intervals)
   max_nodes: 5            # A2: node IDs per call

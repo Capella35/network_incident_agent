@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Iterator
 from datetime import timedelta
@@ -16,9 +17,13 @@ import psycopg
 import pytest
 from psycopg.types.json import Jsonb
 
-from agent.config import load_config
+from agent.config import LlmSettings, load_config
+from agent.prompt import UNKNOWN
+from agent.provider import Llm
+from agent.run import ANSWERED, Question, investigate, store
 from agent.tools import Scope, call
 from common.db import Role, dict_rows
+from tests.agent.conftest import FakeClock, ScriptedProvider, text_reply, tool_reply
 from tests.integration.conftest import settings_for
 
 pytestmark = pytest.mark.integration
@@ -110,3 +115,23 @@ def test_every_tool_answers_on_a_stored_incident(
         assert obs.error is None, f"{name}: {obs.error}"
     topo = call(scope, "get_topology", calls["get_topology"]).result
     assert topo is not None and topo["node"]["node_id"] == root
+
+
+def test_a_scripted_investigation_on_a_stored_incident_is_stored_as_agent_writer(
+    investigation: tuple[Scope, dict[str, Any]], agent_writer: psycopg.Connection[Any]
+) -> None:
+    """M5 Step B: the loop on real rows (readonly tools, the answer check) and its record
+    inserted by `agent_writer` under the table's constraints (rolled back)."""
+    scope, inc = investigation
+    answer = json.dumps({"answer": "x", "fault_type": UNKNOWN, "citations": [inc["incident_id"]]})
+    provider = ScriptedProvider(
+        [tool_reply("get_incident", incident_id=inc["incident_id"]), text_reply(answer)]
+    )
+    llm = Llm(
+        provider, LlmSettings("groq", "scripted", None, "fake-key"), load_config(), FakeClock()
+    )
+    record = investigate(
+        scope, llm, Question(inc["incident_id"], "why?", "ops.test"), max_tool_calls=8
+    )
+    assert record.status == ANSWERED, record.check_errors
+    store(agent_writer, record)

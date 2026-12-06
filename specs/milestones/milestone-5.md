@@ -40,7 +40,7 @@ A logged-in operator clicks **Draft** on one incident. The agent runs in the con
   - Grants: the static grant check shows `agent_writer` writes only the agent tables, and integration shows it refused elsewhere.
   - Tools: one unit test per tool; bad or oversized parameters rejected as structured errors; a P1 whitelist test; an import rule that `agent` never imports `console.actions` or `evaluation`; and integration as `readonly`.
 
-### Step B — Prompt, provider, loop, validator (~4 h)
+### Step B — Prompt, provider, loop, validator (~4 h) — *done 2026-12-06*
 - **Prompt:** the ontology card is generated from `entities.yaml`, `kpis.yaml` and `faults.yaml`, together with the §4 procedure and the §5 schema. Report text goes in a delimited data block (A3). No env value, path or raw config reaches the prompt (Rule 11, P6).
 - **Provider:** a small interface with a Groq implementation through the official SDK (`uv add`, pinned), using native function calling.
   - Limits: the C5 rate limiter, backoff on 429 with at most 3 retries, and the C3 caps.
@@ -100,4 +100,4 @@ A logged-in operator clicks **Draft** on one incident. The agent runs in the con
 
 ## Status
 
-Cut plan confirmed by the user 2026-12-06 (PR #37). **Step A done 2026-12-06:** `src/agent/` (config, 6 read-only tools), migration 011 (`agent_runs`, `agent_steps`, insert-only `agent_writer`); `make check` 849 passed (91.76%), `make test-integration` 77 passed (every tool on a stored incident as `readonly`; `agent_writer` refused on 7 reads and writes). `check_signature` reads the correlator's stored checks instead of recomputing them (DECISIONS 2026-12-06). The user's Groq checks (C1, P2, both models' limits, `LLM_API_KEY`) are still open and come first in Step B. Next: Step B.
+Cut plan confirmed by the user 2026-12-06 (PR #37). **Step A done 2026-12-06:** `src/agent/` (config, 6 read-only tools), migration 011 (`agent_runs`, `agent_steps`, insert-only `agent_writer`); `make check` 849 passed (91.76%), `make test-integration` 77 passed (every tool on a stored incident as `readonly`; `agent_writer` refused on 7 reads and writes). `check_signature` reads the correlator's stored checks instead of recomputing them (DECISIONS 2026-12-06). **Step B done 2026-12-06:** `prompt.py` (ontology card from the YAML), `provider.py` (Groq SDK 1.7.0, `Llm`: C3 caps, C5 limiter + 3 retries, the same-provider fallback once), `answer.py` (§5 check in code), `run.py` (the loop, `store` as `agent_writer`); `make check` 891 passed (92.14%), integration 78 passed (a scripted investigation on a stored incident, stored under the table's constraints). The 4 test-plan notes pass. The prompt and tool schemas are ~2K tokens per call: with ~8K tokens/min on the free tier, the limiter (6K/min) paces a question over minutes. The user's Groq checks (C1, P2, both models' limits, `LLM_API_KEY`) are still open: needed for Step C's real draft. Next: Step C.
