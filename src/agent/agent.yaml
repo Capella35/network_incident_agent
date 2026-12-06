@@ -4,22 +4,25 @@
 version: 1
 
 enabled: false            # C2: off by default; a run also needs LLM_API_KEY
-# Same provider only, on a provider failure only (DECISIONS 2026-12-06). null until the account's
-# limits page shows it free (M5 Step A).
+# Same provider only, on a provider failure only (DECISIONS 2026-12-06): a model the account's
+# limits page lists as free. null: none (llama-3.3-70b-versatile is not on the free plan).
 fallback_model: null
 
+# C3, lowered from the guardrail's default 200 / 200k on 2026-12-06 (DECISIONS): the account's
+# free tier gives 200K tokens a day for the model, so one run could spend the whole day.
 caps:
-  llm_calls_per_run: 200      # C3 (default)
-  tokens_per_run: 200000      # C3 (default)
+  llm_calls_per_run: 40
+  tokens_per_run: 60000
   tool_calls_per_question: 8  # C4 (default)
 
-# C5: the client-side limiter, set below the account's free-tier limits for the model (the docs
-# show 30 requests and 8K tokens per minute; the account's limits page is the source: Step B).
+# C5: the client-side limiter, below the account's free-tier limits for openai/gpt-oss-120b
+# (the account's limits page, 2026-12-06: 30 requests/min, 1K/day, 8K tokens/min, 200K/day).
 rate_limit:
   requests_per_minute: 20
   tokens_per_minute: 6000
   retries: 3              # on a rate limit or an unavailable provider, at most 3 (C5)
   backoff_seconds: 2      # doubled per retry unless the provider says when to retry
+  max_wait_seconds: 60    # a longer retry-after (a daily limit) gives up at once, never waits
 
 tools:
   max_span_hours: 6       # A2: a time range's longest span (36 intervals)

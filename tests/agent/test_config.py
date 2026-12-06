@@ -37,5 +37,8 @@ def test_settings_keep_the_key_out_of_repr() -> None:
 def test_the_shipped_config_keeps_the_guardrail_defaults() -> None:
     cfg = load_config()
     assert not cfg.enabled  # C2
-    assert (cfg.caps.llm_calls_per_run, cfg.caps.tokens_per_run) == (200, 200_000)  # C3
+    assert (cfg.caps.llm_calls_per_run, cfg.caps.tokens_per_run) == (40, 60_000)  # C3 (lowered)
+    # C5: below the account's free-tier limits (30 requests and 8K tokens a minute)
+    assert (cfg.rate_limit.requests_per_minute, cfg.rate_limit.tokens_per_minute) < (30, 8_000)
+    assert cfg.rate_limit.retries <= 3
     assert cfg.caps.tool_calls_per_question == 8  # C4

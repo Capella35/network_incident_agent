@@ -152,3 +152,18 @@ def test_groq_errors_map_to_retryable_or_refused_without_their_message(
     assert text in str(raised.value) and "fake-key" not in str(raised.value)  # P6
     if isinstance(error, groq.RateLimitError):
         assert isinstance(raised.value, Retryable) and raised.value.retry_after == 7.0
+
+
+def test_a_long_retry_after_gives_up_at_once_instead_of_waiting() -> None:
+    wrapper, provider, clock = llm([Retryable("rate limited (429)", retry_after=3600.0)])
+    with pytest.raises(CallFailed, match="asks to wait 3600 s"):
+        wrapper.complete([], [])
+    assert clock.pauses == [] and provider.models == [PRIMARY]
+
+
+def test_a_long_retry_after_still_switches_to_the_fallback() -> None:
+    wrapper, provider, _ = llm(
+        [Retryable("rate limited (429)", retry_after=3600.0), text_reply("ok")], fallback=FALLBACK
+    )
+    reply, _ = wrapper.complete([], [])
+    assert reply.text == "ok" and provider.models == [PRIMARY, FALLBACK]
