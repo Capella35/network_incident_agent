@@ -30,7 +30,8 @@ def test_no_key_model_or_provider_means_no_settings(missing: str, reason: str) -
 
 def test_settings_keep_the_key_out_of_repr() -> None:
     got = llm_settings(enabled(), ENV)
-    assert (got.provider, got.model, got.fallback_model) == ("groq", "model-a", None)
+    assert (got.provider, got.model) == ("groq", "model-a")
+    assert got.fallback_model == load_config().fallback_model  # from agent.yaml, not the env
     assert ENV["LLM_API_KEY"] not in repr(got)
 
 
