@@ -34,6 +34,7 @@ class RateLimit(FrozenModel):
     tokens_per_minute: PositiveInt
     retries: int = Field(ge=0, le=3)  # C5: at most 3, no tight loop
     backoff_seconds: PositiveFloat
+    max_wait_seconds: PositiveFloat  # a longer pause asked for (a daily limit): give up instead
 
 
 class ToolLimits(FrozenModel):

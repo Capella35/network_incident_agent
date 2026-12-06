@@ -20,6 +20,25 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-12-06 — Milestone 5, step B follow-up: Groq account checks (C1, P2), caps for the daily quota
+
+**Checked by the user on the Groq console (2026-12-06):**
+- **C1:** Free plan, no payment method.
+- **P2:** Zero Data Retention turned on (Data Controls). Per Groq's Trust Center FAQ, with ZDR on, inputs and outputs are not stored at rest; caches stay in memory only; Groq does not train on customer data.
+- **Key:** an API key is set in the env file. It was never shown to Claude.
+
+**Limits** (the account's limits page, Chat Completions): `openai/gpt-oss-120b` allows 30 requests/min, 1K requests/day, 8K tokens/min and 200K tokens/day. `openai/gpt-oss-20b` and `qwen/qwen3.8-27b` have the same limits. `llama-3.3-70b-versatile` is not listed.
+
+**Changed on PR #39:**
+- The C3 caps per run go from 200 calls / 200k tokens to **40 / 60k**, because 200k is a whole day's quota.
+- `max_wait_seconds: 60`: a longer retry-after (the daily limit) gives up at once, with the reason, and still allows the one fallback switch. Before, the console could have slept for hours.
+- The config test now asserts the limiter stays below the account's per-minute limits.
+- 2 new tests.
+
+**Decision:** DECISIONS.md 2026-12-06 (account checked; caps; no Llama fallback; one investigation per eval incident in Step D).
+
+**Fallback:** `openai/gpt-oss-20b`, chosen by the user (free, same limits, same family). It is in `agent.yaml`.
+
 ## 2026-12-06 — Milestone 5, step B: prompt, provider, loop, validator
 
 **What was built (branch `m5/step-b-loop`, from `main` at `0d43ce2` after PR #38):**

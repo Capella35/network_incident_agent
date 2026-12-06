@@ -185,10 +185,16 @@ class Llm:
             try:
                 reply = self._provider.complete(self.model, messages, tools)
             except Retryable as exc:
+                pause = exc.retry_after or rl.backoff_seconds * 2**retry
+                if pause > rl.max_wait_seconds:
+                    attempts.append(
+                        Attempt(self._clock.now(), self.model, f"gave up: {exc.reason}")
+                    )
+                    return f"{exc.reason}; the provider asks to wait {pause:.0f} s (a daily limit?)"
                 attempts.append(Attempt(self._clock.now(), self.model, f"retry: {exc.reason}"))
                 if retry == rl.retries:
                     return f"gave up after {rl.retries} retries: {exc.reason}"
-                self._clock.sleep(exc.retry_after or rl.backoff_seconds * 2**retry)
+                self._clock.sleep(pause)
                 continue
             except ProviderError as exc:
                 attempts.append(Attempt(self._clock.now(), self.model, f"failed: {exc}"))
