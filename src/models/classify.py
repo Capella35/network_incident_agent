@@ -36,7 +36,6 @@ from pydantic import NonNegativeInt, PositiveFloat, model_validator
 
 from classification import features, model
 from common import splits
-from common.domain import load_domain
 from common.domain.loader import FrozenModel, read_config
 from correlation.config import correlator_version, load_settings
 from evaluation import labels
@@ -127,15 +126,21 @@ _SCORED_ON = (
     "correlator_version",
     "features_revision",
 )
-_MISLABELS = "validation.mislabels"
+MISLABELS = "validation.mislabels"  # version tags: the gate's counts for the classifier
+BASELINE_MISLABELS = "validation.baseline_mislabels"  # and for the signature baseline
+
+
+def scored_where(version: ModelVersion, tags: dict[str, str]) -> bool:
+    """Whether registered `version` was scored where `tags` (`scored_on`) say a run is now."""
+    return all(version.tags.get(k) == tags[k] for k in _SCORED_ON)
 
 
 def incumbent_mislabels(champion: ModelVersion | None, tags: dict[str, str]) -> int | None:
     """The champion's validation mislabels if it was scored where `tags` say this run is, else
     None."""
-    if champion is None or any(champion.tags.get(k) != tags[k] for k in _SCORED_ON):
+    if champion is None or not scored_where(champion, tags):
         return None
-    return int(champion.tags[_MISLABELS])
+    return int(champion.tags[MISLABELS])
 
 
 @dataclass(frozen=True)
@@ -176,6 +181,27 @@ class Decision:
     registered: bool
 
 
+def scored_on(
+    data_dir: Path, *, train_schedule: str, validation_schedule: str, detector_version: str
+) -> dict[str, str]:
+    """The run tags that say where a classifier is fitted (the training weeks injected with
+    `train_schedule`) and scored (the validation weeks injected with `validation_schedule`, their
+    incidents from `detector_version`'s alarms): `_SCORED_ON` and provenance."""
+    days = [
+        day
+        for split in (splits.Split.TRAIN, splits.Split.VALIDATION)
+        for day in data_prep.require_processed_days(data_dir, split)
+    ]
+    return {
+        **tracking.validation_tags(data_prep.snapshot(data_dir, days), validation_schedule),
+        "train_fault_schedule": train_schedule,
+        "detector_version": detector_version,
+        "correlator_version": correlator_version(load_settings()),
+        "features_revision": str(features.REVISION),
+        "synthetic_reports": "yes",
+    }
+
+
 def _training_frames(data_dir: Path) -> tuple[labels.Labeled, labels.Labeled, dict[str, str]]:
     """The labeled training and validation incidents, and the run tags that say where they came
     from. Raises ValueError if the champion detector changed between the two."""
@@ -183,19 +209,12 @@ def _training_frames(data_dir: Path) -> tuple[labels.Labeled, labels.Labeled, di
     validation = labels.labeled(data_dir, splits.Split.VALIDATION)
     if train.champion_version != validation.champion_version:
         raise ValueError("the champion detector changed while labeling: run again")
-    days = [
-        day
-        for split in (splits.Split.TRAIN, splits.Split.VALIDATION)
-        for day in data_prep.require_processed_days(data_dir, split)
-    ]
-    tags = {
-        **tracking.validation_tags(data_prep.snapshot(data_dir, days), validation.fault_schedule),
-        "train_fault_schedule": train.fault_schedule,
-        "detector_version": validation.champion_version,
-        "correlator_version": correlator_version(load_settings()),
-        "features_revision": str(features.REVISION),
-        "synthetic_reports": "yes",
-    }
+    tags = scored_on(
+        data_dir,
+        train_schedule=train.fault_schedule,
+        validation_schedule=validation.fault_schedule,
+        detector_version=validation.champion_version,
+    )
     return train, validation, tags
 
 
@@ -235,9 +254,9 @@ def run(data_dir: Path) -> Decision:
             version_tags = {
                 **tags,
                 "study": study_run.info.run_id,
-                _MISLABELS: str(best.mislabels.overall.wrong),
+                MISLABELS: str(best.mislabels.overall.wrong),
                 "validation.incidents": str(best.mislabels.overall.total),
-                "validation.baseline_mislabels": str(baseline.overall.wrong),
+                BASELINE_MISLABELS: str(baseline.overall.wrong),
             }
             replaces = None if current is None else str(current.version)
             version = tracking.register(client, MODEL, uri, version_tags, replaces=replaces)
@@ -249,11 +268,6 @@ def run(data_dir: Path) -> Decision:
 
 def report(baseline: labels.Mislabels, best: Best, verdict: Verdict) -> str:
     """Markdown: mislabels / incidents (rate) per true category and overall, and the verdict."""
-
-    def cell(r: labels.Rate) -> str:
-        return "n/a (0 incidents)" if r.rate is None else f"{r.wrong}/{r.total} ({r.rate:.1%})"
-
-    found = best.mislabels
     return "\n".join(
         [
             "## Fault classifier vs signature-only baseline "
@@ -261,13 +275,7 @@ def report(baseline: labels.Mislabels, best: Best, verdict: Verdict) -> str:
             "",
             f"Mislabels / incidents (rate) by true category; the study's best: trial {best.trial}.",
             "",
-            "| True category | Signature baseline | Classifier |",
-            "|---|---:|---:|",
-            *(
-                f"| {c} | {cell(baseline.by_category[c])} | {cell(found.by_category[c])} |"
-                for c in load_domain().faults
-            ),
-            f"| **overall** | {cell(baseline.overall)} | {cell(found.overall)} |",
+            *labels.mislabel_table(baseline, best.mislabels),
             "",
             f"**{'Registered' if verdict.promote else 'Not registered'}:** {verdict.reason}.",
             "",

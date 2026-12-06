@@ -151,6 +151,12 @@ class Rate:
     def rate(self) -> float | None:
         return self.wrong / self.total if self.total else None
 
+    def text(self) -> str:
+        """`wrong/total (rate)` for a report."""
+        if self.rate is None:
+            return "n/a (0 incidents)"
+        return f"{self.wrong}/{self.total} ({self.rate:.1%})"
+
 
 @dataclass(frozen=True)
 class Mislabels:
@@ -167,6 +173,19 @@ class Mislabels:
             if r.rate is not None:
                 out[f"mislabel_rate_{c}"] = r.rate
         return out
+
+
+def mislabel_table(baseline: Mislabels, classifier: Mislabels) -> list[str]:
+    """Markdown lines: mislabels / incidents (rate) per true category and overall."""
+    return [
+        "| True category | Signature baseline | Classifier |",
+        "|---|---:|---:|",
+        *(
+            f"| {c} | {baseline.by_category[c].text()} | {classifier.by_category[c].text()} |"
+            for c in load_domain().faults
+        ),
+        f"| **overall** | {baseline.overall.text()} | {classifier.overall.text()} |",
+    ]
 
 
 def mislabels(labeled: pl.DataFrame, predicted: pl.DataFrame) -> Mislabels:

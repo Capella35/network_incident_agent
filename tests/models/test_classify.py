@@ -15,12 +15,10 @@ from mlflow import MlflowClient
 
 from classification import columns as col
 from common import splits
-from common.domain import load_domain
 from evaluation import labels
 from models import classify, cli, tracking
-from tests.classification.conftest import TRAIN_TYPES, frame, row, training
-
-NOTHING = load_domain().no_fault()
+from tests.classification.conftest import TRAIN_TYPES, training
+from tests.models.labeled import NOTHING, fake_labels, validation_frame
 
 
 def test_config_has_a_range_per_parameter_and_suggests_its_type() -> None:
@@ -78,40 +76,6 @@ def test_the_champion_compares_only_when_scored_on_the_same_data() -> None:
     assert classify.incumbent_mislabels(None, tags) is None
 
 
-def _validation(*, baseline_right: bool) -> pl.DataFrame:
-    """One incident per trained type plus a false one (weak matches). Unless `baseline_right`,
-    the top candidate's signature names another type, so the baseline mislabels them."""
-    signature = {} if baseline_right else {col.ROOT_SIGNATURE: "congestion"}
-    rows = [row(f"V-{f}", f, **signature) for f in TRAIN_TYPES]
-    weak = {col.match_column("site_power"): 0.1, col.ROOT_SIGNATURE: None}
-    return frame([*rows, row("V-false", "site_power", **weak)])
-
-
-def fake_labels(monkeypatch: pytest.MonkeyPatch, validation: pl.DataFrame) -> None:
-    x, y = training()
-    truth = [*TRAIN_TYPES, NOTHING]
-    by_split = {
-        splits.Split.TRAIN: labels.Labeled(
-            splits.Split.TRAIN, x.with_columns(pl.Series(labels.LABEL, y)), "4", "train-fp"
-        ),
-        splits.Split.VALIDATION: labels.Labeled(
-            splits.Split.VALIDATION,
-            validation.with_columns(pl.Series(labels.LABEL, truth)),
-            "4",
-            "val-fp",
-        ),
-    }
-    monkeypatch.setattr(classify.labels, "labeled", lambda _d, split: by_split[split])
-    monkeypatch.setattr(
-        classify.data_prep, "require_processed_days", lambda _d, split: splits.days(split)[:1]
-    )
-    monkeypatch.setattr(classify.data_prep, "snapshot", lambda *_a: "snap")
-    small = classify.load_config().model_copy(
-        update={"budget": classify.Budget(n_trials=3, timeout_s=60)}
-    )
-    monkeypatch.setattr(classify, "load_config", lambda: small)
-
-
 def _run(role: str) -> mlflow.entities.Run:
     (run,) = mlflow.search_runs(
         experiment_names=[classify.EXPERIMENT],
@@ -124,7 +88,7 @@ def _run(role: str) -> mlflow.entities.Run:
 def test_a_run_beating_the_baseline_is_registered_as_champion(
     local_mlflow: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    fake_labels(monkeypatch, _validation(baseline_right=False))
+    fake_labels(monkeypatch, validation_frame(baseline_right=False))
     assert classify.main([]) == 0
     baseline, study = _run("baseline"), _run("study")
     assert baseline.data.metrics["mislabels"] == 4.0  # every real incident named congestion
@@ -140,7 +104,7 @@ def test_a_run_beating_the_baseline_is_registered_as_champion(
     assert champion.tags["study"] == study.info.run_id
     # the registered model labels what the study scored
     loaded = mlflow.pyfunc.load_model(f"models:/{classify.MODEL}@{tracking.ALIAS}")
-    out = pl.from_pandas(loaded.predict(_validation(baseline_right=False).to_pandas()))
+    out = pl.from_pandas(loaded.predict(validation_frame(baseline_right=False).to_pandas()))
     assert out[col.CATEGORY].to_list() == [*TRAIN_TYPES, NOTHING]
     # the same numbers again do not beat the champion: refused, the champion stays
     decision = classify.run(Path())
@@ -152,7 +116,7 @@ def test_a_run_beating_the_baseline_is_registered_as_champion(
 def test_a_run_not_beating_the_baseline_is_refused_and_recorded(
     local_mlflow: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    fake_labels(monkeypatch, _validation(baseline_right=True))
+    fake_labels(monkeypatch, validation_frame(baseline_right=True))
     assert classify.main([]) == cli.REFUSED
     study = _run("study")
     assert study.data.tags["verdict"] == "refused"

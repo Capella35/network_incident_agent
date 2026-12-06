@@ -39,11 +39,24 @@ class GroundTruth:
     fingerprint: str  # of the schedule that `make inject` wrote (injector.fingerprint)
 
 
+def _path(data_dir: Path, split: splits.Split) -> Path:
+    """The split's ground-truth file. FileNotFoundError if `make inject` has not run."""
+    path = injector.ground_truth_path(data_dir / "processed", split, injector.load_config())
+    for needed in (path, path.with_suffix(".meta.json")):
+        if not needed.exists():
+            raise FileNotFoundError(f'{needed} missing: run `make inject ARGS="--split {split}"`')
+    return path
+
+
+def fingerprint(data_dir: Path, split: splits.Split) -> str:
+    """The fingerprint of the split's schedule, without reading its faults (`read`)."""
+    meta = _path(data_dir, split).with_suffix(".meta.json")
+    return str(json.loads(meta.read_text(encoding="utf-8"))["fingerprint"])
+
+
 def read(data_dir: Path, split: splits.Split) -> GroundTruth:
     """The split's faults, sorted by onset. FileNotFoundError if `make inject` has not run."""
-    path = injector.ground_truth_path(data_dir / "processed", split, injector.load_config())
-    if not path.exists():
-        raise FileNotFoundError(f'{path} missing: run `make inject ARGS="--split {split}"`')
+    path = _path(data_dir, split)
     meta = json.loads(path.with_suffix(".meta.json").read_text(encoding="utf-8"))
     columns = ["fault_id", "fault_type", "cells", "onset", "end", "root_node", "root_level"]
     frame = pl.read_parquet(path, columns=columns)

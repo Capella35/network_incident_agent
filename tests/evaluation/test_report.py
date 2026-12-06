@@ -43,11 +43,17 @@ def test_ground_truth_round_trips_with_its_fingerprint(tmp_path: Path) -> None:
     truth = ground_truth.read(tmp_path, SPLIT)
     assert truth.faults == FAULTS  # sorted by onset
     assert truth.fingerprint == injector.fingerprint([_injected(f) for f in FAULTS[::-1]])
+    assert ground_truth.fingerprint(tmp_path, SPLIT) == truth.fingerprint  # without the faults
 
 
 def test_missing_ground_truth_names_the_command(tmp_path: Path) -> None:
-    with pytest.raises(FileNotFoundError, match="make inject"):
-        ground_truth.read(tmp_path, SPLIT)
+    for read in (ground_truth.read, ground_truth.fingerprint):
+        with pytest.raises(FileNotFoundError, match="make inject"):
+            read(tmp_path, SPLIT)
+    _write_truth(tmp_path, FAULTS)  # an interrupted `make inject`: the data without its meta
+    next((tmp_path / "processed").rglob("*.meta.json")).unlink()
+    with pytest.raises(FileNotFoundError, match=r"meta\.json missing: run `make inject"):
+        ground_truth.fingerprint(tmp_path, SPLIT)
 
 
 def test_render_shows_every_hand_checked_number() -> None:
