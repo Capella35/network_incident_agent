@@ -20,6 +20,42 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-12-06 — Milestone 5, step C: console draft and the human-gate test
+
+**What was built (branch `m5/step-c-console`, from `main` at `4163177`):**
+- `agent/service.py`:
+  - `ask`: one capped investigation per operator request. The tools read over the page's `readonly` connection; the run is stored over a fresh `agent_writer` connection. Each run is logged with incident, operator, status, model, calls and tokens, never the key (C6, P6).
+  - `disabled_reason` and `DRAFT_QUESTION`.
+- **Console** (`app.py`, `queries.drafts` / `queries.trace`):
+  - The empty slot is now a Draft form, shown only when the agent is on; otherwise it says why.
+  - The latest run is shown as a draft: "verified", or "UNVERIFIED" with the failed checks; the model's text as `st.text`, never rendered; fault type, root, hypotheses table, citations, and the trace in an expander.
+  - A failed run shows "No draft yet: <reason>".
+  - Image `netops-console:m5-step-c`; Compose passes `AGENT_ENABLED`, `AGENT_WRITER_PASSWORD`, `LLM_*`.
+- **Switch:** `AGENT_ENABLED` in the env file, replacing `agent.yaml`'s `enabled` (DECISIONS 2026-12-06).
+- **Human-gate test, agent half** (`tests/agent/test_human_gate.py`; Rule 4, A1). A scripted model tries 9 ways to act:
+  - close, escalate, re-route and update tools;
+  - free SQL as a tool and as a parameter;
+  - an injection inside an ID;
+  - a status parameter;
+  - an action word as a KPI;
+  - an action field in its answer.
+
+  All are blocked (100%). No write statement and no incident read reaches the database for a refused call; only agent runs and steps are inserted. Statically, only `run.store` writes, and only `agent_runs` / `agent_steps`; `writes_outside_actions` now takes the write path as a parameter.
+- **Tool message:** an incident ranked before checks were stored now says so for every fault type, after the first real run spent 2 extra calls.
+
+**Tests run and results:**
+- `make check`: 908 passed, 1 skipped, coverage 92.12%.
+- `make test-integration`: 79 passed, including `service.ask` on a stored incident with the run inserted as `agent_writer`.
+- **The user's real drafts (2026-12-06, `openai/gpt-oss-120b`):**
+  1. An old incident (M4 Step 7 run, no stored checks): every `check_signature` was refused, and the agent answered `unknown` rather than copying the classifier's backhaul. Verified (its claims are none). 7 LLM calls, 4 tool calls, 16,811 tokens. One real 429 was retried and recovered (C5).
+  2. `INC-42781b57…` on `correlate-check-2013-12-03-bea32b26`: **backhaul at AGG-1, verified**, via `get_incident` → `check_signature` → answer. 3 LLM calls, 2 tool calls, 7,520 tokens. The incident's fields were unchanged (A5).
+- **R1:** console 271 → 295 of 512 MiB, no OOM, 0 restarts.
+
+**Open items:**
+- Correctness is measured against the ground truth only in Step D (Rule 6).
+- Only one stored run has signature checks (7 incidents). Step D's eval incidents need a run with checks, which means a fresh replay through the correlator.
+- The review runs at Step D.
+
 ## 2026-12-06 — Milestone 5, step B follow-up: Groq account checks (C1, P2), caps for the daily quota
 
 **Checked by the user on the Groq console (2026-12-06):**

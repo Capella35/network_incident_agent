@@ -163,12 +163,13 @@ def _writes(node: ast.AST) -> bool:
     return False
 
 
-def writes_outside_actions(package: Path) -> list[str]:
-    """Console modules other than `actions.py` that hold a SQL write or build an INSERT
-    (`common.db.insert_into`): the first one per module, as `file:line`."""
+def writes_outside_actions(package: Path, write_path: str = WRITE_PATH) -> list[str]:
+    """Modules of `package` other than `write_path` (the console's `actions.py`) that hold a SQL
+    write or build an INSERT (`common.db.insert_into`): the first one per module, as
+    `file:line`."""
     found = []
     for path in sorted(package.glob("*.py")):
-        if path.name == WRITE_PATH:
+        if path.name == write_path:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
         hit = next((n for n in ast.walk(tree) if _writes(n)), None)

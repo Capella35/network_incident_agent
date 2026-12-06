@@ -5,18 +5,23 @@ from __future__ import annotations
 
 import pytest
 
-from agent.config import AgentConfig, AgentDisabled, llm_settings, load_config
+from agent.config import AgentDisabled, llm_settings, load_config
 
-ENV = {"LLM_PROVIDER": "groq", "LLM_MODEL": "model-a", "LLM_API_KEY": "fake-key"}
+ENV = {
+    "AGENT_ENABLED": "true",
+    "LLM_PROVIDER": "groq",
+    "LLM_MODEL": "model-a",
+    "LLM_API_KEY": "fake-key",
+}
 
 
-def enabled() -> AgentConfig:
-    return load_config().model_copy(update={"enabled": True})
-
-
-def test_the_agent_is_off_by_default() -> None:
+@pytest.mark.parametrize("switch", [None, "", "false", "1", "yes"])
+def test_the_agent_is_off_unless_switched_on(switch: str | None) -> None:
+    env = {k: v for k, v in ENV.items() if k != "AGENT_ENABLED"}
+    if switch is not None:
+        env["AGENT_ENABLED"] = switch
     with pytest.raises(AgentDisabled, match="off"):
-        llm_settings(load_config(), ENV)
+        llm_settings(load_config(), env)
 
 
 @pytest.mark.parametrize(
@@ -25,11 +30,11 @@ def test_the_agent_is_off_by_default() -> None:
 )
 def test_no_key_model_or_provider_means_no_settings(missing: str, reason: str) -> None:
     with pytest.raises(AgentDisabled, match=reason):
-        llm_settings(enabled(), {k: v for k, v in ENV.items() if k != missing})
+        llm_settings(load_config(), {k: v for k, v in ENV.items() if k != missing})
 
 
 def test_settings_keep_the_key_out_of_repr() -> None:
-    got = llm_settings(enabled(), ENV)
+    got = llm_settings(load_config(), ENV)
     assert (got.provider, got.model) == ("groq", "model-a")
     assert got.fallback_model == load_config().fallback_model  # from agent.yaml, not the env
     assert ENV["LLM_API_KEY"] not in repr(got)
@@ -37,7 +42,6 @@ def test_settings_keep_the_key_out_of_repr() -> None:
 
 def test_the_shipped_config_keeps_the_guardrail_defaults() -> None:
     cfg = load_config()
-    assert not cfg.enabled  # C2
     assert (cfg.caps.llm_calls_per_run, cfg.caps.tokens_per_run) == (40, 60_000)  # C3 (lowered)
     # C5: below the account's free-tier limits (30 requests and 8K tokens a minute)
     assert (cfg.rate_limit.requests_per_minute, cfg.rate_limit.tokens_per_minute) < (30, 8_000)

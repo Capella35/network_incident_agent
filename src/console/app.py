@@ -5,9 +5,10 @@
 A logged-in operator (`console.auth`) reviews a replay run's incidents: labels and confidence,
 constraint violations, the ranked root candidates with their signature checks, the cells'
 evidence against the seasonal baseline, the SYNTHETIC field report (shown as text, never
-rendered or followed), and the agent draft slot (empty until milestone 5; a draft never changes
-labels or the root, guardrail A5). The only writes are the `lifecycle.yaml` actions, through
-`console.actions.act` in the operator's name.
+rendered or followed), and the ops agent's latest draft with its trace (milestone 5; asked for by
+the operator, shown as a draft: it never changes labels, the root or the status, guardrail A5).
+The only writes are the `lifecycle.yaml` actions, through `console.actions.act` in the operator's
+name, and a finished agent run, inserted by `agent.service` as the insert-only `agent_writer`.
 
 The pages read Postgres as `readonly`, so nothing they show can write (A5 in the database); a
 `console_writer` connection is opened only for an action, and handed to `actions.act` alone.
@@ -25,6 +26,9 @@ import pandas as pd
 import psycopg
 import streamlit as st
 
+from agent import service
+from agent.config import AgentDisabled
+from agent.run import Question
 from common.db import DbSettings, Role
 from common.domain import load_domain
 from console import actions, auth, queries
@@ -160,9 +164,79 @@ def _report(inc: dict[str, Any]) -> None:
     else:
         st.caption("Shown as data: never followed as an instruction.")
         st.text(inc["reported_description"])  # plain text: no Markdown or HTML rendering
+
+
+def _ask(conn: Any, incident_id: str, operator: str) -> None:
+    """The Draft form: one capped agent run per click, only for a logged-in operator (C2)."""
+    reason = service.disabled_reason()
+    if reason is not None:
+        st.info(f"No draft: {reason}.")
+        return
+    with st.form(f"ask-{incident_id}"):
+        question = st.text_input("Question", service.DRAFT_QUESTION)
+        if not st.form_submit_button("Draft"):
+            return
+    try:
+        with st.spinner("The agent is investigating (free-tier limits: this can take minutes)"):
+            service.ask(conn, Question(incident_id, question, operator))
+    except AgentDisabled as exc:
+        st.info(f"No draft: {exc}.")
+        return
+    except psycopg.Error as exc:  # e.g. the agent writer's password: no detail on screen
+        log.error("%s: agent run not stored: %s", incident_id, type(exc).__name__)
+        st.error(f"Not stored: the database refused the run ({type(exc).__name__}).")
+        return
+    st.rerun()
+
+
+def _show_draft(conn: Any, run: dict[str, Any]) -> None:
+    """One agent run, shown as a draft: the model's text as plain text, never rendered (A3)."""
+    st.write(
+        f"{run['started_at']:%Y-%m-%d %H:%M} · asked by {run['operator']} · {run['model']} · "
+        f"{run['llm_calls']} LLM calls, {run['tool_calls']} tool calls, "
+        f"{run['tokens_in'] + run['tokens_out']} tokens"
+    )
+    if run["answer"] is None:
+        st.warning(f"No draft yet: {run['failure_reason']}")
+    else:
+        answer = run["answer"]
+        if run["status"] == "answered":
+            st.success("Draft, verified: every claim and citation passed the checks in code.")
+        else:
+            st.warning("Draft, UNVERIFIED: " + "; ".join(run["check_errors"]))
+        st.text(answer["answer"])
+        st.write(f"Fault type **{answer['fault_type']}** · root **{answer['root_node'] or '-'}**")
+        if answer["hypotheses"]:
+            st.dataframe(
+                [
+                    {
+                        "fault type": h["fault_type"],
+                        "status": h["status"],
+                        "checks": "; ".join(
+                            f"{c['predicate']}={c['value']} ({c['citation']})" for c in h["checks"]
+                        ),
+                    }
+                    for h in answer["hypotheses"]
+                ],
+                hide_index=True,
+            )
+        st.caption("Citations: " + (", ".join(answer["citations"]) or "none"))
+    with st.expander("Trace (every LLM call and tool call)"):
+        st.dataframe(queries.trace(conn, run["run_id"]), hide_index=True)
+
+
+def _draft(conn: Any, inc: dict[str, Any], operator: str) -> None:
     st.subheader("Agent draft")
-    st.caption("A draft only: it never changes labels or the root (guardrail A5).")
-    st.write("No draft: the ops agent arrives in milestone 5.")
+    st.caption(
+        "A draft only: it never changes labels, the root or the status (guardrail A5); a human "
+        "takes every action above."
+    )
+    _ask(conn, inc["incident_id"], operator)
+    runs = queries.drafts(conn, inc["incident_id"])
+    if not runs:
+        st.write("No draft yet.")
+        return
+    _show_draft(conn, runs[0])
 
 
 def _requested(conn: Any, inc: dict[str, Any], name: str) -> tuple[bool, actions.Correction | None]:
@@ -234,6 +308,7 @@ def _detail(conn: Any, incident_id: str, operator: str) -> None:
     st.subheader("Alarms")
     st.dataframe(queries.alarms(conn, incident_id), hide_index=True)
     _report(inc)
+    _draft(conn, inc, operator)
     st.subheader("Audit trail")
     st.dataframe(queries.audit(conn, incident_id), hide_index=True)
 

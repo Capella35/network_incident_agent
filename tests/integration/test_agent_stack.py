@@ -17,6 +17,7 @@ import psycopg
 import pytest
 from psycopg.types.json import Jsonb
 
+from agent import service
 from agent.config import LlmSettings, load_config
 from agent.prompt import UNKNOWN
 from agent.provider import Llm
@@ -135,3 +136,22 @@ def test_a_scripted_investigation_on_a_stored_incident_is_stored_as_agent_writer
     )
     assert record.status == ANSWERED, record.check_errors
     store(agent_writer, record)
+
+
+def test_a_console_draft_through_the_service_is_stored(
+    investigation: tuple[Scope, dict[str, Any]], agent_writer: psycopg.Connection[Any]
+) -> None:
+    """M5 Step C: `service.ask` as the console calls it: the tools read as `readonly`, the run is
+    inserted by `agent_writer` under the table's constraints (rolled back with the fixture)."""
+    scope, inc = investigation
+    answer = json.dumps({"answer": "x", "fault_type": UNKNOWN, "citations": [inc["incident_id"]]})
+    env = {"AGENT_ENABLED": "true", "LLM_PROVIDER": "groq", "LLM_MODEL": "scripted",
+           "LLM_API_KEY": "fake-key"}  # fmt: skip
+    record = service.ask(
+        scope.conn,
+        Question(inc["incident_id"], service.DRAFT_QUESTION, "ops.test"),
+        provider=ScriptedProvider([text_reply(answer)]),
+        writer=agent_writer,
+        env=env,
+    )
+    assert record.status == ANSWERED

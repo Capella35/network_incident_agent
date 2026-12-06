@@ -71,6 +71,9 @@ class _Result:
     def fetchall(self) -> list[Any]:
         return self.rows
 
+    def fetchone(self) -> Any:
+        return self.rows[0] if self.rows else None
+
 
 @dataclass
 class _DictCursor:

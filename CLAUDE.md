@@ -61,7 +61,7 @@ Milestone 1 done (2026-11-19 → 2026-11-22); Milestone 2 done (2026-11-23 → 2
 
 Host ports, all on `127.0.0.1`: Postgres 5433 (5432 is often taken by a local Postgres), MLflow 5001, Grafana 3000 (user `admin`), Kafka 9092, console 8501 (`make console`).
 
-Planned, not built yet: the ops agent (Milestone 5; the console shows an empty draft slot). The classifier is tuned offline (`make classify`) and labels incidents in the streaming correlator; the console (`make console`) is built. Don't claim the rest works until it exists. **macOS:** xgboost needs `brew install libomp` (Linux and CI install `xgboost-cpu`).
+Milestone 5 in progress: the ops agent drafts from the console (`AGENT_ENABLED=true` + `LLM_API_KEY` in the env file; Steps A-C); the eval set (Step D) is not built yet. The classifier is tuned offline (`make classify`) and labels incidents in the streaming correlator; the console (`make console`) is built. Don't claim the rest works until it exists. **macOS:** xgboost needs `brew install libomp` (Linux and CI install `xgboost-cpu`).
 
 **Laptop limit:** memory is tight. Keep containers memory-capped; Spark runs only under its Compose profile.
 

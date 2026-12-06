@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,8 @@ import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 import console.app
+from agent import service
+from agent.run import Question
 from common import telemetry
 from common.db import DbSettings, Role
 from console import auth
@@ -66,6 +69,8 @@ class Store(FakeConn):
     autocommit: bool = False
     rows: list[dict[str, Any]] = field(default_factory=list)
     roles: list[Role] = field(default_factory=list)  # each connection's role, in order
+    drafts: list[dict[str, Any]] = field(default_factory=list)  # `agent_runs` rows, newest first
+    steps: list[dict[str, Any]] = field(default_factory=list)  # `agent_steps` rows
 
     def __enter__(self) -> Store:
         return self
@@ -90,6 +95,10 @@ class Store(FakeConn):
             self.rows = [inc]
         elif "FROM incidents" in query:
             self.rows = [{k: inc[k] for k in ("incident_id", "status", "fault_category")}]
+        elif "FROM agent_runs" in query:
+            self.rows = self.drafts
+        elif "FROM agent_steps" in query:
+            self.rows = self.steps
         elif "FROM incident_audit" in query:
             self.rows = [{"actor": a[1], "action": a[2]} for a in self.audit()]
         else:  # the incident's alarms
@@ -169,7 +178,7 @@ def test_viewing_an_incident_and_its_draft_slot_writes_nothing(store: Store) -> 
     operator's action writes (`console.actions`)."""
     at = _logged_in()
     assert "Agent draft" in [h.value for h in at.subheader]
-    assert any("never changes labels or the root" in c.value for c in at.caption)
+    assert any("never changes labels, the root or the status" in c.value for c in at.caption)
     at.run()  # a rerun reads again
     assert store.written == []
     assert store.status == LIFE.initial
@@ -273,3 +282,73 @@ def test_the_evidence_charts_the_cells_against_their_baseline(
     assert not any("Evidence unavailable" in i.value for i in at.info)
     charts = at.get("vega_lite_chart")
     assert len(charts) == 2
+
+
+# --- The agent's draft (milestone 5, step C) ------------------------------------------------
+
+
+def _draft(**over: Any) -> dict[str, Any]:
+    answer = {
+        "answer": "**bold?** <b>no</b>", "root_node": CELL, "fault_type": "x",
+        "hypotheses": [{"fault_type": "x", "status": "supported",
+                        "checks": [{"predicate": "p", "value": True, "citation": "INC-1"}]}],
+        "citations": ["INC-1"],
+    }  # fmt: skip
+    row = {
+        "run_id": "r1", "question": "why?", "operator": "anna", "model": "m",
+        "status": "answered", "answer": answer, "check_errors": [], "failure_reason": None,
+        "llm_calls": 3, "tool_calls": 2, "tokens_in": 100, "tokens_out": 20,
+        "started_at": datetime(2026, 12, 6, 9, 0), "finished_at": datetime(2026, 12, 6, 9, 1),
+    }  # fmt: skip
+    return row | over
+
+
+def test_with_the_agent_off_the_page_says_so_and_offers_no_draft(store: Store) -> None:
+    at = _logged_in()
+    assert any("the ops agent is off" in i.value for i in at.info)
+    assert "Draft" not in [b.label for b in at.button]
+    assert "No draft yet." in [m.value for m in at.markdown]
+
+
+@pytest.fixture
+def agent_on(monkeypatch: pytest.MonkeyPatch) -> list[Question]:
+    """The agent switched on with `service.ask` replaced: records each question asked."""
+    asked: list[Question] = []
+    monkeypatch.setenv("AGENT_ENABLED", "true")
+    monkeypatch.setenv("LLM_PROVIDER", "groq")
+    monkeypatch.setenv("LLM_MODEL", "m")
+    monkeypatch.setenv("LLM_API_KEY", "fake-key")
+    monkeypatch.setattr(service, "ask", lambda _conn, q: asked.append(q))
+    return asked
+
+
+def test_the_draft_button_asks_once_in_the_operators_name(
+    store: Store, agent_on: list[Question]
+) -> None:
+    at = _logged_in()
+    _button(at, "Draft").click().run()
+    assert [(q.incident_id, q.operator, q.text) for q in agent_on] == [
+        (store.incident["incident_id"], "anna", service.DRAFT_QUESTION)
+    ]
+    assert store.written == [] and set(store.roles) == {Role.READONLY}  # A5: no incident write
+
+
+def test_a_verified_draft_is_shown_as_a_draft_with_its_text_unrendered(store: Store) -> None:
+    store.drafts = [_draft()]
+    store.steps = [{"step": 1, "kind": "llm", "model": "m", "outcome": "ok"}]
+    at = _logged_in()
+    assert any(s.value.startswith("Draft, verified") for s in at.success)
+    assert "**bold?** <b>no</b>" in [t.value for t in at.text]  # plain text, never rendered
+    assert any("Citations: INC-1" in c.value for c in at.caption)
+
+
+def test_an_unverified_draft_says_why(store: Store) -> None:
+    store.drafts = [_draft(status="unverified", check_errors=["citation X: no such alarm"])]
+    at = _logged_in()
+    assert any("UNVERIFIED: citation X: no such alarm" in w.value for w in at.warning)
+
+
+def test_a_failed_run_shows_no_draft_yet_with_its_reason(store: Store) -> None:
+    store.drafts = [_draft(status="failed", answer=None, failure_reason="gave up after 3 retries")]
+    at = _logged_in()
+    assert any(w.value == "No draft yet: gave up after 3 retries" for w in at.warning)
