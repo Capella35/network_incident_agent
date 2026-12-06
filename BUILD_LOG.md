@@ -20,6 +20,59 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-12-06 — Milestone 5, step A: setup, agent tables, read-only tools
+
+**Plan:** the M5 cut plan, merged as PR #37 (`b9fd8be`). The user chose:
+- a console trigger;
+- own agent tables with an insert-only role;
+- a same-provider model fallback, only if free;
+- 4 steps;
+- reviews once per milestone.
+
+Groq's docs were checked on 2026-12-06:
+- model `openai/gpt-oss-120b`: tool calling yes, parallel tool calls no, prompt caching automatic;
+- data use: requests may be stored 30 days unless Zero Data Retention is on, and Groq does not train on them;
+- limits: the account page is the source.
+
+**What was built (branch `m5/step-a-tools`):**
+- `src/agent/` package.
+  - `agent.yaml` and `config.py`:
+    - off by default (C2);
+    - caps of 200 LLM calls and 200k tokens per run (C3) and 8 tool calls per question (C4);
+    - tool bounds (A2): 6 h span, 5 nodes, depth 2, 48 rows;
+    - `fallback_model: null` until the account check.
+    - `llm_settings` refuses unless the agent is enabled, the key and model are set, and the provider is known. The key is kept out of `repr`.
+  - `tools.py`: 6 read-only tools: `get_incident`, `get_topology`, `query_kpis`, `list_alarms`, `list_change_events`, `check_signature`.
+    - Fixed queries composed with `psycopg.sql`, run as `readonly` and scoped to the incident's replay run.
+    - Parameters are typed: IDs by the domain's formats, KPI and fault names from the catalog. Spans, node counts and depth are bounded, and extra fields are refused.
+    - Results hold whitelisted fields only. Long results are capped, with their total.
+    - `call` returns an `Observation`. An unknown tool, rejected parameters and a failed query become structured errors; a failed query names only its error type.
+- **Database:**
+  - Migration `011_agent.sql`: `agent_runs` (one row per run, with the answer, status, totals and failure reason) and `agent_steps` (the C6 trace).
+  - Role `agent_writer`: INSERT on those two tables only. `readonly` gets SELECT on them.
+  - The role is wired into `000_roles.sh`, preflight, Compose, `make db-migrate` and `.env.example`. `LLM_MODEL` is now `openai/gpt-oss-120b` in the example file.
+- **Static S4 check:** `agent_writer` writes only the agent tables, with planted violations.
+
+**Tests run and results:**
+- `make check`: 849 passed, 1 skipped, coverage 91.76%.
+- `make test-integration`: 77 passed (69 → 77).
+  - Every tool returned a result as `readonly` on a stored incident.
+  - `agent_writer` inserts a run and a step, and is refused on reading agent runs, incidents and telemetry, on updating or deleting runs or steps, on updating incidents, and on audit rows.
+- 34 agent unit tests on hand-written rows:
+  - per-tool results;
+  - the P1 field whitelist;
+  - 9 kinds of rejected parameters, refused before any data query;
+  - action and unknown tools are errors, not calls;
+  - a failed query.
+
+**Decisions made:** DECISIONS.md 2026-12-06 (`check_signature` reads the correlator's stored checks; tools scoped to the run; the KPI reference is the median just before).
+
+**On the way:** the env file's `AGENT_WRITER_PASSWORD` was empty at first: the role was created without a usable password and the tests skipped. It was set, then `make db-migrate` was run again.
+
+**Open items:**
+- The user's Groq checks: C1, P2 (Zero Data Retention), both models' limits, `LLM_API_KEY`.
+- The review runs at Step D.
+
 ## 2026-12-06 — Milestone 4, step 9: console hardening, dashboard, close-out (Milestone 4 done)
 
 **What was built (branch `m4/step-9-close-out`, from `main` at `82c9b57`, after PR #35 was merged):**

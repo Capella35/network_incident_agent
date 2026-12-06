@@ -24,7 +24,7 @@
 ### Design in one paragraph
 A logged-in operator clicks **Draft** on one incident. The agent runs in the console process, one capped run per click. Its tools are fixed, parameterized, read-only queries over Postgres as `readonly`, and they return whitelisted fields of aggregated, synthetic or modeled data (P1). The model sees the system prompt (an ontology card generated from the domain YAML, plus the diagnosis procedure), the question, and the incident's SYNTHETIC report text as delimited data (A3). It calls one tool per step until it answers or reaches the C4 cap. Code validates the structured answer (§5) and gives one retry, then marks the answer verified or unverified. The runner code, never a model tool, stores the run, its steps (the C6 trace) and the draft in agent tables, as a role that can only INSERT there. Incident fields stay untouched (A5). Nothing calls the LLM unless the agent is enabled, a key is set and a human asks (C2). Evals run the same agent from a host CLI on the frozen question set.
 
-### Step A — Setup, agent tables, read-only tools (~3 h)
+### Step A — Setup, agent tables, read-only tools (~3 h) — *done 2026-12-06*
 - **The user:**
   - Confirm there is no payment method on the Groq account (C1).
   - Enable **Zero Data Retention** in Data Controls (P2).
@@ -100,4 +100,4 @@ A logged-in operator clicks **Draft** on one incident. The agent runs in the con
 
 ## Status
 
-Cut plan confirmed by the user 2026-12-06 (branch `m5/plan`). Next: Step A (the user's provider checks first).
+Cut plan confirmed by the user 2026-12-06 (PR #37). **Step A done 2026-12-06:** `src/agent/` (config, 6 read-only tools), migration 011 (`agent_runs`, `agent_steps`, insert-only `agent_writer`); `make check` 849 passed (91.76%), `make test-integration` 77 passed (every tool on a stored incident as `readonly`; `agent_writer` refused on 7 reads and writes). `check_signature` reads the correlator's stored checks instead of recomputing them (DECISIONS 2026-12-06). The user's Groq checks (C1, P2, both models' limits, `LLM_API_KEY`) are still open and come first in Step B. Next: Step B.

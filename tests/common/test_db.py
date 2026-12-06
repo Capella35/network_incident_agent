@@ -46,6 +46,12 @@ def test_every_role_reads_its_own_password() -> None:
         "PIPELINE_WRITER_PASSWORD": "w",
         "READONLY_PASSWORD": "r",
         "CONSOLE_WRITER_PASSWORD": "c",
+        "AGENT_WRITER_PASSWORD": "a",
     }
     passwords = {role: DbSettings.from_env(role, env).password for role in Role}
-    assert passwords == {Role.PIPELINE_WRITER: "w", Role.READONLY: "r", Role.CONSOLE_WRITER: "c"}
+    assert passwords == {
+        Role.PIPELINE_WRITER: "w",
+        Role.READONLY: "r",
+        Role.CONSOLE_WRITER: "c",
+        Role.AGENT_WRITER: "a",
+    }

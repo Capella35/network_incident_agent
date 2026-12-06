@@ -158,7 +158,7 @@ detect-reset: env-check  ## Remove the detector job and its checkpoint (needed a
 
 db-migrate: env-check  ## Create missing DB roles + set their passwords (000_roles.sh), then apply the idempotent migrations (DB_MIGRATIONS)
 	@# the passwords by name from the loaded env (never printed): a running postgres keeps the env it started with
-	@$(LOAD_ENV) $(COMPOSE) exec -T -e PIPELINE_WRITER_PASSWORD -e READONLY_PASSWORD -e CONSOLE_WRITER_PASSWORD \
+	@$(LOAD_ENV) $(COMPOSE) exec -T -e PIPELINE_WRITER_PASSWORD -e READONLY_PASSWORD -e CONSOLE_WRITER_PASSWORD -e AGENT_WRITER_PASSWORD \
 		postgres sh /docker-entrypoint-initdb.d/000_roles.sh
 	$(foreach m,$(DB_MIGRATIONS),$(call PSQL_ADMIN,$(m)) &&) true
 

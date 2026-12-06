@@ -21,12 +21,14 @@ class Role(StrEnum):
     PIPELINE_WRITER = "pipeline_writer"
     READONLY = "readonly"
     CONSOLE_WRITER = "console_writer"  # the console: incident status and human fields only
+    AGENT_WRITER = "agent_writer"  # the ops agent's runner: new agent runs and steps only
 
 
 _PASSWORD_VAR = {
     Role.PIPELINE_WRITER: "PIPELINE_WRITER_PASSWORD",
     Role.READONLY: "READONLY_PASSWORD",
     Role.CONSOLE_WRITER: "CONSOLE_WRITER_PASSWORD",
+    Role.AGENT_WRITER: "AGENT_WRITER_PASSWORD",
 }
 
 
@@ -83,7 +85,9 @@ def insert_into(table: str, columns: Sequence[str]) -> sql.Composed:
     )
 
 
-def dict_rows(conn: Any, query: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
+def dict_rows(
+    conn: Any, query: str | sql.Composable, params: Sequence[Any] | Mapping[str, Any] = ()
+) -> list[dict[str, Any]]:
     """`query`'s rows over `conn`, each as a column -> value dict."""
     with conn.cursor(row_factory=dict_row) as cur:
         return list(cur.execute(query, params).fetchall())
