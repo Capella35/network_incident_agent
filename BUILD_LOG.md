@@ -37,7 +37,7 @@ One entry per working session, newest at the top. Copy the template below.
 
 **Decision:** DECISIONS.md 2026-12-06 (account checked; caps; no Llama fallback; one investigation per eval incident in Step D).
 
-**Open item:** the fallback model is the user's choice: `openai/gpt-oss-20b`, `qwen/qwen3.8-27b`, or none.
+**Fallback:** `openai/gpt-oss-20b`, chosen by the user (free, same limits, same family). It is in `agent.yaml`.
 
 ## 2026-12-06 — Milestone 5, step B: prompt, provider, loop, validator
 
