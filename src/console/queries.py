@@ -96,3 +96,24 @@ def evidence_frame(conn: Any, inc: dict[str, Any], spec: features.Spec) -> pl.Da
 def wide(frame: pl.DataFrame, column: str) -> pl.DataFrame:
     """One `evidence_frame` column with a column per cell, by interval (a chart's input)."""
     return frame.pivot(on="cell_id", index="interval_start", values=column).sort("interval_start")
+
+
+_DRAFTS = (
+    "SELECT run_id, question, operator, model, status, answer, check_errors, failure_reason, "
+    "llm_calls, tool_calls, tokens_in, tokens_out, started_at, finished_at FROM agent_runs "
+    "WHERE incident_id = %s ORDER BY started_at DESC LIMIT 5"
+)
+_TRACE = (
+    "SELECT step, kind, model, outcome, tool, params, error, tokens_in, tokens_out, reasoning "
+    "FROM agent_steps WHERE run_id = %s ORDER BY step"
+)
+
+
+def drafts(conn: Any, incident_id: str) -> list[dict[str, Any]]:
+    """The incident's latest agent runs (M5), newest first."""
+    return dict_rows(conn, _DRAFTS, (incident_id,))
+
+
+def trace(conn: Any, run_id: Any) -> list[dict[str, Any]]:
+    """An agent run's steps (C6), in order."""
+    return dict_rows(conn, _TRACE, (run_id,))

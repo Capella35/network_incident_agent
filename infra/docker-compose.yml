@@ -316,7 +316,7 @@ services:
     build:
       context: ..
       dockerfile: infra/console/Dockerfile
-    image: netops-console:m4-step9
+    image: netops-console:m5-step-c
     profiles: ["console"]
     depends_on:
       postgres:
@@ -336,6 +336,13 @@ services:
       READONLY_PASSWORD: ${READONLY_PASSWORD:?set READONLY_PASSWORD in .env}
       CONSOLE_WRITER_PASSWORD: ${CONSOLE_WRITER_PASSWORD:?set CONSOLE_WRITER_PASSWORD in .env}
       CONSOLE_OPERATORS: ${CONSOLE_OPERATORS:-}
+      # The ops agent (M5): off unless AGENT_ENABLED=true and a key is set (C2); a finished run is
+      # inserted as `agent_writer` (insert-only: agent runs and steps).
+      AGENT_ENABLED: ${AGENT_ENABLED:-false}
+      AGENT_WRITER_PASSWORD: ${AGENT_WRITER_PASSWORD:?set AGENT_WRITER_PASSWORD in .env}
+      LLM_PROVIDER: ${LLM_PROVIDER:-groq}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
       POLARS_MAX_THREADS: "1"
       OMP_NUM_THREADS: "1"
       OPENBLAS_NUM_THREADS: "1"

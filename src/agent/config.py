@@ -1,8 +1,10 @@
 """The ops agent's settings (`agent.yaml`) and the switch that keeps it off (guardrail C2).
 
-`llm_settings` is the one way to get what a provider client needs: it refuses unless the agent
-is enabled in `agent.yaml` and `LLM_API_KEY` is set, so with either missing no client can be
-built and no call made. The key is kept out of `repr()` (P6).
+`llm_settings` is the one way to get what a provider client needs: it refuses unless the
+environment turns the agent on (`AGENT_ENABLED=true`, off when unset) and sets `LLM_API_KEY`, so
+with either missing no client can be built and no call made. The switch lives in the env file
+beside the key, so turning the agent on needs no code change (DECISIONS 2026-12-06). The key is
+kept out of `repr()` (P6).
 """
 
 from __future__ import annotations
@@ -51,7 +53,6 @@ class ToolLimits(FrozenModel):
 
 
 class AgentConfig(FrozenModel):
-    enabled: bool
     fallback_model: str | None
     caps: Caps
     rate_limit: RateLimit
@@ -76,11 +77,11 @@ class LlmSettings:
 
 def llm_settings(cfg: AgentConfig, env: Mapping[str, str] | None = None) -> LlmSettings:
     """The provider settings, from the environment. Raises `AgentDisabled` if the agent is off
-    in `agent.yaml`, `LLM_API_KEY` or `LLM_MODEL` is empty, or the provider is not one `agent`
-    implements."""
+    (`AGENT_ENABLED` is not `true`), `LLM_API_KEY` or `LLM_MODEL` is empty, or the provider is
+    not one `agent` implements."""
     env = os.environ if env is None else env
-    if not cfg.enabled:
-        raise AgentDisabled("the ops agent is off (agent.yaml: enabled: false)")
+    if env.get("AGENT_ENABLED", "").strip().lower() != "true":
+        raise AgentDisabled("the ops agent is off (AGENT_ENABLED is not true)")
     key, model = env.get("LLM_API_KEY", ""), env.get("LLM_MODEL", "")
     if not key:
         raise AgentDisabled("the ops agent has no LLM_API_KEY")

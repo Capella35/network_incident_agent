@@ -1,9 +1,9 @@
 # Ops agent settings (milestone 5; specs/06-ops-agent.md, guardrails C2-C5, A2).
-# The provider, model and key come from the environment (LLM_PROVIDER, LLM_MODEL, LLM_API_KEY),
-# never from this file. Values marked (default) are the guardrails' starting points.
+# The switch, provider, model and key come from the environment (AGENT_ENABLED, LLM_PROVIDER,
+# LLM_MODEL, LLM_API_KEY), never from this file: C2, off unless AGENT_ENABLED=true and a key is
+# set. Values marked (default) are the guardrails' starting points.
 version: 1
 
-enabled: false            # C2: off by default; a run also needs LLM_API_KEY
 # Same provider only, on a provider failure only (DECISIONS 2026-12-06): a model the account's
 # limits page lists as free (same limits as the primary); chosen by the user 2026-12-06.
 fallback_model: openai/gpt-oss-20b

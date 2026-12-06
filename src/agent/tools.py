@@ -361,7 +361,10 @@ def check_signature(scope: Scope, p: SignatureParams) -> dict[str, Any]:
     checks = []
     for c in inc["root_candidates"]:
         if "matches" not in c:
-            raise ToolError(f"{p.incident_id} was ranked before checks were stored; none to read")
+            raise ToolError(
+                f"{p.incident_id} was ranked before signature checks were stored: none to read "
+                "for any fault type; do not call check_signature on it again"
+            )
         level = DOMAIN.topology_type_of(c["node_id"])
         if level is not None and level.name in fault.root_levels:
             match = round(c["matches"].get(p.fault_type, 0.0), 4)

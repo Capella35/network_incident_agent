@@ -2,7 +2,12 @@
 
 Ops agent (milestone 5; `specs/06-ops-agent.md`): investigates one incident with read-only tools and drafts a cited answer for a human. It never closes, escalates or re-routes (Rule 4): there is no such tool, and nothing here imports `console.actions` (`tests/test_import_boundaries.py`).
 
-- `config.py` + `agent.yaml`: caps (C3, C4), tool bounds (A2), the fallback model; `llm_settings` refuses unless the agent is enabled and `LLM_API_KEY` is set (C2).
+- `config.py` + `agent.yaml`: caps (C3, C4), the limiter (C5), tool bounds (A2), the fallback model; `llm_settings` refuses unless `AGENT_ENABLED=true` and `LLM_API_KEY` is set (C2).
+- `prompt.py`: the system prompt with the ontology card generated from the domain YAML.
+- `provider.py`: the Groq provider and `Llm`, the call wrapper (caps, limiter, retries, one same-provider fallback).
+- `answer.py`: the §5 answer and its check in code (A4).
+- `run.py`: the loop (`investigate`) and `store` (as `agent_writer`).
+- `service.py`: `ask`, the console's entry: one capped run per operator request.
 - `tools.py`: the 6 read-only tools (`get_incident`, `get_topology`, `query_kpis`, `list_alarms`, `list_change_events`, `check_signature`), fixed queries as `readonly` with validated parameters, scoped to the incident's replay run, whitelisted fields only (P1). `call` returns an `Observation`: a result, or a structured error for an unknown tool, rejected parameters or a failed query.
 
 Drafts and traces go to `agent_runs` / `agent_steps` (`infra/db/011_agent.sql`), inserted by the runner as `agent_writer` (insert-only).
