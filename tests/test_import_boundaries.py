@@ -1,9 +1,10 @@
-"""Which code may import what (Rules 6 and 15), checked on the source, not by convention.
+"""Which code may import what (Rules 4, 6 and 15), checked on the source, not by convention.
 
 - Rule 15: the fault injector (anything in `producer`) never imports the fault signatures, so
   the evals test the signatures instead of the injector restating them.
 - Rule 6: only `evaluation` reads the ground-truth fault log (`evaluation.ground_truth`); the
   injector writes it, and no detector, correlator, classifier, or agent may read it.
+- Rule 4: only the console's page (`console.app`) reaches its write path (`console.actions`).
 
 Static imports only (`import x`, `from x import y`, relative imports). Dynamic imports
 (`importlib`) are not used in this repo and would bypass this check.
@@ -54,6 +55,9 @@ RULES = (
         why="Rule 6",
         transitive=True,
     ),
+    # The human gate (Rule 4, A1): the console's one write path is taken from its page, after
+    # an operator logged in; nothing else (the agent, a service, a helper) reaches it.
+    Rule("console.actions", allowed_in=("console.app",), why="Rule 4", transitive=True),
 )
 
 
@@ -315,3 +319,15 @@ def test_logged_classifier_imports_only_what_it_ships() -> None:
         for m in reached
         if m.split(".")[0] in repo and not m.startswith(("common", "classification"))
     } == set()
+
+
+def test_reaching_the_consoles_write_path_from_elsewhere_is_caught(tmp_path: Path) -> None:
+    _plant(tmp_path, "console/app.py", "from console import actions\n")  # allowed
+    _plant(tmp_path, "console/corrections.py", "from console.actions import Correction\n")
+    _plant(tmp_path, "common/gate.py", "from console import actions\n")
+    _plant(tmp_path, "agent/tools.py", "import common.gate\n")  # through a helper
+    assert violations(tmp_path) == [
+        "agent.tools imports console.actions (Rule 4)",
+        "common.gate imports console.actions (Rule 4)",
+        "console.corrections imports console.actions (Rule 4)",
+    ]

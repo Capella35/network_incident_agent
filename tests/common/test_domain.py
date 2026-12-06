@@ -212,7 +212,7 @@ def test_lifecycle_follows_the_human_gate_diagram() -> None:
         "close": ({"approved"}, "closed"),
         "escalate": ({"open"}, "escalated"),
     }  # closed and escalated are final in v1
-    assert [n for n, a in life.actions.items() if a.corrects] == ["correct"]
+    assert life.correcting() == ["correct"]
     assert life.actions_from("open") == ["approve", "correct", "escalate"]
     assert life.actions_from("closed") == []
 

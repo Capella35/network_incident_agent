@@ -7,7 +7,7 @@ from console.actions import Correction, Refused
 from tests.console.conftest import DOMAIN, NODE, FakeConn
 
 LIFE = DOMAIN.lifecycle
-CORRECTS = next(name for name, a in LIFE.actions.items() if a.corrects)
+(CORRECTS,) = LIFE.correcting()
 PLAIN = next(name for name, a in LIFE.actions.items() if not a.corrects and LIFE.initial in a.from_)
 REAL = next(f for f in DOMAIN.faults.values() if f.is_real and len(f.severities) == 1)
 NONE = next(f for f in DOMAIN.faults.values() if not f.is_real)
