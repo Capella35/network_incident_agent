@@ -9,7 +9,9 @@ rendered or followed), and the agent draft slot (empty until milestone 5; a draf
 labels or the root, guardrail A5). The only writes are the `lifecycle.yaml` actions, through
 `console.actions.act` in the operator's name.
 
-Postgres as `console_writer`; the detector's fitted reference from MLflow (its local copy).
+The pages read Postgres as `readonly`, so nothing they show can write (A5 in the database); a
+`console_writer` connection is opened only for an action, and handed to `actions.act` alone.
+The detector's fitted reference comes from MLflow (its local copy).
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
+import psycopg
 import streamlit as st
 
 from common.db import DbSettings, Role
@@ -162,9 +165,10 @@ def _report(inc: dict[str, Any]) -> None:
     st.write("No draft: the ops agent arrives in milestone 5.")
 
 
-def _requested(inc: dict[str, Any], name: str) -> tuple[bool, actions.Correction | None]:
+def _requested(conn: Any, inc: dict[str, Any], name: str) -> tuple[bool, actions.Correction | None]:
     """Draws action `name`'s control: whether the operator took it, and with a correction for
-    the correcting action (category and a ranked root candidate)."""
+    the correcting action (category and a root: a ranked candidate first, then the rest of the
+    incident's own topology, `actions.correctable_roots`)."""
     key = f"{name}-{inc['incident_id']}"
     if not load_domain().lifecycle.actions[name].corrects:
         return st.button(name.capitalize(), key=key), None
@@ -174,7 +178,8 @@ def _requested(inc: dict[str, Any], name: str) -> tuple[bool, actions.Correction
         category = st.selectbox(
             "Fault category", faults, index=faults.index(current) if current in faults else 0
         )
-        root = st.selectbox("Root node", [c["node_id"] for c in inc["root_candidates"]])
+        roots = actions.correctable_roots(conn, inc["affected_cells"], inc["root_candidates"])
+        root = st.selectbox("Root node", roots)
         note = st.text_input("Note")
         if not st.form_submit_button(name.capitalize()):
             return False, None
@@ -187,19 +192,24 @@ def _actions(conn: Any, inc: dict[str, Any], operator: str) -> None:
     if not allowed:
         st.write(f"No action: {inc['status']} is final.")
     for name in allowed:
-        clicked, correction = _requested(inc, name)
+        clicked, correction = _requested(conn, inc, name)
         if not clicked:
             continue
         try:
-            actions.act(
-                conn,
-                incident_id=inc["incident_id"],
-                action=name,
-                operator=operator,
-                correction=correction,
-            )
+            with DbSettings.from_env(Role.CONSOLE_WRITER).connect() as writer:
+                actions.act(
+                    writer,
+                    incident_id=inc["incident_id"],
+                    action=name,
+                    operator=operator,
+                    correction=correction,
+                )
         except actions.Refused as exc:
             st.error(str(exc))
+            return
+        except psycopg.Error as exc:  # e.g. the writer's password: no detail on screen
+            log.error("%s: %s not taken: %s", inc["incident_id"], name, type(exc).__name__)
+            st.error(f"Not taken: the database refused the action ({type(exc).__name__}).")
             return
         log.info("%s: %s by %s", inc["incident_id"], name, operator)
         st.rerun()
@@ -246,8 +256,8 @@ def main() -> None:
         if st.button("Log out"):
             del st.session_state["operator"]
             st.rerun()
-    with DbSettings.from_env(Role.CONSOLE_WRITER).connect() as conn:
-        conn.autocommit = True  # reads see the latest rows; an action opens its own transaction
+    with DbSettings.from_env(Role.READONLY).connect() as conn:
+        conn.autocommit = True  # reads see the latest rows
         runs = queries.runs(conn)
         if not runs:
             st.info("No incidents yet: replay a day with the detector and correlator running.")

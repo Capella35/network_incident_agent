@@ -7,13 +7,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import psycopg
 import pytest
 import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 import console.app
 from common import telemetry
-from common.db import DbSettings
+from common.db import DbSettings, Role
 from console import auth
 from models import tracking
 from streaming import features
@@ -64,6 +65,7 @@ class Store(FakeConn):
     incident: dict[str, Any] = field(default_factory=_incident)
     autocommit: bool = False
     rows: list[dict[str, Any]] = field(default_factory=list)
+    roles: list[Role] = field(default_factory=list)  # each connection's role, in order
 
     def __enter__(self) -> Store:
         return self
@@ -114,10 +116,16 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
     db = Store(status=LIFE.initial)
     monkeypatch.setenv(auth.ENV_VAR, auth.entry("anna", PASSWORD))
     monkeypatch.setenv("CONSOLE_WRITER_PASSWORD", "unused-by-the-fake")
+    monkeypatch.setenv("READONLY_PASSWORD", "unused-by-the-fake")
     # No server (a closed local port, no retries): no evidence unless a test plants a spec.
     monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:9")
     monkeypatch.setenv("MLFLOW_HTTP_REQUEST_MAX_RETRIES", "0")
-    monkeypatch.setattr(DbSettings, "connect", lambda _self: db)
+
+    def connect(settings: DbSettings) -> Store:
+        db.roles.append(settings.role)
+        return db
+
+    monkeypatch.setattr(DbSettings, "connect", connect)
     st.cache_resource.clear()
     st.cache_data.clear()
     yield db
@@ -165,6 +173,43 @@ def test_viewing_an_incident_and_its_draft_slot_writes_nothing(store: Store) -> 
     at.run()  # a rerun reads again
     assert store.written == []
     assert store.status == LIFE.initial
+    assert set(store.roles) == {Role.READONLY}  # the pages never hold the writer
+
+
+def test_only_the_action_gets_the_writer_connection(store: Store) -> None:
+    at = _logged_in()
+    before = len(store.roles)
+    _button(at, APPROVE.capitalize()).click().run()
+    opened = store.roles[before:]
+    assert opened.count(Role.CONSOLE_WRITER) == 1  # for `actions.act`, then the page rereads
+    assert opened[0] == Role.READONLY and opened[-1] == Role.READONLY
+
+
+def test_a_writer_the_database_refuses_is_one_line_on_screen(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def connect(settings: DbSettings) -> Store:
+        if settings.role is Role.CONSOLE_WRITER:
+            raise psycopg.OperationalError("password authentication failed for user")
+        return store
+
+    at = _logged_in()
+    monkeypatch.setattr(DbSettings, "connect", connect)
+    _button(at, APPROVE.capitalize()).click().run()
+    assert not at.exception
+    assert [e.value for e in at.error] == [
+        "Not taken: the database refused the action (OperationalError)."
+    ]
+    assert store.written == []
+
+
+def test_the_root_choices_are_the_candidates_then_the_incidents_own_topology(
+    store: Store,
+) -> None:
+    at = _logged_in()
+    (roots,) = [s for s in at.selectbox if s.label == "Root node"]
+    assert roots.options[0] == ROOT  # the ranked candidate first
+    assert set(roots.options) == set(NODE.values())  # its cell, site, aggregation node, core
 
 
 def test_an_operator_sees_the_incident_and_approves_it(store: Store) -> None:

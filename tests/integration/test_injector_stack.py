@@ -52,5 +52,5 @@ def test_field_reports_upsert_per_run_and_the_console_can_read_them(
             (run,),
         ).fetchall()
     assert rows == [("RPT-1", "SITE-1", "first"), ("RPT-2", "SITE-2", "x")]
-    with settings_for(Role.CONSOLE_WRITER).connect() as conn:
-        conn.execute("SELECT count(*) FROM field_reports")  # shown in the console (Step 6)
+    with settings_for(Role.READONLY).connect() as conn:  # the console's pages (M4 Step 9)
+        conn.execute("SELECT count(*) FROM field_reports")

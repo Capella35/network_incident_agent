@@ -20,6 +20,59 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-12-06 — Milestone 4, step 9: console hardening, dashboard, close-out (Milestone 4 done)
+
+**What was built (branch `m4/step-9-close-out`, from `main` at `82c9b57`, after PR #35 was merged):**
+- **Console hardening (the user's choices, 2026-12-01):**
+  - The pages read Postgres as `readonly`. Only `actions.act` gets a `console_writer` connection, opened per action (Compose passes `READONLY_PASSWORD` to the console).
+  - Migration `010_console_reads.sql` narrows `console_writer`'s reads to what an action needs: `incidents` (incident_id, status, affected_cells, root_candidates, human_decision_by, human_correction) and `topology_nodes` (node_id, parent_id). Its writes are unchanged.
+  - A correction's root may be a ranked candidate or any node of the incident's own topology (`actions.own_topology`: one recursive query, core first; `correctable_roots`). `act` checks it inside its transaction before any write.
+  - A database error on an action is now a one-line message on screen, never a traceback.
+  - Console image tag `m4-step9`.
+- **Grafana:** a generated *Classification and human actions (milestone 4)* dashboard (`common.grafana.classification_dashboard`), per run and correlator version:
+  - incidents by category and by status;
+  - corrections (classifier vs operator category);
+  - a labels table with violations;
+  - the audit trail (wall clock).
+
+  The run/version variables and the validation-weeks range are shared with the correlation dashboard, and the existing dashboards regenerate byte-identical.
+- **Docs:**
+  - (M4) markers resolved in specs 05 (the report template design) and 07 (what the console and its enforcement are now);
+  - README status (Milestones 1–4 done);
+  - `CLAUDE.md`;
+  - `PROJECT.md`'s open M4 items (two resolved, two carried with their status);
+  - `DECISIONS.md`.
+- **Reviewed:**
+  - `/simplify` (4 reviewers) fixed: topology order in SQL; the test fake's hand-written walk replaced by an autouse stub, with the real query tested against Postgres; shared dashboard variables and time range; migration 010 (the altitude finding); stale comments.
+  - `/code-review` medium found 1 important issue (the Grafana integration test picked a corrected run outside the validation days) and 5 nits. Four nits were fixed: the writer error on screen, FakeConn accepting only INSERT/UPDATE/DELETE, a robust out-of-topology pick, docs. One was skipped: reusing `producer.topology.Index`, which loads from the data files the console image does not have.
+
+**Tests run and results:**
+- `make check`: 814 passed + 1 skipped, coverage 91.47%.
+- `make test-integration`: 68 passed (59 → 68). New tests:
+  - `console_writer` is refused on telemetry, alarms, incident alarms, audit, field reports and labels;
+  - the real topology query, an out-of-topology root refused and an in-topology one accepted;
+  - the classification dashboard is provisioned, and all 5 panels have rows for a run with a correction.
+- `make db-migrate` applied 010 on the stack.
+- **The user's browser test (2026-12-06):**
+  - Logged in as `ops.admin` and corrected `INC-d061b17d…` three times (08:17:09 → 08:17:25 UTC), each audited.
+  - The last correction is rooted at `CELL-11-3`, one of the incident's cells and not a ranked candidate (`AGG-1`, `CORE-1`). The classifier's labels (`backhaul`, `AGG-1`) are kept beside it.
+  - The pages worked with the writer's reads revoked, which they can only do over `readonly`.
+  - Console 268 of 512 MiB, 0 OOM, 0 restarts.
+- **On the way (operations, not code):**
+  - The login failed until the console was restarted after the operator password reset: it reads `CONSOLE_OPERATORS` only at start.
+  - Actions then failed because the env file's `CONSOLE_WRITER_PASSWORD` no longer matched the role. `make db-migrate` set it again; the new error message showed the failure cleanly.
+- **Guardrails:** S4 and A5 pass (static in CI and live). R1 passes (console 268 / 512 MiB). S1 passes (every port on 127.0.0.1). S5 passes (no `latest`). Rule 6 passes (import boundaries). R3: volumes 3.99 GB; the Docker build cache's 13.76 GB is reclaimable (the user's call; the old `m4-step6` console image is part of it).
+
+**Decisions made:** DECISIONS.md 2026-12-05 (`console_writer` narrowed by migration 010; the root check in `act`; a writer connection per action).
+
+**Milestone 4 done (2026-11-29 → 2026-12-06):** the Definition of done is met (`specs/milestones/milestone-4.md`, Status).
+
+**Open items:**
+- `no_fault` 4/4 wrong and congestion 1/1 on validation; 10.3% is above the ≤ 10% bar, on optimistic numbers. The bar is judged at M6.
+- The console reads `CONSOLE_OPERATORS` only at start: a password change needs `make console-stop` + `make console`. Sessions end on a restart.
+- The evidence view loads the whole detector package for its reference (most of the console's memory).
+- `make clean` and `docker builder prune` remain the user's call.
+
 ## 2026-12-05 — Milestone 4, step 8: classification report
 
 **What was built (branch `m4/step-8-classification-report`, from `main` at `58ddf45`, after PR #34 was merged):**

@@ -4,7 +4,7 @@ import pytest
 
 from console import actions
 from console.actions import Correction, Refused
-from tests.console.conftest import DOMAIN, NODE, FakeConn
+from tests.console.conftest import CELL, DOMAIN, NODE, FakeConn, node
 
 LIFE = DOMAIN.lifecycle
 (CORRECTS,) = LIFE.correcting()
@@ -99,6 +99,25 @@ def test_inconsistent_corrections_are_refused_before_any_write(
     with pytest.raises(Refused, match=match):
         _act(conn, CORRECTS, correction)
     assert conn.written == []
+
+
+def test_a_root_outside_the_incidents_topology_is_refused() -> None:
+    elsewhere = node(REAL.root_levels[0], 9)
+    conn = FakeConn(LIFE.initial)
+    with pytest.raises(Refused, match="own topology"):
+        _act(conn, CORRECTS, Correction(REAL.name, elsewhere))
+    assert conn.written == []
+    # a ranked candidate is allowed even outside the cells' chain
+    conn = FakeConn(LIFE.initial, candidates=[{"node_id": elsewhere}])
+    assert _act(conn, CORRECTS, Correction(REAL.name, elsewhere)) == LIFE.actions[CORRECTS].to
+
+
+def test_correctable_roots_rank_candidates_first_then_core_down() -> None:
+    conn = FakeConn(LIFE.initial)
+    candidate = NODE[REAL.root_levels[0]]
+    roots = actions.correctable_roots(conn, [CELL], [{"node_id": candidate}])
+    rest = [n for n in NODE.values() if n != candidate]  # NODE is in level order, core first
+    assert roots == [candidate, *rest]
 
 
 def test_refusals_write_nothing() -> None:

@@ -14,6 +14,7 @@ from psycopg.types.json import Jsonb
 
 from common.db import Role
 from common.domain import load_domain
+from console import actions
 from tests.integration.conftest import REFUSED, insert_incident, ranked, settings_for
 
 pytestmark = pytest.mark.integration
@@ -133,3 +134,78 @@ def test_readonly_cannot_write_the_audit_trail() -> None:
         conn.execute("SELECT count(*) FROM incident_audit")
         with pytest.raises(REFUSED):
             conn.execute(AUDIT + "VALUES (%s, %s, %s, %s, %s)", (ROOT, *DECISION))
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT count(*) FROM telemetry_raw",
+        "SELECT count(*) FROM alarms",
+        "SELECT count(*) FROM incident_alarms",
+        "SELECT count(*) FROM incident_audit",
+        "SELECT count(*) FROM field_reports",
+        "SELECT fault_category FROM incidents LIMIT 1",
+    ],
+)
+def test_the_console_writer_reads_only_what_an_action_needs(
+    console: psycopg.Connection[Any], query: str
+) -> None:
+    """M4 Step 9: the pages read as `readonly`, so the writer keeps an action's reads only
+    (`infra/db/010_console_reads.sql`)."""
+    _refused(console, query)
+
+
+def _level(node: str) -> str | None:
+    return getattr(DOMAIN.topology_type_of(node), "name", None)
+
+
+@pytest.fixture
+def open_incident(console: psycopg.Connection[Any]) -> tuple[str, list[str]]:
+    """An open incident: its ID, then its cells followed by its ranked candidates' nodes."""
+    row = console.execute(
+        "SELECT incident_id, affected_cells, root_candidates FROM incidents "
+        "WHERE status = %s LIMIT 1",
+        (LIFE.initial,),
+    ).fetchone()
+    if row is None:
+        pytest.skip(f"no {LIFE.initial} incident stored: replay a day with the correlator")
+    return str(row[0]), [*row[1], *(c["node_id"] for c in row[2])]
+
+
+def test_a_correction_may_name_a_node_of_the_incidents_own_topology_only(
+    console: psycopg.Connection[Any], open_incident: tuple[str, list[str]]
+) -> None:
+    incident, nodes = open_incident
+    cells = [n for n in nodes if _level(n) == DOMAIN.topology_types()[-1].name]
+    own = actions.own_topology(console, cells)
+    levels = [DOMAIN.topology_type_of(n) for n in own]
+    assert levels[0] is not None and levels[0].topology_level == 0  # the core first
+    assert set(cells) <= set(own)
+    assert {lv.name for lv in levels if lv} == {e.name for e in DOMAIN.topology_types()}
+    (correcting,) = LIFE.correcting()
+    fault = next(f for f in DOMAIN.faults.values() if f.is_real and len(f.root_levels) == 1)
+    (level,) = fault.root_levels
+    inside = next(n for n in own if _level(n) == level)
+    row = console.execute(
+        "SELECT node_id FROM topology_nodes WHERE NOT node_id = ANY(%s) ORDER BY node_id",
+        ([*own, *nodes],),  # neither its topology nor a ranked candidate
+    ).fetchall()
+    outside = next((n for (n,) in row if _level(n) == level), None)
+    if outside is None:
+        pytest.skip(f"no {level} outside the incident's topology and candidates")
+    with pytest.raises(actions.Refused, match="own topology"):
+        actions.act(
+            console,
+            incident_id=incident,
+            action=correcting,
+            operator=OPERATOR,
+            correction=actions.Correction(fault.name, outside),
+        )
+    to = actions.act(
+        console,
+        incident_id=incident,
+        action=correcting,
+        operator=OPERATOR,
+        correction=actions.Correction(fault.name, inside),
+    )
+    assert to == LIFE.actions[correcting].to  # rolled back with the test's transaction

@@ -19,6 +19,10 @@ against the SYNTHETIC ground truth; Grafana never sees fault labels, Rule 6).
 Milestone 3 (step 9): the correlation dashboard reads `incidents` / `incident_alarms` (alarm
 storm vs incidents, compression, root levels) and `correlator_heartbeats`, with the
 dead-correlator alert beside it.
+
+Milestone 4 (step 9): the classification dashboard reads the classifier's labels on `incidents`
+and the human actions (`status`, `human_correction`, `incident_audit`, all written by the
+console only); never the ground truth (Rule 6).
 """
 
 from __future__ import annotations
@@ -48,6 +52,7 @@ DETECTION_UID = "netops-detection"
 DETECTOR_HEALTH_UID = "netops-detector-health"
 DEAD_DETECTOR_UID = "netops-dead-detector"
 CORRELATION_UID = "netops-correlation"
+CLASSIFICATION_UID = "netops-classification"
 DEAD_CORRELATOR_UID = "netops-dead-correlator"
 FOLDER = "Network Incident Agent"  # provisioning/dashboards/netops.yaml
 
@@ -197,6 +202,11 @@ def _time_range(start: date, days: int, tz: tzinfo = UTC) -> dict[str, str]:
         "from": t0.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
         "to": (t0 + timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
     }
+
+
+def _validation_weeks() -> dict[str, str]:
+    """The validation weeks, local midnight to midnight: where the data-time dashboards open."""
+    return _time_range(splits.bounds()[splits.Split.VALIDATION][0], 14, telemetry.LOCAL_TZ)
 
 
 def _dashboard(
@@ -410,7 +420,7 @@ def detection_dashboard() -> dict[str, Any]:
         "Detection (milestone 2)",
         "Detector alarms and their quality on checked validation days. " + _SYNTHETIC,
         # local days, as the checks count them (`day` bars sit at UTC midnight, 01:00 local)
-        time_range=_time_range(splits.bounds()[splits.Split.VALIDATION][0], 14, telemetry.LOCAL_TZ),
+        time_range=_validation_weeks(),
         panels=[alarms_vs_telemetry, false_per_day, delay, table],
         variables=[query_var("run", "Replay run", _RUNS, refresh=1)],
         refresh="1m",  # historical data: changes only during a replay or a check
@@ -536,6 +546,16 @@ _VERSIONS = (
     "GROUP BY 1 ORDER BY max(stored_at) DESC"
 )
 _RUN_INCIDENTS = "replay_run_id = '$run' AND correlator_version = '$version'"
+
+
+def _incident_variables() -> list[dict[str, Any]]:
+    """The `$run` and `$version` that `_RUN_INCIDENTS` filters on, refreshed on load."""
+    return [
+        query_var("run", "Replay run", _INCIDENT_RUNS, refresh=1),
+        query_var("version", "Correlator version", _VERSIONS, refresh=1),
+    ]
+
+
 _CORRELATION_LABEL = (
     "Topology SYNTHETIC; faults on injected replays SYNTHETIC; root candidates ranked by the "
     "correlator from detector alarms only."
@@ -641,13 +661,101 @@ def correlation_dashboard() -> dict[str, Any]:
         "Alarms grouped into incidents with a ranked root node, and the correlator's health. "
         "Opens on the validation weeks (data time): pick the time range of another run. "
         + _CORRELATION_LABEL,
-        time_range=_time_range(splits.bounds()[splits.Split.VALIDATION][0], 14, telemetry.LOCAL_TZ),
+        time_range=_validation_weeks(),
         panels=[*data, *_correlator_health_panels(below)],
-        variables=[
-            query_var("run", "Replay run", _INCIDENT_RUNS, refresh=1),
-            query_var("version", "Correlator version", _VERSIONS, refresh=1),
-        ],
+        variables=_incident_variables(),
         refresh="1m",  # historical data: changes only during a replay
+    )
+
+
+_CLASSIFICATION_LABEL = (
+    "Labels from the registered classifier on detector incidents; on injected replays the "
+    "faults and field reports are SYNTHETIC. Human status, corrections and the audit trail are "
+    "written only by the console, by a logged-in operator."
+)
+
+
+def _classification_panels() -> list[dict[str, Any]]:
+    """Data-time panels for one run and correlator version, then the audit trail (wall clock:
+    when operators acted)."""
+    where = f"WHERE {_RUN_INCIDENTS} AND $__timeFilter(opened_at)"
+    by_category = _sql_panel(
+        "barchart",
+        "Incidents by fault category (classifier)",
+        {
+            "A": "SELECT COALESCE(fault_category, 'unlabeled') AS category, count(*) AS incidents\n"
+            f"FROM incidents\n{where}\nGROUP BY 1 ORDER BY 2 DESC"
+        },
+        grid=(0, 0, 8, 8),
+        description="Unlabeled: written while no classifier was registered.",
+        fmt="table",
+    )
+    by_status = _sql_panel(
+        "barchart",
+        "Incidents by status (human decisions)",
+        {
+            "A": f"SELECT status, count(*) AS incidents\nFROM incidents\n{where}\n"
+            "GROUP BY 1 ORDER BY 2 DESC"
+        },
+        grid=(8, 0, 8, 8),
+        description="Lifecycle status (`lifecycle.yaml`); only a console action moves it.",
+        fmt="table",
+    )
+    corrections = _sql_panel(
+        "table",
+        "Corrections: classifier vs operator category",
+        {
+            "A": "SELECT COALESCE(fault_category, 'unlabeled') AS classifier,\n"
+            "  human_correction->>'fault_category' AS operator, count(*) AS incidents\n"
+            f"FROM incidents\n{where} AND human_correction IS NOT NULL\n"
+            "GROUP BY 1, 2 ORDER BY 3 DESC"
+        },
+        grid=(16, 0, 8, 8),
+        description="Labeled data for a reviewed retrain (`make corrections`); the classifier's "
+        "labels are kept beside them.",
+        fmt="table",
+    )
+    labels = _sql_panel(
+        "table",
+        "Labels (replay run $run, $version)",
+        {
+            "A": "SELECT incident_id, opened_at, fault_category, severity, owning_team,\n"
+            "  classifier_confidence, label_violations, classifier_model_version, status,\n"
+            f"  human_decision_by\nFROM incidents\n{where}\nORDER BY opened_at"
+        },
+        grid=(0, 8, 24, 9),
+        description="Label violations: a label that breaks a domain constraint is kept and "
+        "flagged, never hidden. " + _CLASSIFICATION_LABEL,
+        fmt="table",
+    )
+    audit = _sql_panel(
+        "table",
+        "Human actions (audit trail, wall clock)",
+        {
+            "A": "SELECT a.at, a.actor, a.action, a.from_status, a.to_status, a.incident_id\n"
+            "FROM incident_audit a JOIN incidents i USING (incident_id)\n"
+            f"WHERE {_RUN_INCIDENTS}\n"  # incidents' columns: the audit has neither
+            "ORDER BY a.at DESC LIMIT 50"
+        },
+        grid=(0, 17, 24, 8),
+        description="Every action an operator took on this run's incidents, newest first "
+        "(append-only).",
+        fmt="table",
+    )
+    return [by_category, by_status, corrections, labels, audit]
+
+
+def classification_dashboard() -> dict[str, Any]:
+    return _dashboard(
+        CLASSIFICATION_UID,
+        "Classification and human actions (milestone 4)",
+        "The classifier's labels on one run's incidents and what operators did with them. "
+        "Opens on the validation weeks (data time): pick the time range of another run. "
+        + _CLASSIFICATION_LABEL,
+        time_range=_validation_weeks(),
+        panels=_classification_panels(),
+        variables=_incident_variables(),
+        refresh="1m",
     )
 
 
@@ -665,6 +773,7 @@ DASHBOARDS = {
     "detection.json": detection_dashboard,
     "detector-health.json": detector_health_dashboard,
     "correlation.json": correlation_dashboard,
+    "classification.json": classification_dashboard,
 }
 ALERT_RULES = {"detector.yaml": dead_detector_rules, "correlator.yaml": dead_correlator_rules}
 

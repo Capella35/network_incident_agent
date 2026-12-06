@@ -13,11 +13,14 @@ the root's level (from its ID format) and the severity and team the domain rule 
 them (`Fault.severity_at`, as the classifier's labels), in `human_correction`: labeled data for a
 reviewed retrain, never written over the classifier's labels. Unlike the classifier, whose
 inconsistent labels are flagged, an inconsistent correction is refused: the operator is there to
-fix it.
+fix it. Its root must be a ranked candidate or a node of the incident's own SYNTHETIC topology
+(its cells, their sites and every ancestor up to the core; `correctable_roots`), at a level the
+fault can be rooted at.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -65,6 +68,30 @@ class Correction:
         }
 
 
+# The cells and every node above them (`parent_id`, up to the core), the core first.
+_OWN_TOPOLOGY = (
+    "WITH RECURSIVE up (node_id, parent_id, depth) AS ("
+    "SELECT node_id, parent_id, 0 FROM topology_nodes WHERE node_id = ANY(%s) "
+    "UNION SELECT n.node_id, n.parent_id, up.depth + 1 "
+    "FROM topology_nodes n JOIN up ON n.node_id = up.parent_id"
+    ") SELECT node_id FROM up GROUP BY node_id ORDER BY max(depth) DESC, node_id"
+)
+
+
+def own_topology(conn: Any, cells: Sequence[str]) -> list[str]:
+    """`cells` and every node above them in the SYNTHETIC topology, the core first."""
+    return [row[0] for row in conn.execute(_OWN_TOPOLOGY, (list(cells),)).fetchall()]
+
+
+def correctable_roots(
+    conn: Any, cells: Sequence[str], candidates: Sequence[dict[str, Any]]
+) -> list[str]:
+    """The roots a correction of an incident with `cells` and ranked `candidates` may name: the
+    candidates in rank order, then the rest of its own topology (`own_topology`)."""
+    ranked = [c["node_id"] for c in candidates]
+    return ranked + [n for n in own_topology(conn, cells) if n not in ranked]
+
+
 def target(status: str, action: str, correction: Correction | None) -> str:
     """The status `action` leads to from `status`. Raises Refused if `lifecycle.yaml` does not
     allow it, or if a correction is missing from a correcting action or given to another one."""
@@ -99,18 +126,23 @@ def act(
     `console_writer` connection); returns the new status. The update only applies if the status
     is still the one the transition was checked against, so two operators acting at once
     cannot both move it. Raises Refused if the incident is unknown, the action is not allowed,
-    or the status changed meanwhile; nothing is written then."""
+    a corrected root is outside the incident (`correctable_roots`), or the status changed
+    meanwhile; nothing is written then."""
     if not operator:
         raise Refused("no logged-in operator")
     stored = None if correction is None else correction.stored()
     with conn.transaction():
         row = conn.execute(
-            "SELECT status FROM incidents WHERE incident_id = %s", (incident_id,)
+            "SELECT status, affected_cells, root_candidates FROM incidents WHERE incident_id = %s",
+            (incident_id,),
         ).fetchone()
         if row is None:
             raise Refused(f"no incident {incident_id}")
-        status = row[0]
+        status, cells, candidates = row
         to = target(status, action, correction)
+        root = None if stored is None else stored.get("root_node_id")
+        if root is not None and root not in correctable_roots(conn, cells, candidates):
+            raise Refused(f"{root} is not a candidate or in {incident_id}'s own topology")
         json = None if stored is None else Jsonb(stored)
         updated = conn.execute(_SET, (to, operator, json, incident_id, status)).rowcount
         if updated != 1:
