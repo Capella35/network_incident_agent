@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 
-from pydantic import PositiveInt
+from pydantic import Field, PositiveFloat, PositiveInt
 
 from common.domain.loader import FrozenModel, read_config
 
@@ -25,6 +25,15 @@ class Caps(FrozenModel):
     llm_calls_per_run: PositiveInt  # C3
     tokens_per_run: PositiveInt  # C3
     tool_calls_per_question: PositiveInt  # C4
+
+
+class RateLimit(FrozenModel):
+    """The client-side limiter and retries (C5)."""
+
+    requests_per_minute: PositiveInt
+    tokens_per_minute: PositiveInt
+    retries: int = Field(ge=0, le=3)  # C5: at most 3, no tight loop
+    backoff_seconds: PositiveFloat
 
 
 class ToolLimits(FrozenModel):
@@ -44,6 +53,7 @@ class AgentConfig(FrozenModel):
     enabled: bool
     fallback_model: str | None
     caps: Caps
+    rate_limit: RateLimit
     tools: ToolLimits
 
 

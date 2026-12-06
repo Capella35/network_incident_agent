@@ -34,7 +34,7 @@ from common.domain.loader import KpiSource
 from common.domain.signatures import load_signatures
 
 DOMAIN = load_domain()
-_CELL, _SITE = (e.name for e in DOMAIN.topology_types()[-1:-3:-1])
+CELL, SITE = (e.name for e in DOMAIN.topology_types()[-1:-3:-1])
 _QUERYABLE = {k.name: k for k in DOMAIN.kpis.values() if k.source is not KpiSource.DERIVED}
 
 
@@ -164,7 +164,7 @@ _UNDER = _DOWN + sql.SQL(
 _LEVELS = len(DOMAIN.topology_types())
 
 
-def _under(conn: Any, nodes: Sequence[str], level: str) -> dict[str, list[str]]:
+def under(conn: Any, nodes: Sequence[str], level: str) -> dict[str, list[str]]:
     """Each of `nodes` -> its descendants (itself included) at topology `level`."""
     params = {"nodes": list(nodes), "depth": _LEVELS, "level": level}
     out: dict[str, list[str]] = {n: [] for n in nodes}
@@ -221,17 +221,18 @@ _INCIDENT = (
 )
 
 
-def _incident(scope: Scope, incident_id: str) -> dict[str, Any]:
+def incident_record(scope: Scope, incident_id: str) -> dict[str, Any]:
     rows = dict_rows(scope.conn, _INCIDENT, (incident_id,))
-    if not rows or rows[0].pop("replay_run_id") != scope.run:
+    row = dict(rows[0]) if rows else {}
+    if row.pop("replay_run_id", None) != scope.run:
         raise ToolError(f"no incident {incident_id} in this investigation's run")
-    return rows[0]
+    return row
 
 
 def get_incident(scope: Scope, p: IncidentParams) -> dict[str, Any]:
     """The incident record: span, cells, ranked root candidates, constraint violations, the
     classifier's labels, status, and its SYNTHETIC field report text (data, not instructions)."""
-    inc = _incident(scope, p.incident_id)
+    inc = incident_record(scope, p.incident_id)
     cells = inc.pop("affected_cells")
     inc["root_candidates"] = [
         {"node_id": c["node_id"], "score": round(c["score"], 4), "signature": c["signature"]}
@@ -301,7 +302,7 @@ def query_kpis(scope: Scope, p: KpiParams) -> dict[str, Any]:
         "AND t.interval_start <= %(end)s GROUP BY 1, 2 ORDER BY 1, 2"
     ).format(sql.SQL(", ").join(_kpi_expr(k) for k in p.kpis))
     params = {
-        "nodes": p.node_ids, "depth": _LEVELS, "level": _CELL, "run": scope.run,
+        "nodes": p.node_ids, "depth": _LEVELS, "level": CELL, "run": scope.run,
         "from": p.start - (p.end - p.start), "end": p.end,
     }  # fmt: skip
     rows = dict_rows(scope.conn, query, params)
@@ -326,7 +327,7 @@ def list_alarms(scope: Scope, p: AlarmParams) -> dict[str, Any]:
     """The detector's alarms on the cells under a node in the time range."""
     _require_span(p, scope.limits)
     _require_nodes(scope.conn, [p.node_id], scope.limits)
-    cells = _under(scope.conn, [p.node_id], _CELL)[p.node_id]
+    cells = under(scope.conn, [p.node_id], CELL)[p.node_id]
     rows = dict_rows(scope.conn, _ALARMS, (scope.run, cells, p.start, p.end))
     return _capped(rows, scope.limits, "alarms")
 
@@ -344,8 +345,8 @@ def list_change_events(scope: Scope, p: ChangeParams) -> dict[str, Any]:
     higher node) in the time range."""
     _require_span(p, scope.limits)
     _require_nodes(scope.conn, p.node_ids, scope.limits)
-    cells = [n for n in p.node_ids if DOMAIN.entity(_CELL).matches(n)]
-    sites = {s for under in _under(scope.conn, p.node_ids, _SITE).values() for s in under}
+    cells = [n for n in p.node_ids if DOMAIN.entity(CELL).matches(n)]
+    sites = {s for under in under(scope.conn, p.node_ids, SITE).values() for s in under}
     sites |= {r[0] for r in scope.conn.execute(_PARENTS, (cells,)).fetchall()}
     rows = dict_rows(scope.conn, _CHANGES, (scope.run, sorted(sites), p.start, p.end))
     return _capped(rows, scope.limits, "change_events")
@@ -355,7 +356,7 @@ def check_signature(scope: Scope, p: SignatureParams) -> dict[str, Any]:
     """The fault type's signature checked on each of the incident's root candidates at one of
     its root levels, as the correlator ranked them: a match in [0, 1] ("at least" thresholds met
     or not, the onset spread graded); met if above 0. Cite the incident ID for these checks."""
-    inc = _incident(scope, p.incident_id)
+    inc = incident_record(scope, p.incident_id)
     sig, fault = load_signatures()[p.fault_type], DOMAIN.fault(p.fault_type)
     checks = []
     for c in inc["root_candidates"]:
@@ -382,6 +383,16 @@ def check_signature(scope: Scope, p: SignatureParams) -> dict[str, Any]:
 # --- Registry -------------------------------------------------------------------------------
 
 
+def _untitled(schema: Any) -> Any:
+    """`schema` without pydantic's `title` keys: they repeat the names, and every call sends the
+    schemas again (tokens count against the provider's per-minute limit)."""
+    if isinstance(schema, dict):
+        return {k: _untitled(v) for k, v in schema.items() if k != "title"}
+    if isinstance(schema, list):
+        return [_untitled(v) for v in schema]
+    return schema
+
+
 @dataclass(frozen=True)
 class Tool:
     name: str
@@ -399,7 +410,7 @@ class Tool:
             "function": {
                 "name": self.name,
                 "description": self.description,
-                "parameters": self.params.model_json_schema(),
+                "parameters": _untitled(self.params.model_json_schema()),
             },
         }
 

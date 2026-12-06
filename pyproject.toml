@@ -7,6 +7,7 @@ requires-python = ">=3.11,<3.12"
 # Exact versions are pinned in uv.lock (guardrail S5). Add runtime deps per milestone step.
 dependencies = [
     "confluent-kafka>=2.6",
+    "groq>=1.7.0",
     "mlflow-skinny==3.17.2",
     "optuna>=5.1.0",
     "pandas>=2.2",
