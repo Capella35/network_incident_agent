@@ -155,3 +155,36 @@ def test_a_pinned_version_that_cannot_be_loaded_is_refused_naming_both(
 def test_a_checkpoint_with_no_pinned_version_is_refused(tmp_path: Path) -> None:
     with pytest.raises(dc.CheckError, match="no detector version pinned"):
         dc.job_scorer(None, tmp_path / "detector", Path())  # type: ignore[arg-type]
+
+
+TEST_DAY = date(2013, 12, 17)
+
+
+def test_a_test_day_is_replayed_only_with_final_eval() -> None:
+    with pytest.raises(ValueError, match="only validation days"):
+        dc.replay_day(Path(), Path(), TEST_DAY, None, prefix="p", timeout_s=0)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="only test days"):
+        dc.replay_day(Path(), Path(), CHECK_DAY, None, prefix="p", timeout_s=0, final_eval=True)  # type: ignore[arg-type]
+
+
+def test_a_final_eval_replay_injects_only_the_test_days_with_the_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[list[date], bool, bool]] = []
+
+    def fake_replay(*args: object, inject: bool, final_eval: bool) -> int:
+        days = args[2]
+        assert isinstance(days, list)
+        calls.append((days, inject, final_eval))
+        return 1
+
+    history = [TEST_DAY - timedelta(days=i) for i in (3, 2, 1)]  # 12-14, 12-15 validation; 12-16
+    monkeypatch.setattr(dc.offline, "history_days", lambda *_a: history)
+    monkeypatch.setattr(dc.replay, "kafka_config", lambda _s: {})
+    monkeypatch.setattr(dc.kafka, "bootstrap_servers", lambda: "")
+    monkeypatch.setattr(dc, "_replay", fake_replay)
+    monkeypatch.setattr(dc.job, "topic_end_offsets", dict)
+    monkeypatch.setattr(dc, "wait_for_stream", lambda *_a: None)
+    run = dc.replay_day(Path(), Path(), TEST_DAY, None, prefix="p", timeout_s=0, final_eval=True)  # type: ignore[arg-type]
+    assert run.startswith("p-2013-12-17-")
+    assert calls == [(history[:2], False, False), ([history[2], TEST_DAY], True, True)]

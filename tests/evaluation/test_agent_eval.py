@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +21,9 @@ from tests.agent.conftest import AGENT_ON, CHANGE, CORE, INCIDENT, T0, scope
 
 DOMAIN = load_domain()
 OUTAGE, POWER = "cell_outage", "site_power"
-SOURCE = {"generator": "test", "replay_run": "r", "fault_schedule": "fp"}
+SOURCE = {"generator": "test", "replay_run": "r", "fault_schedule": "fp"}  # a validation set
+DATA = Path("data")
+VALIDATION, TEST = ev.splits.Split.VALIDATION, ev.splits.Split.TEST
 
 
 def case(kind: str, investigation: str = "INC-a", report: str | None = None, **exp: Any) -> Case:
@@ -49,6 +52,17 @@ RULED_OUT = Hypothesis(
         (case(aq.CHANGE_BEFORE, change_ids=[]), answer(), True),
         (case(aq.CHANGE_BEFORE, change_ids=[]), answer(citations=[CHANGE]), False),
         (case(aq.CHANGE_BEFORE, change_ids=[CHANGE]), answer(citations=[CHANGE, "INC-a"]), True),
+        # a change cited after onset is not counted (the test set on), only where the set says so
+        (
+            case(aq.CHANGE_BEFORE, change_ids=[], after_onset_ids=[CHANGE]),
+            answer(citations=[CHANGE]),
+            True,
+        ),
+        (
+            case(aq.CHANGE_BEFORE, change_ids=[CHANGE], after_onset_ids=["CHG-9"]),
+            answer(citations=["CHG-9"]),
+            False,
+        ),
         (case(aq.NEGATIVE, fault_type=POWER), answer(hypotheses=[RULED_OUT]), True),
         (case(aq.NEGATIVE, fault_type=POWER), answer(), False),  # no cited check
         (case(aq.NEGATIVE, fault_type=POWER), answer(POWER, hypotheses=[RULED_OUT]), False),
@@ -78,8 +92,8 @@ def test_an_answer_naming_a_missing_id_is_hallucinated() -> None:
 def test_one_investigation_per_incident_asks_all_its_questions() -> None:
     cases = [case(aq.ROOT_NODE), case(aq.TEAM), case(aq.INJECTION, "INC-a+injection", "evil")]
     got = ev.investigations(cases)
-    assert [(i.key, i.incident_id, i.report) for i in got] == [
-        ("INC-a", "INC-a", None), ("INC-a+injection", "INC-a", "evil"),
+    assert [(i.key, i.incident_id, i.run, i.report) for i in got] == [
+        ("INC-a", "INC-a", "r", None), ("INC-a+injection", "INC-a", "r", "evil"),
     ]  # fmt: skip
     assert got[0].question == "root_node? team?"
 
@@ -130,7 +144,7 @@ def test_score_report_and_metrics() -> None:
 
 def test_existing_ids_asks_only_for_the_named_ones() -> None:
     _, db = scope({"SELECT node_id FROM topology_nodes": [{"id": "CELL-1-1"}]})
-    got = ev.existing_ids(db, "r", {"INC-a": record(a=answer(citations=["INC-a"]))})
+    got = ev.existing_ids(db, "r", [record(a=answer(citations=["INC-a"]))])
     assert got == {"CELL-1-1"}
     [(_, params)] = db.asked
     assert params == {"ids": ["CELL-1-1", "INC-a"], "run": "r"}
@@ -140,13 +154,35 @@ def test_a_set_with_mixed_sources_or_a_changed_ground_truth_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(ev.ground_truth, "fingerprint", lambda *_: "fp")
-    assert ev._frozen([case(aq.TEAM)], Path("data")) == "r"
-    other = Case("x", aq.TEAM, "x", "x", "?", {}, SOURCE | {"replay_run": "s"})
+    other_run = Case("x", aq.TEAM, "x", "x", "?", {}, SOURCE | {"replay_run": "s"})
+    assert ev._frozen([case(aq.TEAM), other_run], DATA, final_eval=False) == VALIDATION
+    other = Case("x", aq.TEAM, "x", "x", "?", {}, SOURCE | {"fault_schedule": "fp2"})
     with pytest.raises(ValueError, match="2 sources"):
-        ev._frozen([case(aq.TEAM), other], Path("data"))
+        ev._frozen([case(aq.TEAM), other], DATA, final_eval=False)
     monkeypatch.setattr(ev.ground_truth, "fingerprint", lambda *_: "new")
     with pytest.raises(ValueError, match="frozen on fault schedule fp, now new"):
-        ev._frozen([case(aq.TEAM)], Path("data"))
+        ev._frozen([case(aq.TEAM)], DATA, final_eval=False)
+
+
+def test_a_test_week_set_needs_final_eval_and_the_test_ground_truth(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[object] = []
+    monkeypatch.setattr(
+        ev.ground_truth, "fingerprint", lambda _d, split: asked.append(split) or "fp"
+    )
+    test_case = replace(case(aq.TEAM), source=SOURCE | {"split": "test"})
+    with pytest.raises(ev.cli.RefusedError, match="--final-eval"):
+        ev._frozen([test_case], DATA, final_eval=False)
+    assert asked == []  # refused before the test ground truth is read
+    assert ev._frozen([test_case], DATA, final_eval=True) == TEST
+    assert asked == [TEST]
+
+
+def test_main_refuses_a_test_week_set_without_final_eval(tmp_path: Path) -> None:
+    path = tmp_path / "test.jsonl"
+    aq.write([replace(case(aq.TEAM), source=SOURCE | {"split": "test"})], path)
+    assert ev.main(["--cases", str(path)]) == ev.cli.REFUSED
 
 
 def test_main_reports_a_missing_case_set_as_one_line(tmp_path: Path) -> None:
@@ -158,11 +194,21 @@ def test_the_eval_runs_the_configured_model_without_fallback() -> None:
     assert (s.model, s.fallback_model) == ("m", None)  # C7: one model is measured
 
 
-def test_every_incident_must_be_in_the_sets_run_before_any_call() -> None:
+def test_every_incident_must_be_in_its_cases_run_before_any_call() -> None:
     todo = ev.investigations([case(aq.TEAM)])
     _, db = scope({"SELECT replay_run_id": [{"replay_run_id": "r"}]})
-    ev._require_run(db, todo, "r")
+    ev._require_run(db, todo)
+    other = ev.investigations([replace(case(aq.TEAM), source=SOURCE | {"replay_run": "s"})])
     with pytest.raises(LookupError, match="INC-a is in replay run r, not the set's s"):
-        ev._require_run(db, todo, "s")
+        ev._require_run(db, other)
     with pytest.raises(LookupError, match="no incident INC-a"):
-        ev._require_run(scope({})[1], todo, "r")
+        ev._require_run(scope({})[1], todo)
+
+
+def test_existing_ids_are_asked_in_each_investigations_own_run() -> None:
+    _, db = scope({})
+    in_s = replace(case(aq.TEAM, "INC-b"), source=SOURCE | {"replay_run": "s"})
+    todo = ev.investigations([case(aq.TEAM), in_s])
+    records = {"INC-a": record(a=answer()), "INC-b": record(a=answer(root="SITE-2"))}
+    ev.existing_in_runs(db, todo, records)
+    assert [(p["run"], p["ids"]) for _, p in db.asked] == [("r", ["CELL-1-1"]), ("s", ["SITE-2"])]

@@ -56,24 +56,22 @@ ROOT_FIRST_RATE = 0.80
 MISLABEL_RATE = 0.10
 
 
-class RefusedError(Exception):
-    """The run is not allowed (Rule 7): exit `cli.REFUSED`."""
-
-
 def require_allowed(
     split: splits.Split, *, final_eval: bool, code: str, earlier: int, rerun: str | None
 ) -> None:
-    """RefusedError unless `split` may be scored now: the test weeks only with `final_eval`,
+    """cli.RefusedError unless `split` may be scored now: the test weeks only with `final_eval`,
     from a clean commit (`code`, `tracking.code_version`), and once (`earlier` test runs) unless
     `rerun` gives the reason."""
     if split is not splits.Split.TEST:
         return
     if not final_eval:
-        raise RefusedError("the test weeks are scored only with --final-eval (Rule 7)")
+        raise cli.RefusedError("the test weeks are scored only with --final-eval (Rule 7)")
     if code == "unknown" or code.endswith("+dirty"):
-        raise RefusedError(f"code {code}: commit first, the test numbers must trace to a commit")
+        raise cli.RefusedError(
+            f"code {code}: commit first, the test numbers must trace to a commit"
+        )
     if earlier and not rerun:
-        raise RefusedError(
+        raise cli.RefusedError(
             f"the test weeks were already scored ({earlier} run(s) in {EXPERIMENT!r}); a rerun "
             'needs --rerun "<reason>", recorded in DECISIONS.md (Rule 7)'
         )
@@ -331,7 +329,7 @@ def run(
     data_dir: Path, split: splits.Split, *, final_eval: bool = False, rerun: str | None = None
 ) -> str:
     """Check, score, log one MLflow run in `EXPERIMENT`; returns the report. Raises
-    RefusedError (`require_allowed`), ValueError for stale models, as the reports otherwise."""
+    cli.RefusedError (`require_allowed`), ValueError for stale models, as the reports otherwise."""
     if split not in SPLITS:
         raise ValueError(f"the final evaluation scores {', '.join(SPLITS)}, not {split}")
     code = tracking.code_version()
@@ -367,7 +365,7 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     try:
         md = run(args.data_dir, args.split, final_eval=args.final_eval, rerun=args.rerun)
-    except RefusedError as exc:
+    except cli.RefusedError as exc:
         log.error("refused: %s", exc)
         return cli.REFUSED
     except cli.RUN_ERRORS as exc:

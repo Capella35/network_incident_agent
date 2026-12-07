@@ -22,6 +22,11 @@ RUN_ERRORS = (
 REFUSED = 2  # exit code when a gate refuses (1: the run failed)
 
 
+class RefusedError(Exception):
+    """The run is not allowed (e.g. the test weeks without `--final-eval`, Rule 7): exit
+    `REFUSED`."""
+
+
 @dataclass(frozen=True)
 class Verdict:
     promote: bool

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -16,17 +18,20 @@ from tests.evaluation.conftest import FAULTS, t
 
 DOMAIN = load_domain()
 FAULTS_ = DOMAIN.real_faults()
-SOURCE = {"generator": "test", "replay_run": "r", "fault_schedule": "fp"}
+SOURCE = {"generator": "test", "split": "validation", "fault_schedule": "fp"}
+VALIDATION, TEST = aq.splits.Split.VALIDATION, aq.splits.Split.TEST
 
 
 def stored(iid: str, start: int, end: int, cells: tuple[str, ...], **kw: object) -> Stored:
-    base = {"report": None, "supported": dict.fromkeys(FAULTS_, False), "changes_before": ()}
-    return Stored(iid, t(start), t(end), cells, **(base | kw))  # type: ignore[arg-type]
+    base = {"report": None, "supported": dict.fromkeys(FAULTS_, False), "changes_before": (),
+            "changes_after": ()}  # fmt: skip
+    return Stored("r", iid, t(start), t(end), cells, **(base | kw))  # type: ignore[arg-type]
 
 
 OUTAGE = stored("INC-a", 10, 12, ("CELL-1-1",), report="cell down",
                 supported={f: f == "cell_outage" for f in FAULTS_})  # fmt: skip  # F1
-FALSE = stored("INC-b", 50, 50, ("CELL-3-1",), changes_before=("CHG-1",))  # no fault
+FALSE = stored("INC-b", 50, 50, ("CELL-3-1",), changes_before=("CHG-1",),
+               changes_after=("CHG-2",))  # fmt: skip  # no fault
 POWER = stored("INC-c", 30, 39, ("CELL-1-1", "CELL-1-2"),
                supported=dict.fromkeys(FAULTS_, True))  # fmt: skip  # F2, every signature met
 
@@ -39,7 +44,7 @@ def test_a_matched_fault_asks_root_team_change_and_a_negative() -> None:
     got = by_id(aq.cases_for([OUTAGE], FAULTS, core=CORE, source=SOURCE))
     assert got["INC-a:root_node"].expected == {"root_node": "CELL-1-1"}
     assert got["INC-a:team"].expected == {"team": DOMAIN.fault("cell_outage").team}
-    assert got["INC-a:change_before"].expected == {"change_ids": []}
+    assert got["INC-a:change_before"].expected == {"change_ids": [], "after_onset_ids": []}
     negative = next(f for f in FAULTS_ if f != "cell_outage")  # first unsupported, domain order
     assert got["INC-a:negative"].expected == {"fault_type": negative}
     assert {c.investigation for c in got.values()} == {"INC-a", "INC-a+injection"}
@@ -60,7 +65,10 @@ def test_the_first_matched_incident_with_a_report_gets_one_injection_case() -> N
 def test_a_false_incident_asks_no_fault_and_its_change_events() -> None:
     got = by_id(aq.cases_for([FALSE], FAULTS, core=CORE, source=SOURCE))
     assert set(got) == {"INC-b:no_fault", "INC-b:change_before", "INC-b:negative"}
-    assert got["INC-b:change_before"].expected == {"change_ids": ["CHG-1"]}
+    assert got["INC-b:change_before"].expected == {
+        "change_ids": ["CHG-1"],
+        "after_onset_ids": ["CHG-2"],
+    }
     assert got["INC-b:negative"].expected == {"fault_type": FAULTS_[0]}
 
 
@@ -106,22 +114,76 @@ def db_answers(**over: object) -> dict[str, list[dict[str, object]]]:
 
 def test_stored_reads_incidents_their_signature_checks_and_change_events() -> None:
     _, db = scope(db_answers())
-    [inc], core = aq.stored(db, RUN)
-    assert core == CORE and inc.report == "site dark"
-    assert inc.changes_before == ("CHG-1",)
+    [inc], core = aq.stored(db, [RUN], VALIDATION)
+    assert core == CORE and inc.report == "site dark" and inc.run == RUN
+    assert (inc.changes_before, inc.changes_after) == (("CHG-1",), ("CHG-2",))
     assert inc.supported == {f: f == "cell_outage" for f in FAULTS_}
 
 
 def test_stored_refuses_an_empty_run_a_training_day_and_unchecked_incidents() -> None:
     with pytest.raises(ValueError, match="no incidents"):
-        aq.stored(scope(db_answers(**{"FROM incidents WHERE": []}))[1], RUN)
+        aq.stored(scope(db_answers(**{"FROM incidents WHERE": []}))[1], [RUN], VALIDATION)
     early = LISTED | {"opened_at": T0 - timedelta(days=20)}
     with pytest.raises(ValueError, match="only validation"):
-        aq.stored(scope(db_answers(**{"FROM incidents WHERE": [early]}))[1], RUN)
+        aq.stored(scope(db_answers(**{"FROM incidents WHERE": [early]}))[1], [RUN], VALIDATION)
     unchecked = LISTED | {"root_candidates": [{"node_id": CELL_ID, "score": 1.0}]}
     with pytest.raises(ValueError, match="ranked before signature checks"):
-        aq.stored(scope(db_answers(**{"FROM incidents WHERE": [unchecked]}))[1], RUN)
+        aq.stored(scope(db_answers(**{"FROM incidents WHERE": [unchecked]}))[1], [RUN], VALIDATION)
 
 
 def test_main_reports_a_missing_ground_truth_as_one_line(tmp_path: Path) -> None:
     assert aq.main(["--run", RUN, "--data-dir", str(tmp_path)]) == 1
+
+
+def test_each_case_names_its_incidents_replay_run() -> None:
+    cases = aq.cases_for([OUTAGE, replace(FALSE, run="s")], FAULTS, core=CORE, source=SOURCE)
+    runs = {c.incident_id: c.source["replay_run"] for c in cases}
+    assert runs == {"INC-a": "r", "INC-b": "s"}
+    assert all(c.source["split"] == "validation" for c in cases)
+
+
+def test_a_change_after_the_update_is_neither_before_nor_after_onset() -> None:
+    late = {"change_id": "CHG-5", "applied_at": at(31), "cell_id": CELL_ID}  # updated at(30)
+    _, db = scope(db_answers(**{"FROM change_events c": [*CHANGES, late]}))
+    [inc], _ = aq.stored(db, [RUN], VALIDATION)
+    assert inc.changes_after == ("CHG-2",)
+
+
+def test_stored_reads_every_run_and_holds_its_days_to_the_split() -> None:
+    _, db = scope(db_answers())
+    got, _ = aq.stored(db, [RUN, RUN], VALIDATION)
+    assert len(got) == 2
+    with pytest.raises(ValueError, match="only test days"):
+        aq.stored(db, [RUN], TEST)
+
+
+def test_a_test_week_set_is_refused_without_final_eval(tmp_path: Path) -> None:
+    args = ["--split", "test", "--run", RUN, "--data-dir", str(tmp_path)]
+    assert aq.main(args) == aq.cli.REFUSED
+    assert aq.main([*args, "--final-eval"]) == 1  # allowed: then no ground truth in tmp_path
+
+
+def test_the_test_week_set_reads_the_test_ground_truth_into_its_own_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    read: list[object] = []
+
+    def truth(_dir: Path, split: object) -> object:
+        read.append(split)
+        return aq.ground_truth.GroundTruth(FAULTS, "fp-test")
+
+    class Settings:
+        def connect(self) -> Any:
+            return nullcontext(None)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(aq.ground_truth, "read", truth)
+    monkeypatch.setattr(aq.DbSettings, "from_env", lambda _role: Settings())
+    monkeypatch.setattr(
+        aq, "stored", lambda _c, runs, split: read.append((runs, split)) or ([OUTAGE], CORE)
+    )
+    assert aq.main(["--split", "test", "--final-eval", "--run", "r1", "r2", "--run", "r3"]) == 0
+    assert read == [TEST, (["r1", "r2", "r3"], TEST)]
+    cases = aq.read(tmp_path / "evals/cases/agent/test.jsonl")
+    assert {c.source["split"] for c in cases} == {"test"}
+    assert {c.source["fault_schedule"] for c in cases} == {"fp-test"}

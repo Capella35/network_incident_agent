@@ -168,7 +168,9 @@ def streamed_alarms(conn: psycopg.Connection[Any], run: str, day: date) -> pl.Da
     return pl.DataFrame(rows, schema=scoring.NO_ALARMS.schema, orient="row")
 
 
-def _replay(data_dir: Path, producer: Any, days: list[date], run: str, *, inject: bool) -> int:
+def _replay(
+    data_dir: Path, producer: Any, days: list[date], run: str, *, inject: bool, final_eval: bool
+) -> int:
     if not days:
         return 0
     summary = replay.run(
@@ -180,7 +182,10 @@ def _replay(data_dir: Path, producer: Any, days: list[date], run: str, *, inject
         # The injected days' change events go to Postgres, as `make replay --inject` logs them:
         # the streaming correlator reads them there.
         options=replay.ReplayOptions(
-            replay_run_id=run, inject=inject, log_operational=replay.postgres_operational_logger
+            replay_run_id=run,
+            final_eval=final_eval,
+            inject=inject,
+            log_operational=replay.postgres_operational_logger,
         ),
     )
     if summary.failed or summary.dead_lettered or summary.delivered != summary.sent:
@@ -199,18 +204,20 @@ def replay_day(
     *,
     prefix: str,
     timeout_s: float,
+    final_eval: bool = False,
 ) -> str:
-    """Replay a validation `day` after its history (`plan`) under a new run ID `<prefix>-<day>-
-    <hex>`, then wait until the detector job has committed past it; returns the run ID. Raises
+    """Replay a validation `day` (with `final_eval`: a test day, and only those, Rule 7) after
+    its history (`plan`) under a new run ID `<prefix>-<day>-<hex>`, then wait until the detector
+    job has committed past it; returns the run ID. Raises ValueError for a day of another split,
     CheckError (a failed row, a gap in the history, the job not catching up)."""
     from confluent_kafka import Producer as KafkaProducer
 
-    splits.require(day, splits.Split.VALIDATION)  # Rule 7
+    splits.require(day, splits.Split.TEST if final_eval else splits.Split.VALIDATION)
     steps = plan(day, offline.history_days(data_dir, day, cfg))
     run = f"{prefix}-{day}-{uuid.uuid4().hex[:8]}"
     producer = KafkaProducer(replay.kafka_config(kafka.bootstrap_servers()))
-    sent = _replay(data_dir, producer, steps.clean, run, inject=False)
-    sent += _replay(data_dir, producer, steps.injected, run, inject=True)
+    sent = _replay(data_dir, producer, steps.clean, run, inject=False, final_eval=False)
+    sent += _replay(data_dir, producer, steps.injected, run, inject=True, final_eval=final_eval)
     log.info("replayed %d rows as %s; waiting for the detector", sent, run)
     wait_for_stream(checkpoint, job.topic_end_offsets(), timeout_s)
     return run

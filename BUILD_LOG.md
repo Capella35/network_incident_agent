@@ -5,6 +5,40 @@ One entry per working session, newest at the top. Copy the template below.
 ---
 
 <!--
+## YYYY-MM-DD — Milestone N, step N: <short title>
+
+**What was built:**
+-
+
+**Tests run and results:**
+-
+
+**Decisions made:** (also add to DECISIONS.md)
+-
+
+**Open items:**
+-
+-->
+
+## 2026-12-07 — Milestone 6 Step 2: `make demo` and the agent's test-week path
+
+**What was built:**
+- `make demo`: `up` → `db-migrate` → `db-topology` → `dashboards` → `detect` → `correlate` → `console` → `correlate-check --day 2013-12-03` with the sink running beside it (stopped by SIGTERM once the check is done; idle exit 900 s as a backstop) → console, Grafana and MLflow URLs. A parity check rather than a bare `replay --inject`: the detector needs the day's clean history first, and the demo proves streamed = offline on itself (DECISIONS 2026-12-07).
+- `correlate-check --final-eval`: a test day only with the flag, and with it only test days (`detect_check.replay_day`, the offline side through `telemetry_with_history`); the report names the day's split.
+- `agent-questions --split test --final-eval --run <run> <run>`: several replay runs in one set (each case names its incident's run), the test ground truth, `evals/cases/agent/test.jsonl` by default; the test split without `--final-eval` is refused (exit 2).
+- `agent-eval`: each investigation runs in its own replay run; the split comes from the set (`source.split`; none: validation); a test set only with `--final-eval` (exit 2); report and MLflow tags name the split and the runs.
+- `change_before` grader fix: a set lists the change events after onset while the incident was open (`after_onset_ids`); the grader leaves them out. The frozen validation set has none, so run f039bfad's 85.7% stands as recorded.
+- `RefusedError` moved from `final_eval` to `models.cli` (shared by the three refusing CLIs).
+
+**Tests run and measured results:**
+- `make check`: 988 passed, 1 skipped, coverage 92.43% (before the demo fix; that fix is Makefile-only).
+- First `make demo` (stack partly up): 466 s, **MISMATCH**. The sink ran after the check, so the correlator closed its incidents without telemetry ("evidence incomplete: … rows missing"). Fixed by running the sink beside the check.
+- `make down` then `make demo`: **exit 0 in 182 s**, parity **MATCH** (run `correlate-check-2013-12-03-90caab19`: 1,464 alarms, 7 = 7 incidents, `classifier/4`), 165,888 telemetry rows stored, 0 incidents with incomplete evidence, the sink exited, console HTTP 200. (`make down` does not stop the console, which is in its own profile: it was restarted by `--build --wait`.)
+
+**Decisions made:** DECISIONS 2026-12-07 (grader field, multi-run sets, the demo's parity replay; the demo needs the champions in MLflow).
+
+**Open items:** The milestone review (`/simplify`, `/code-review` medium) runs in Step 3, before the test weeks.
+
 ## 2026-12-06 — Milestone 6 Steps 0–1: test-week data, final-evaluation harness
 
 **What was built:**
@@ -21,20 +55,6 @@ One entry per working session, newest at the top. Copy the template below.
 
 **Open items:** none new.
 
-## YYYY-MM-DD — Milestone N, step N: <short title>
-
-**What was built:**
--
-
-**Tests run and results:**
--
-
-**Decisions made:** (also add to DECISIONS.md)
--
-
-**Open items:**
--
--->
 
 ## 2026-12-06 — Milestone 5, step D: agent eval set, real run, milestone review
 

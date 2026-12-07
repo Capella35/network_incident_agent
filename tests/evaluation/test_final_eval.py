@@ -45,7 +45,7 @@ def test_the_test_weeks_are_scored_once_from_a_clean_commit(
     if refused is None:
         check()
     else:
-        with pytest.raises(final_eval.RefusedError, match=refused):
+        with pytest.raises(cli.RefusedError, match=refused):
             check()
 
 
@@ -163,7 +163,7 @@ def test_a_second_test_run_needs_a_reason_and_logs_it(
 ) -> None:
     _fake_run_inputs(monkeypatch)
     final_eval.run(Path("data"), TEST, final_eval=True)
-    with pytest.raises(final_eval.RefusedError, match="already scored"):
+    with pytest.raises(cli.RefusedError, match="already scored"):
         final_eval.run(Path("data"), TEST, final_eval=True)
     final_eval.run(Path("data"), TEST, final_eval=True, rerun="the MLflow server died")
     reasons = sorted(r.data.tags.get("rerun_reason", "-") for r in _runs(TEST))
