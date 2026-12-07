@@ -192,7 +192,8 @@ def test_correlation_panels_show_the_latest_replayed_run() -> None:
 
 def test_classification_panels_show_a_run_an_operator_acted_on() -> None:
     """Milestone 4 Step 9: every panel has rows for the newest run with a corrected incident
-    (a correction is also an audited action and a status change)."""
+    (a correction is also an audited action and a status change), and the M5 agent panel (all
+    runs, wall clock) has the agent runs stored so far."""
     status, found = _query(  # the panels' window: validation days
         "SELECT i.replay_run_id, i.correlator_version FROM incidents i "
         "JOIN incident_audit a USING (incident_id) WHERE i.human_correction IS NOT NULL "
@@ -206,7 +207,7 @@ def test_classification_panels_show_a_run_an_operator_acted_on() -> None:
     run, version = _rows(found)[0]
     results = _panel_results(grafana.CLASSIFICATION_UID, run, version)
     empty = [k for k, v in results.items() if not _rows(v)]
-    assert len(results) == 5 and not empty, (run, version, empty)
+    assert len(results) == 6 and not empty, (run, version, empty)
 
 
 @pytest.mark.parametrize(

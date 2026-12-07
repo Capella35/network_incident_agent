@@ -338,17 +338,21 @@ def test_a_verified_draft_is_shown_as_a_draft_with_its_text_unrendered(store: St
     store.steps = [{"step": 1, "kind": "llm", "model": "m", "outcome": "ok"}]
     at = _logged_in()
     assert any(s.value.startswith("Draft, verified") for s in at.success)
-    assert "**bold?** <b>no</b>" in [t.value for t in at.text]  # plain text, never rendered
-    assert any("Citations: INC-1" in c.value for c in at.caption)
+    texts = [t.value for t in at.text]
+    assert "**bold?** <b>no</b>" in texts  # plain text, never rendered
+    assert "Citations: INC-1" in texts
 
 
 def test_an_unverified_draft_says_why(store: Store) -> None:
-    store.drafts = [_draft(status="unverified", check_errors=["citation X: no such alarm"])]
+    bad = "citation ![x](http://host/leak): no such alarm"  # model-written: never rendered (A3)
+    store.drafts = [_draft(status="unverified", check_errors=[bad])]
     at = _logged_in()
-    assert any("UNVERIFIED: citation X: no such alarm" in w.value for w in at.warning)
+    assert any("UNVERIFIED" in w.value for w in at.warning)
+    assert bad in [t.value for t in at.text]
 
 
 def test_a_failed_run_shows_no_draft_yet_with_its_reason(store: Store) -> None:
     store.drafts = [_draft(status="failed", answer=None, failure_reason="gave up after 3 retries")]
     at = _logged_in()
-    assert any(w.value == "No draft yet: gave up after 3 retries" for w in at.warning)
+    assert any(w.value == "No draft yet." for w in at.warning)
+    assert "gave up after 3 retries" in [t.value for t in at.text]

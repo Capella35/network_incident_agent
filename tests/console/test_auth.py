@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+from agent.service import EVAL_OPERATOR
 from console import auth
 
 PASSWORD = "correct horse battery"  # noqa: S105 - a test fixture, never a real login
@@ -88,3 +89,8 @@ def test_cli_refuses_differing_or_short_passwords(monkeypatch: pytest.MonkeyPatc
     assert auth.main(["anna"]) == 1
     monkeypatch.setattr(auth.getpass, "getpass", lambda _prompt: "short")
     assert auth.main(["anna"]) == 1
+
+
+def test_no_operator_can_take_the_agent_evals_name() -> None:
+    with pytest.raises(auth.OperatorConfigError):
+        auth.entry(EVAL_OPERATOR, "x" * auth.MIN_PASSWORD)

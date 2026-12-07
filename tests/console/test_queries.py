@@ -5,10 +5,12 @@ from typing import Any
 
 import polars as pl
 
+from agent.service import EVAL_OPERATOR
 from common import telemetry
 from console import queries
 from correlation.rank import evidence_lookback
 from streaming import features
+from tests.agent.conftest import FakeDb
 from tests.factories import flat_baseline, telemetry_frame
 
 
@@ -51,3 +53,11 @@ def test_evidence_frame_reads_the_incidents_cells_around_its_span() -> None:
     wide = queries.wide(got, "traffic_ratio")
     assert wide.columns == ["interval_start", *cells]
     assert wide.height == 4 and wide["interval_start"].is_sorted()
+
+
+def test_the_latest_draft_leaves_agent_eval_runs_out() -> None:
+    db = FakeDb({"FROM agent_runs": [{"run_id": 1}]})
+    assert queries.latest_draft(db, "INC-x") == {"run_id": 1}
+    [(query, params)] = db.asked
+    assert params == ("INC-x", EVAL_OPERATOR) and "operator <> %s" in query
+    assert queries.latest_draft(FakeDb({}), "INC-x") is None

@@ -10,17 +10,18 @@ from agent import service
 from agent.config import AgentDisabled
 from agent.run import ANSWERED, Question
 from tests.agent.conftest import (
+    AGENT_ON,
     INCIDENT,
     RUN,
+    FakeWriter,
     ScriptedProvider,
     answer_text,
     scope,
     text_reply,
     world,
 )
-from tests.agent.test_run import FakeWriter
 
-ON = {"AGENT_ENABLED": "true", "LLM_PROVIDER": "groq", "LLM_MODEL": "m", "LLM_API_KEY": "fake-key"}
+ON = AGENT_ON
 QUESTION = Question(INCIDENT, service.DRAFT_QUESTION, "ops.test")
 
 

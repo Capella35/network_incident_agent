@@ -316,7 +316,7 @@ services:
     build:
       context: ..
       dockerfile: infra/console/Dockerfile
-    image: netops-console:m5-step-c
+    image: netops-console:m5-step-d
     profiles: ["console"]
     depends_on:
       postgres:

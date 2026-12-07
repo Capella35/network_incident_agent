@@ -78,7 +78,7 @@ Public telecom data with labeled faults is rare, so the data is **real traffic +
 
 - **Built from scratch.** No third-party project is adopted, forked, or copied; existing projects are architecture reading only. Well-known maintained libraries are used as dependencies. Secrets (including the Groq API key) live in `.env` only, never committed.
 - **Local only — no public live demo.** A public LLM-backed endpoint is a runaway-cost and abuse risk. Demonstration is by local run, screen-share, and a recorded video; the full system runs on any machine at $0 (the ops agent is off by default, so no API key is needed for the core demo).
-- **Total build cost target: $0** — open-source software, free data, classical ML on a laptop, Groq free tier for the agent.
+- **Total build cost target: $0** — open-source software, free data, classical ML on a laptop, Groq free tier for the agent. Amended 2026-12-06: the agent may also run on OpenAI prepaid credit (a few cents per eval run; no open-ended billing).
 - **AI infrastructure is a requirement, not an add-on** — schema and dead-letter handling, training and serving as separate code paths, versioned models with evaluation gates, a per-incident audit trail, idempotent consumers, health checks that alert instead of failing silently, an LLM call/token log with a per-run budget cap, and one-command startup.
 - **Honest about synthetic parts.** Every synthetic or modeled component (topology, derived KPIs, faults, reports) is labeled as such in the README, dashboards, and write-up.
 
@@ -145,6 +145,7 @@ Moved to `specs/00-overview.md` → Definition of done (2026-11-22). Changing a 
 | 2026-11-25 | **Optuna tuning (M2 Step 6):** one study per detector, ≤ 1 false incident/day as a hard constraint, threshold tuned as a share of alarming validation intervals and stored inside the logged model; feature settings not tuned. Finding: with today's features no detector is both quiet and sensitive, because MODELED drop rate / latency explode at real busy hours, so the KPI-skew feature fix comes next, before promotion. |
 | 2026-11-26 | **KPI deviation features (M2 Step 6b):** real traffic KPIs on `log1p` against the clock; MODELED latency judged against load (training-week load curve; user's proposal); MODELED drop rate not detected (a function of load only). Measured: Isolation Forest 6 → 32 and autoencoder 14 → 32 of 57 faults within ≤ 1 false incident/day; z-score still infeasible. Details: `DECISIONS.md`. |
 | 2026-11-26 | **Union of Isolation Forest + autoencoder alarms (M2 Step 6c):** chosen from a miss diagnosis (misses long and large, the two detectors' misses mostly different); 38/57 at 0.86 false incidents/day, KM median 6 (from 32/57, KM 9–10). Short of the 90% / ≤ 2 bars. Details: `DECISIONS.md`. |
+| 2026-12-06 | **Ops agent on OpenAI `gpt-6-luna`, prepaid credit (M5 Step D; the user).** Rule 10 / C1 amended from "no payment method" to "no open-ended billing" (Groq free tier, or OpenAI prepaid credit with auto-recharge off). The agent eval: 60.7% on Groq's free tier (3 of 8 runs lost to rate limits), **85.7% on `gpt-6-luna`** (bar ≥ 80% met, ≈ $0.02 a run). Groq stays as the free option. Details: `DECISIONS.md`. |
 
 ## Still open
 

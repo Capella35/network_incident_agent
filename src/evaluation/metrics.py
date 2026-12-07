@@ -26,6 +26,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from statistics import NormalDist
+from typing import Protocol
 
 import polars as pl
 
@@ -116,6 +117,30 @@ def matches(start: datetime, end: datetime, cells: Sequence[str], f: Fault) -> b
     """Does the incident [start, end) on `cells` match fault `f`?"""
     lo, hi = widened(f)
     return not set(cells).isdisjoint(f.cells) and start < hi and lo < end
+
+
+class Span(Protocol):
+    """What matching an incident to a fault reads: its span and cells (a correlator `Incident`,
+    or one stored in Postgres: `agent_questions`)."""
+
+    @property
+    def affected_cells(self) -> Sequence[str]: ...
+    @property
+    def opened_at(self) -> datetime: ...
+    @property
+    def updated_at(self) -> datetime: ...
+
+
+def matched_faults(incident: Span, faults: Sequence[Fault]) -> list[Fault]:
+    """The faults `incident` matches (`metrics.matches`)."""
+    end = incident.updated_at + INTERVAL  # exclusive, as `metrics.incidents` ends are
+    return [f for f in faults if matches(incident.opened_at, end, incident.affected_cells, f)]
+
+
+def graded_fault(incident: Span, found: Sequence[Fault]) -> Fault:
+    """The matched fault sharing the most cells with the incident, then the lower ID."""
+    cells = set(incident.affected_cells)
+    return min(found, key=lambda f: (-len(cells & set(f.cells)), f.fault_id))
 
 
 def false_incidents(inc: pl.DataFrame, faults: Sequence[Fault]) -> int:

@@ -9,6 +9,7 @@ dependencies = [
     "confluent-kafka>=2.6",
     "groq>=1.7.0",
     "mlflow-skinny==3.17.2",
+    "openai>=2",
     "optuna>=5.1.0",
     "pandas>=2.2",
     "polars>=2.1.0",

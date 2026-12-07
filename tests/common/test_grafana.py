@@ -222,8 +222,8 @@ def test_classification_dashboard_reads_one_run_and_version_and_never_ground_tru
     dash = grafana.classification_dashboard()
     assert [v["name"] for v in dash["templating"]["list"]] == ["run", "version"]
     sqls = [t["rawSql"] for p in dash["panels"] for t in p["targets"]]
-    assert len(sqls) == 5
-    for q in sqls:  # never mixes runs or correlator versions
+    assert len(sqls) == 6
+    for q in sqls[:5]:  # never mixes runs or correlator versions (the agent panel: all runs)
         assert "replay_run_id = '$run'" in q and "correlator_version = '$version'" in q
     joined = " ".join(sqls)
     assert "incident_audit" in joined and "human_correction" in joined
@@ -232,3 +232,12 @@ def test_classification_dashboard_reads_one_run_and_version_and_never_ground_tru
     for name in load_domain().faults:  # categories come from the data, not the generator
         assert name not in joined
     assert [p["id"] for p in dash["panels"]] == list(range(1, len(dash["panels"]) + 1))
+
+
+def test_the_agent_panel_counts_runs_calls_and_tokens_per_day() -> None:
+    panel = grafana.classification_dashboard()["panels"][-1]
+    sql = panel["targets"][0]["rawSql"]
+    assert "FROM agent_runs" in sql and "GROUP BY 1" in sql
+    for column in ("runs", "llm_calls", "tool_calls", "tokens", "failed"):
+        assert f"AS {column}" in sql
+    assert "$__timeFilter" not in sql  # wall clock: shown whatever the data-time range

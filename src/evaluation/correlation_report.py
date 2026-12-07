@@ -48,7 +48,6 @@ from common.reports import FieldReport
 from common.telemetry import INTERVAL
 from correlation import evidence
 from correlation.config import Settings, correlator_version, load_settings
-from correlation.group import Incident
 from correlation.pipeline import Correlated, correlate
 from correlation.rank import Candidate, Inputs
 from evaluation import ground_truth, metrics, report, validation_report
@@ -171,8 +170,8 @@ def measure(
     """Grade `correlated` against the ground truth `faults` over consecutive local `days`."""
     start, end = milan.window(days)
     rows = {t: Counts() for t in load_domain().real_faults()}
-    matched = [(c, matched_faults(c.incident, faults)) for c in correlated]
-    graded = [(c, found, graded_fault(c.incident, found)) for c, found in matched if found]
+    matched = [(c, metrics.matched_faults(c.incident, faults)) for c in correlated]
+    graded = [(c, found, metrics.graded_fault(c.incident, found)) for c, found in matched if found]
     for c, found, fault in graded:
         rows[fault.fault_type] += _incident_counts(c, fault, merge=len(found) >= SEVERAL)
     hits = Counter(f.fault_id for _, found in matched for f in found)
@@ -193,20 +192,6 @@ def measure(
         by_type=rows,
         misranks=tuple(m for m in diagnosed if m is not None),
     )
-
-
-def matched_faults(incident: Incident, faults: Sequence[Fault]) -> list[Fault]:
-    """The faults `incident` matches (`metrics.matches`)."""
-    end = incident.updated_at + INTERVAL  # exclusive, as `metrics.incidents` ends are
-    return [
-        f for f in faults if metrics.matches(incident.opened_at, end, incident.affected_cells, f)
-    ]
-
-
-def graded_fault(incident: Incident, found: Sequence[Fault]) -> Fault:
-    """The matched fault sharing the most cells with the incident, then the lower ID."""
-    cells = set(incident.affected_cells)
-    return min(found, key=lambda f: (-len(cells & set(f.cells)), f.fault_id))
 
 
 def _incident_counts(c: Correlated, graded: Fault, *, merge: bool) -> Counts:

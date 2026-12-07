@@ -21,34 +21,31 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import Field, ValidationError
 
 from agent import tools
-from agent.prompt import UNKNOWN
+from agent.prompt import UNKNOWN, Status
 from agent.tools import DOMAIN, Observation, Scope
+from common.domain.loader import FrozenModel, validation_reasons
 
 _ALARM, _CHANGE, _INCIDENT = (DOMAIN.entity(n) for n in ("Alarm", "ChangeEvent", "Incident"))
 
 
-class _Model(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-
-class Check(_Model):
+class Check(FrozenModel):
     predicate: str
     value: Any = None
     citation: str
 
 
-class Hypothesis(_Model):
+class Hypothesis(FrozenModel):
     fault_type: str
-    status: Literal["supported", "ruled_out", "unknown"]
+    status: Status
     checks: list[Check] = Field(default_factory=list)
 
 
-class Answer(_Model):
+class Answer(FrozenModel):
     answer: str
     root_node: str | None = None
     fault_type: str
@@ -75,7 +72,7 @@ def parse(text: str | None) -> Answer:
     except json.JSONDecodeError as exc:
         raise ValueError(f"the reply is not valid JSON: {exc.msg}") from None
     except ValidationError as exc:
-        reasons = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())
+        reasons = validation_reasons(exc)
         raise ValueError(f"the answer does not fit the format: {reasons}") from None
 
 
@@ -131,9 +128,6 @@ def _hypotheses(answer: Answer, checked: dict[str, bool]) -> list[str]:
     return found
 
 
-_NODES = "SELECT node_id FROM topology_nodes WHERE node_id = ANY(%s)"
-
-
 def _root(answer: Answer, scope: Scope, inc: dict[str, Any]) -> list[str]:
     if answer.fault_type not in DOMAIN.real_faults():
         return []
@@ -141,7 +135,7 @@ def _root(answer: Answer, scope: Scope, inc: dict[str, Any]) -> list[str]:
     level = None if root is None else DOMAIN.topology_type_of(root)
     if root is None or level is None:
         return [f"{answer.fault_type} needs a root_node (a topology node ID)"]
-    if not scope.conn.execute(_NODES, ([root],)).fetchall():
+    if not tools.known_nodes(scope.conn, [root]):
         return [f"root_node {root} does not exist"]
     found = []
     if level.name not in fault.root_levels:
@@ -159,14 +153,13 @@ _CHANGES = (
     "SELECT change_id, site_id, applied_at FROM change_events "
     "WHERE replay_run_id = %s AND change_id = ANY(%s)"
 )
-_SITES = "SELECT DISTINCT parent_id FROM topology_nodes WHERE node_id = ANY(%s)"
 
 
 def _change_before(answer: Answer, scope: Scope, inc: dict[str, Any]) -> bool:
     cited = [i for i in answer.cited() if _CHANGE.matches(i)]
     if not cited:
         return False
-    sites = {r[0] for r in scope.conn.execute(_SITES, (inc["affected_cells"],)).fetchall()}
+    sites = tools.parents(scope.conn, inc["affected_cells"])
     rows = scope.conn.execute(_CHANGES, (scope.run, cited)).fetchall()
     return any(site in sites and at <= inc["opened_at"] for _, site, at in rows)
 
@@ -223,7 +216,7 @@ def _citations(answer: Answer, scope: Scope, inc: dict[str, Any], incident_id: s
         incident_id=incident_id,
         alarms=dict(rows(_ALARMS, alarms, scope.run)),
         changes={c: at for c, _, at in rows(_CHANGES, changes, scope.run)},
-        nodes={r[0] for r in rows(_NODES, nodes)},
+        nodes=tools.known_nodes(scope.conn, nodes),
         earliest=inc["opened_at"] - scope.limits.max_span,
         opened=inc["opened_at"],
         updated=inc["updated_at"],

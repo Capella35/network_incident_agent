@@ -1,7 +1,10 @@
 """The LLM behind the ops agent (milestone 5, step B; guardrails C3, C5, C6, P6).
 
-`Provider` is the swappable interface; `GroqProvider` implements it with the official SDK and
-native function calling (the SDK's own retries off: `Llm` owns them). `Llm` wraps every call:
+`Provider` is the swappable interface, implemented with each official SDK and native function
+calling (the SDK's own retries off: `Llm` owns them): `GroqProvider` (Chat Completions) and
+`OpenAIProvider` (the Responses API, which keeps reasoning on while the model calls tools; no
+response is stored at OpenAI: `store=False`). `LLM_PROVIDER` picks one per deployment; a run
+never switches provider (Rule 11). `Llm` wraps every call:
 - C3: per-run caps on calls and tokens; at a cap it refuses and says so (`CallFailed`);
 - C5: a client-side limiter (requests and tokens per minute, below the account's limits) and
   at most `retries` retries on a rate limit or an unavailable provider, backing off; then it
@@ -22,6 +25,7 @@ from datetime import UTC, datetime
 from typing import Any, Protocol
 
 import groq
+import openai
 
 from agent.config import AgentConfig, LlmSettings
 
@@ -62,11 +66,18 @@ class Provider(Protocol):
         ...
 
 
-def _retry_after(exc: groq.APIStatusError) -> float | None:
+def _retry_after(exc: groq.APIStatusError | openai.APIStatusError) -> float | None:
     try:
         return float(exc.response.headers.get("retry-after", ""))
     except ValueError:
         return None
+
+
+def _code(exc: groq.APIStatusError | openai.APIStatusError) -> str | None:
+    """The error code in the provider's error body (`{"error": {"code": ...}}`), if any."""
+    body = exc.body
+    error = body.get("error") if isinstance(body, dict) else None
+    return error.get("code") if isinstance(error, dict) else None
 
 
 class GroqProvider:
@@ -86,6 +97,10 @@ class GroqProvider:
             raise Retryable("rate limited (429)", _retry_after(exc)) from None
         except (groq.InternalServerError, groq.APIConnectionError) as exc:
             raise Retryable(f"unavailable ({type(exc).__name__})") from None
+        except groq.BadRequestError as exc:
+            if _code(exc) == "tool_use_failed":  # the model wrote an unparsable tool call
+                raise Retryable("malformed tool call (400 tool_use_failed)") from None
+            raise ProviderError(f"{type(exc).__name__} ({exc.status_code})") from None
         except groq.APIStatusError as exc:
             raise ProviderError(f"{type(exc).__name__} ({exc.status_code})") from None
         msg = resp.choices[0].message
@@ -102,8 +117,83 @@ class GroqProvider:
         )
 
 
+def _responses_input(messages: Messages) -> tuple[str, list[dict[str, Any]]]:
+    """Chat-style `messages` (the loop's) as the Responses API's instructions and input items."""
+    instructions, items = [], []
+    for m in messages:
+        if m["role"] == "system":
+            instructions.append(m["content"])
+        elif m["role"] == "tool":
+            items.append(
+                {
+                    "type": "function_call_output",
+                    "call_id": m["tool_call_id"],
+                    "output": m["content"],
+                }
+            )
+        else:
+            if m.get("content"):
+                items.append({"role": m["role"], "content": m["content"]})
+            items += [
+                {
+                    "type": "function_call",
+                    "call_id": c["id"],
+                    "name": c["function"]["name"],
+                    "arguments": c["function"]["arguments"],
+                }
+                for c in m.get("tool_calls", ())
+            ]
+    return "\n\n".join(instructions), items
+
+
+def _responses_tools(tools: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Chat Completions tool specs as the Responses API's (flat, not strict)."""
+    return [{"type": "function", **t["function"], "strict": False} for t in tools]
+
+
+class OpenAIProvider:
+    def __init__(self, api_key: str, timeout_s: float = 60.0) -> None:
+        self._client = openai.OpenAI(api_key=api_key, max_retries=0, timeout=timeout_s)
+
+    def complete(self, model: str, messages: Messages, tools: Sequence[dict[str, Any]]) -> Reply:
+        instructions, items = _responses_input(messages)
+        try:
+            # Our items and tools are the SDK's TypedDict shapes, built as plain dicts.
+            resp = self._client.responses.create(
+                model=model,
+                instructions=instructions,
+                input=items,  # type: ignore[arg-type]
+                tools=_responses_tools(tools),  # type: ignore[arg-type]
+                parallel_tool_calls=False,  # the loop runs one tool call per step
+                store=False,
+            )
+        except openai.RateLimitError as exc:
+            if _code(exc) == "insufficient_quota":  # the prepaid credit is spent: stop (C1)
+                raise ProviderError("out of credit (429 insufficient_quota)") from None
+            raise Retryable("rate limited (429)", _retry_after(exc)) from None
+        except (openai.InternalServerError, openai.APIConnectionError) as exc:
+            raise Retryable(f"unavailable ({type(exc).__name__})") from None
+        except openai.APIStatusError as exc:
+            raise ProviderError(f"{type(exc).__name__} ({exc.status_code})") from None
+        calls = tuple(
+            ToolCall(o.call_id, o.name, o.arguments)
+            for o in resp.output
+            if o.type == "function_call"
+        )
+        usage = resp.usage
+        return Reply(
+            text=resp.output_text or None,
+            reasoning=None,  # summaries are opt-in at OpenAI; the trace keeps the calls
+            tool_calls=calls,
+            tokens_in=usage.input_tokens if usage else 0,
+            tokens_out=usage.output_tokens if usage else 0,
+        )
+
+
 def provider_for(settings: LlmSettings) -> Provider:
     """The provider `settings` name (`config.PROVIDERS`)."""
+    if settings.provider == "openai":
+        return OpenAIProvider(settings.api_key)
     return GroqProvider(settings.api_key)
 
 

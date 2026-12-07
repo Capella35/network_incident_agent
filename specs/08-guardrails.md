@@ -10,7 +10,7 @@ The key rules are repeated in `CLAUDE.md`. These guard the **product**; Claude C
 
 | # | Guardrail | Enforced in | Checked by |
 |---|---|---|---|
-| C1 | **No payment method on the LLM account.** Stay on Groq's free tier, so an overrun is rate-limited, not billed. Re-check Groq's current free-tier terms at Milestone 5. | Account setup | Manual check, recorded in `BUILD_LOG.md` |
+| C1 | **No open-ended billing on the LLM account.** Groq: free tier, no payment method, so an overrun is rate-limited, not billed. OpenAI (amended 2026-12-06, the user; DECISIONS): **prepaid credit only, auto-recharge off**, so an overrun stops at the balance (`insufficient_quota` is a refusal, never retried). | Account setup; `agent/provider.py` | Manual check, recorded in `BUILD_LOG.md`; test that spent credit is not retried |
 | C2 | **Agent off by default.** It runs only when `LLM_API_KEY` is set *and* the agent is enabled in config. | `src/agent/` config | Test: no key → no LLM calls |
 | C3 | **Hard per-run budget:** max LLM calls and max tokens per run, e.g., 200 calls / 200k tokens **(default)**. On reaching the cap the agent stops and says so; it never silently continues. | `src/agent/` call wrapper | Test: cap reached → calls refused |
 | C4 | **Max tool calls per question**, e.g., 8 **(default)**, so the agent can't loop. | `src/agent/` loop | Test: loop stops at the limit |

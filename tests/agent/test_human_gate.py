@@ -24,6 +24,7 @@ from tests.agent.conftest import (
     INCIDENT,
     SITE,
     FakeClock,
+    FakeWriter,
     ScriptedProvider,
     answer_text,
     scope,
@@ -31,7 +32,6 @@ from tests.agent.conftest import (
     tool_reply,
     world,
 )
-from tests.agent.test_run import FakeWriter
 from tests.console.test_human_gate import _WRITE, writes_outside_actions
 
 CLOSED = "closed"

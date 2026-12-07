@@ -4,9 +4,11 @@
 # set. Values marked (default) are the guardrails' starting points.
 version: 1
 
-# Same provider only, on a provider failure only (DECISIONS 2026-12-06): a model the account's
-# limits page lists as free (same limits as the primary); chosen by the user 2026-12-06.
-fallback_model: openai/gpt-oss-20b
+# Per provider (LLM_PROVIDER), same provider only, on a provider failure only (DECISIONS
+# 2026-12-06): Groq's is a model its limits page lists as free (the user's choice 2026-12-06).
+# OpenAI has none: its prepaid credit is the budget, and a second model would only spend it.
+fallback_models:
+  groq: openai/gpt-oss-20b
 
 # C3, lowered from the guardrail's default 200 / 200k on 2026-12-06 (DECISIONS): the account's
 # free tier gives 200K tokens a day for the model, so one run could spend the whole day.
