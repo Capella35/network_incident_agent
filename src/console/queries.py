@@ -12,6 +12,7 @@ from typing import Any
 
 import polars as pl
 
+from agent.service import EVAL_OPERATOR
 from common.db import dict_rows
 from correlation import evidence
 from correlation.rank import evidence_lookback
@@ -98,10 +99,10 @@ def wide(frame: pl.DataFrame, column: str) -> pl.DataFrame:
     return frame.pivot(on="cell_id", index="interval_start", values=column).sort("interval_start")
 
 
-_DRAFTS = (
-    "SELECT run_id, question, operator, model, status, answer, check_errors, failure_reason, "
-    "llm_calls, tool_calls, tokens_in, tokens_out, started_at, finished_at FROM agent_runs "
-    "WHERE incident_id = %s ORDER BY started_at DESC LIMIT 5"
+_DRAFT = (
+    "SELECT run_id, operator, model, status, answer, check_errors, failure_reason, "
+    "llm_calls, tool_calls, tokens_in, tokens_out, started_at FROM agent_runs "
+    "WHERE incident_id = %s AND operator <> %s ORDER BY started_at DESC LIMIT 1"
 )
 _TRACE = (
     "SELECT step, kind, model, outcome, tool, params, error, tokens_in, tokens_out, reasoning "
@@ -109,9 +110,11 @@ _TRACE = (
 )
 
 
-def drafts(conn: Any, incident_id: str) -> list[dict[str, Any]]:
-    """The incident's latest agent runs (M5), newest first."""
-    return dict_rows(conn, _DRAFTS, (incident_id,))
+def latest_draft(conn: Any, incident_id: str) -> dict[str, Any] | None:
+    """The incident's latest agent run asked by an operator (M5), or None. Agent eval runs are
+    left out: one may have seen an injected report (`evaluation.agent_eval`)."""
+    rows = dict_rows(conn, _DRAFT, (incident_id, EVAL_OPERATOR))
+    return rows[0] if rows else None
 
 
 def trace(conn: Any, run_id: Any) -> list[dict[str, Any]]:

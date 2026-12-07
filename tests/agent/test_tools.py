@@ -5,6 +5,7 @@ structured error instead of raising."""
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from typing import Any
 
 import psycopg
@@ -50,7 +51,7 @@ WHITELIST = {
     "list_alarms": {"alarms", "total", "truncated"},
     "list_change_events": {"change_events", "total", "truncated"},
     "check_signature": {
-        "fault_type", "description", "predicate", "thresholds", "root_levels", "checks",
+        "fault_type", "predicate", "thresholds", "checks",
         "supported", "citation",
     },
 }  # fmt: skip
@@ -61,7 +62,7 @@ def ok(sc: Any, name: str, **args: Any) -> dict[str, Any]:
     assert obs.error is None, obs.error
     assert obs.result is not None
     assert set(obs.result) <= WHITELIST[name]  # P1
-    json.dumps(obs.as_json())  # what the model and the trace get must be JSON
+    json.loads(obs.content())  # what the model gets must be JSON
     return obs.result
 
 
@@ -83,6 +84,12 @@ def test_get_incident_returns_the_record_without_internal_fields() -> None:
     assert got["field_report_synthetic"].startswith("site dark")
     assert got["opened_at"] == T0.isoformat()
     assert got["classifier_confidence"] == 0.8123
+
+
+def test_a_scope_report_replaces_the_stored_one_for_its_incident_only() -> None:
+    sc, _ = scope({"FROM incidents i": [incident_row()]})
+    sc = replace(sc, reports={INCIDENT: "injected"})
+    assert ok(sc, "get_incident", incident_id=INCIDENT)["field_report_synthetic"] == "injected"
 
 
 def test_an_incident_of_another_run_is_not_found() -> None:
@@ -262,3 +269,11 @@ def test_a_failed_query_is_an_observation_naming_only_the_error_type() -> None:
 
     sc, _ = scope({}, fail=boom)
     assert refused(sc, "get_incident", incident_id=INCIDENT) == "query failed (OperationalError)"
+
+
+def test_an_extreme_time_range_is_an_error_not_a_crash() -> None:
+    sc, _ = scope({"SELECT node_id FROM topology_nodes": [{"node_id": CELL}]})
+    args = {"node_ids": [CELL], "kpis": [next(iter(tools._QUERYABLE))],
+            "start": "0001-01-01T00:00:00Z", "end": "0001-01-01T01:00:00Z"}  # fmt: skip
+    obs = call(sc, "query_kpis", args)
+    assert obs.error == "the time range is out of bounds"

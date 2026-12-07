@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import json
-from contextlib import nullcontext
 from typing import Any
 
 from psycopg.types.json import Jsonb
@@ -21,6 +20,7 @@ from tests.agent.conftest import (
     CELL_FAULT,
     INCIDENT,
     FakeClock,
+    FakeWriter,
     ScriptedProvider,
     answer_text,
     scope,
@@ -69,7 +69,8 @@ def test_a_checked_answer_is_stored_as_answered_with_its_whole_trace() -> None:
     assert r.steps[0].reasoning == "thinking" and r.steps[1].params == {"incident_id": INCIDENT}
     # the tool result went back to the model as data, under its call ID
     tool_msg = provider.seen[1][-1]
-    assert tool_msg["role"] == "tool" and json.loads(tool_msg["content"])["tool"] == "get_incident"
+    assert tool_msg["role"] == "tool" and tool_msg["tool_call_id"] == "call-get_incident"
+    assert json.loads(tool_msg["content"])["incident_id"] == INCIDENT  # the result alone
 
 
 def test_a_failing_tool_is_an_observation_counted_traced_and_the_run_still_answers() -> None:
@@ -133,21 +134,6 @@ def test_arguments_that_are_not_json_are_an_observation() -> None:
     bad = Reply(None, None, (ToolCall("c1", "get_incident", "{incident_id: x"),), 1, 1)
     r, _ = run([bad, text_reply(answer_text())])
     assert r.steps[1].error == "arguments are not JSON"
-
-
-class FakeWriter:
-    """An `agent_writer` connection: records each insert (table, values)."""
-
-    def __init__(self) -> None:
-        self.inserted: list[tuple[str, list[Any]]] = []
-        self.transactions = 0
-
-    def transaction(self) -> Any:
-        self.transactions += 1
-        return nullcontext()
-
-    def execute(self, query: Any, params: list[Any]) -> None:
-        self.inserted.append((query.as_string().split('"')[1], params))
 
 
 def test_store_inserts_the_run_then_its_steps_in_one_transaction() -> None:

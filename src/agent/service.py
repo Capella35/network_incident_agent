@@ -22,6 +22,9 @@ from common.db import DbSettings, Role
 
 log = logging.getLogger("agent.service")
 
+# Who asks in `make agent-eval`; its runs are never shown as an incident's draft. Not a valid
+# console login (`console.auth`: lowercase, no spaces), so no operator's drafts can be hidden.
+EVAL_OPERATOR = "(agent eval)"
 DRAFT_QUESTION = "What is the most likely root cause of this incident, and which fault type?"
 _RUN_OF = "SELECT replay_run_id FROM incidents WHERE incident_id = %s"
 
@@ -33,6 +36,14 @@ def disabled_reason(env: Mapping[str, str] | None = None) -> str | None:
     except AgentDisabled as exc:
         return str(exc)
     return None
+
+
+def run_of(conn: Any, incident_id: str) -> str:
+    """The replay run of `incident_id`. LookupError for an unknown incident."""
+    row = conn.execute(_RUN_OF, (incident_id,)).fetchone()
+    if row is None:
+        raise LookupError(f"no incident {incident_id}")
+    return str(row[0])
 
 
 def ask(
@@ -49,17 +60,21 @@ def ask(
     error if the run cannot be stored."""
     cfg = load_config()
     settings = llm_settings(cfg, env)
-    row = conn.execute(_RUN_OF, (question.incident_id,)).fetchone()
-    if row is None:
-        raise LookupError(f"no incident {question.incident_id}")
+    scope = Scope(conn, run_of(conn, question.incident_id), cfg.tools)
     llm = Llm(provider or provider_for(settings), settings, cfg)
-    scope = Scope(conn, row[0], cfg.tools)
-    record = investigate(scope, llm, question, max_tool_calls=cfg.caps.tool_calls_per_question)
-    if writer is None:
-        with DbSettings.from_env(Role.AGENT_WRITER).connect() as own:
-            store(own, record)
-    else:
-        store(writer, record)
+    if writer is not None:
+        return investigate_and_store(scope, llm, question, writer)
+    with DbSettings.from_env(Role.AGENT_WRITER).connect() as own:
+        return investigate_and_store(scope, llm, question, own)
+
+
+def investigate_and_store(scope: Scope, llm: Llm, question: Question, writer: Any) -> RunRecord:
+    """One capped investigation (`run.investigate`), stored over `writer` (`agent_writer`) and
+    logged (C6): what the console and the agent eval share."""
+    record = investigate(
+        scope, llm, question, max_tool_calls=load_config().caps.tool_calls_per_question
+    )
+    store(writer, record)
     log.info(
         "%s: agent run %s by %s: %s on %s, %d LLM calls, %d tool calls, %d+%d tokens%s",
         record.incident_id,

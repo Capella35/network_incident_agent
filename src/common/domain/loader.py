@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 # Columns of the Milan activity files (specs/02-telemetry.md). Real KPIs may only map to these.
 MILAN_FIELDS = frozenset({"sms_in", "sms_out", "call_in", "call_out", "internet"})
@@ -41,6 +41,11 @@ class DomainError(ValueError):
 
 class FrozenModel(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+def validation_reasons(exc: ValidationError) -> str:
+    """`exc`'s errors on one line: `field.path: message; ...`."""
+    return "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())
 
 
 class Unit(StrEnum):

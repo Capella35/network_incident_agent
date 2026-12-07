@@ -745,15 +745,41 @@ def _classification_panels() -> list[dict[str, Any]]:
     return [by_category, by_status, corrections, labels, audit]
 
 
+def _bottom(panels: list[dict[str, Any]]) -> int:
+    """The first free grid row below `panels`."""
+    return max(int(p["gridPos"]["y"] + p["gridPos"]["h"]) for p in panels)
+
+
+def _agent_panel(y: int) -> dict[str, Any]:
+    """Ops agent use per day (wall clock, every run: C6), whatever the dashboard's time range."""
+    return _sql_panel(
+        "table",
+        "Ops agent: runs, LLM calls and tokens per day (wall clock)",
+        {
+            "A": "SELECT started_at::date AS day, count(*) AS runs,\n"
+            "  count(*) FILTER (WHERE status = 'answered') AS answered,\n"
+            "  count(*) FILTER (WHERE status = 'unverified') AS unverified,\n"
+            "  count(*) FILTER (WHERE status = 'failed') AS failed,\n"
+            "  sum(llm_calls) AS llm_calls, sum(tool_calls) AS tool_calls,\n"
+            "  sum(tokens_in + tokens_out) AS tokens\n"
+            "FROM agent_runs\nGROUP BY 1 ORDER BY 1 DESC LIMIT 30"
+        },
+        grid=(0, y, 24, 8),
+        description="Every agent run (console drafts and `make agent-eval`), by UTC day; the "
+        "trace of each is in `agent_steps`. Drafts only: the agent never changes an incident.",
+        fmt="table",
+    )
+
+
 def classification_dashboard() -> dict[str, Any]:
     return _dashboard(
         CLASSIFICATION_UID,
-        "Classification and human actions (milestone 4)",
-        "The classifier's labels on one run's incidents and what operators did with them. "
-        "Opens on the validation weeks (data time): pick the time range of another run. "
-        + _CLASSIFICATION_LABEL,
+        "Classification, human actions and the ops agent (milestones 4-5)",
+        "The classifier's labels on one run's incidents, what operators did with them, and the "
+        "ops agent's use. Opens on the validation weeks (data time): pick the time range of "
+        "another run. " + _CLASSIFICATION_LABEL,
         time_range=_validation_weeks(),
-        panels=_classification_panels(),
+        panels=[*(panels := _classification_panels()), _agent_panel(_bottom(panels))],
         variables=_incident_variables(),
         refresh="1m",
     )

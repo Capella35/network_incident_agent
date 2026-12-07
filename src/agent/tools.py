@@ -17,20 +17,21 @@ the correlator cannot disagree on what a signature says (DECISIONS 2026-12-06).
 
 from __future__ import annotations
 
+import json
 import statistics
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Annotated, Any
 
 import psycopg
 from psycopg import sql
-from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AfterValidator, AwareDatetime, Field, ValidationError
 
 from agent.config import ToolLimits
 from common.db import dict_rows
 from common.domain import load_domain
-from common.domain.loader import KpiSource
+from common.domain.loader import FrozenModel, KpiSource, validation_reasons
 from common.domain.signatures import load_signatures
 
 DOMAIN = load_domain()
@@ -45,11 +46,14 @@ class ToolError(ValueError):
 @dataclass(frozen=True)
 class Scope:
     """What every tool call of one investigation shares: a `readonly` connection, the replay run
-    of the incident under investigation, and the parameter bounds."""
+    of the incident under investigation, and the parameter bounds. `reports`: field report text
+    shown in place of the stored one, by incident ID (only the agent eval's injection cases,
+    `evaluation.agent_eval`; nothing is written)."""
 
     conn: Any
     run: str
     limits: ToolLimits
+    reports: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -61,13 +65,11 @@ class Observation:
     result: dict[str, Any] | None = None
     error: str | None = None
 
-    def as_json(self) -> dict[str, Any]:
-        out: dict[str, Any] = {"tool": self.tool, "params": self.params}
-        if self.error is not None:
-            out["error"] = self.error
-        else:
-            out["result"] = self.result
-        return out
+    def content(self) -> str:
+        """What the model gets back: the result or the error, compact (its tool call, with the
+        same ID, already holds the tool and parameters; every later call resends this)."""
+        body = self.result if self.error is None else {"error": self.error}
+        return json.dumps(body, separators=(",", ":"))
 
 
 # --- Parameters ---------------------------------------------------------------------------
@@ -116,8 +118,8 @@ FaultType = Annotated[
 ]
 
 
-class _Params(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
+class _Params(FrozenModel):
+    pass
 
 
 class _Window(_Params):
@@ -176,12 +178,23 @@ def under(conn: Any, nodes: Sequence[str], level: str) -> dict[str, list[str]]:
 def _require_nodes(conn: Any, nodes: Sequence[str], limits: ToolLimits) -> None:
     if len(nodes) > limits.max_nodes:
         raise ToolError(f"{len(nodes)} nodes; at most {limits.max_nodes} per call")
-    found = {r[0] for r in conn.execute(_KNOWN, (list(nodes),)).fetchall()}
+    found = known_nodes(conn, nodes)
     if missing := [n for n in nodes if n not in found]:
         raise ToolError(f"no such topology nodes: {missing}")
 
 
 _KNOWN = "SELECT node_id FROM topology_nodes WHERE node_id = ANY(%s)"
+_PARENTS = "SELECT parent_id FROM topology_nodes WHERE node_id = ANY(%s)"
+
+
+def known_nodes(conn: Any, ids: Sequence[str]) -> set[str]:
+    """Those of `ids` that are topology nodes."""
+    return {r[0] for r in conn.execute(_KNOWN, (list(ids),)).fetchall()} if ids else set()
+
+
+def parents(conn: Any, ids: Sequence[str]) -> set[str]:
+    """The parents of the nodes `ids` (a cell's site)."""
+    return {r[0] for r in conn.execute(_PARENTS, (list(ids),)).fetchall()}
 
 
 def _require_span(p: _Window, limits: ToolLimits) -> None:
@@ -238,7 +251,8 @@ def get_incident(scope: Scope, p: IncidentParams) -> dict[str, Any]:
         {"node_id": c["node_id"], "score": round(c["score"], 4), "signature": c["signature"]}
         for c in inc["root_candidates"]
     ]
-    inc["field_report_synthetic"] = inc.pop("reported_description")
+    stored = inc.pop("reported_description")
+    inc["field_report_synthetic"] = scope.reports.get(p.incident_id, stored)
     out = _row(inc)
     out |= _capped([{"cell_id": c} for c in cells], scope.limits, "affected_cells")
     return out
@@ -337,7 +351,6 @@ _CHANGES = (
     "WHERE replay_run_id = %s AND site_id = ANY(%s) AND applied_at BETWEEN %s AND %s "
     "ORDER BY applied_at, change_id, site_id"
 )
-_PARENTS = "SELECT parent_id FROM topology_nodes WHERE node_id = ANY(%s)"
 
 
 def list_change_events(scope: Scope, p: ChangeParams) -> dict[str, Any]:
@@ -346,10 +359,30 @@ def list_change_events(scope: Scope, p: ChangeParams) -> dict[str, Any]:
     _require_span(p, scope.limits)
     _require_nodes(scope.conn, p.node_ids, scope.limits)
     cells = [n for n in p.node_ids if DOMAIN.entity(CELL).matches(n)]
-    sites = {s for under in under(scope.conn, p.node_ids, SITE).values() for s in under}
-    sites |= {r[0] for r in scope.conn.execute(_PARENTS, (cells,)).fetchall()}
+    sites = {s for found in under(scope.conn, p.node_ids, SITE).values() for s in found}
+    sites |= parents(scope.conn, cells)
     rows = dict_rows(scope.conn, _CHANGES, (scope.run, sorted(sites), p.start, p.end))
     return _capped(rows, scope.limits, "change_events")
+
+
+def signature_checks(candidates: Sequence[dict[str, Any]], fault_type: str) -> list[dict[str, Any]]:
+    """`fault_type`'s signature on each stored root candidate (`incidents.root_candidates`) at one
+    of its root levels: a match in [0, 1], met if above 0. ToolError if the candidates were ranked
+    before signature checks were stored."""
+    fault, checks = DOMAIN.fault(fault_type), []
+    for c in candidates:
+        if "matches" not in c:
+            raise ToolError(
+                "this incident was ranked before signature checks were stored: none to read for "
+                "any fault type; do not call check_signature on it again"
+            )
+        level = DOMAIN.topology_type_of(c["node_id"])
+        if level is not None and level.name in fault.root_levels:
+            match = round(c["matches"].get(fault_type, 0.0), 4)
+            checks.append(
+                {"node_id": c["node_id"], "level": level.name, "match": match, "met": match > 0}
+            )
+    return checks
 
 
 def check_signature(scope: Scope, p: SignatureParams) -> dict[str, Any]:
@@ -357,26 +390,12 @@ def check_signature(scope: Scope, p: SignatureParams) -> dict[str, Any]:
     its root levels, as the correlator ranked them: a match in [0, 1] ("at least" thresholds met
     or not, the onset spread graded); met if above 0. Cite the incident ID for these checks."""
     inc = incident_record(scope, p.incident_id)
-    sig, fault = load_signatures()[p.fault_type], DOMAIN.fault(p.fault_type)
-    checks = []
-    for c in inc["root_candidates"]:
-        if "matches" not in c:
-            raise ToolError(
-                f"{p.incident_id} was ranked before signature checks were stored: none to read "
-                "for any fault type; do not call check_signature on it again"
-            )
-        level = DOMAIN.topology_type_of(c["node_id"])
-        if level is not None and level.name in fault.root_levels:
-            match = round(c["matches"].get(p.fault_type, 0.0), 4)
-            checks.append(
-                {"node_id": c["node_id"], "level": level.name, "match": match, "met": match > 0}
-            )
+    sig = load_signatures()[p.fault_type]
+    checks = signature_checks(inc["root_candidates"], p.fault_type)
     return {
         "fault_type": p.fault_type,
-        "description": sig.description,
         "predicate": str(sig.predicate),
         "thresholds": sig.thresholds,
-        "root_levels": list(fault.root_levels),
         "checks": checks,
         "supported": any(c["met"] for c in checks),
         "citation": p.incident_id,
@@ -433,19 +452,21 @@ TOOLS = {
 
 def call(scope: Scope, name: str, arguments: dict[str, Any]) -> Observation:
     """Run tool `name` on `arguments` (the model's). An unknown tool (any action included: there
-    are none), rejected parameters or a failed query give an `Observation` with an error."""
+    are none), rejected parameters, a time range out of bounds or a failed query give an
+    `Observation` with an error."""
     tool = TOOLS.get(name)
     if tool is None:
         return Observation(name, arguments, error=f"no tool {name!r}; tools: {list(TOOLS)}")
     try:
         params = tool.params.model_validate(arguments)
     except ValidationError as exc:
-        reasons = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())
-        return Observation(name, arguments, error=f"rejected parameters: {reasons}")
+        return Observation(name, arguments, error=f"rejected parameters: {validation_reasons(exc)}")
     shown = params.model_dump(mode="json")
     try:
         return Observation(name, shown, result=tool.run(scope, params))
     except ToolError as exc:
         return Observation(name, shown, error=str(exc))
+    except OverflowError:  # date arithmetic on a valid but extreme time range
+        return Observation(name, shown, error="the time range is out of bounds")
     except psycopg.Error as exc:
         return Observation(name, shown, error=f"query failed ({type(exc).__name__})")

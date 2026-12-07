@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -181,8 +181,32 @@ def world(**over: Any) -> Answers:
         "FROM incidents i": [incident_row(root_candidates=candidates)],
         "SELECT root, node_id FROM down": [{"root": CELL, "node_id": CELL}],
         "SELECT node_id FROM topology_nodes": [{"node_id": n} for n in (CORE, AGG, SITE, CELL)],
-        "SELECT DISTINCT parent_id": [{"parent_id": SITE}],
+        "SELECT parent_id": [{"parent_id": SITE}],
         "FROM alarms": [{"alarm_id": ALARM, "interval_start": at(10)}],
         "FROM change_events": [{"change_id": CHANGE, "site_id": SITE, "applied_at": at(-5)}],
     }
     return answers | over
+
+
+class FakeWriter:
+    """An `agent_writer` connection: records each insert (table, values)."""
+
+    def __init__(self) -> None:
+        self.inserted: list[tuple[str, list[Any]]] = []
+        self.transactions = 0
+
+    def transaction(self) -> Any:
+        self.transactions += 1
+        return nullcontext()
+
+    def execute(self, query: Any, params: list[Any]) -> None:
+        self.inserted.append((query.as_string().split('"')[1], params))
+
+
+# The agent switched on (guardrail C2), with a fake key.
+AGENT_ON = {
+    "AGENT_ENABLED": "true",
+    "LLM_PROVIDER": "groq",
+    "LLM_MODEL": "m",
+    "LLM_API_KEY": "fake-key",
+}

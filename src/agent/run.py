@@ -156,7 +156,7 @@ class _Investigation:
                 error=obs.error,
             )
             self.messages.append(
-                {"role": "tool", "tool_call_id": c.call_id, "content": json.dumps(obs.as_json())}
+                {"role": "tool", "tool_call_id": c.call_id, "content": obs.content()}
             )
         return True
 

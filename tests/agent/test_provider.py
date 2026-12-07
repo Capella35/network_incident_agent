@@ -4,14 +4,27 @@ per-run caps, the per-minute limiter, and refusals that are never retried."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import groq
 import httpx
+import openai
 import pytest
 
 from agent.config import AgentConfig, LlmSettings, load_config
-from agent.provider import CallFailed, GroqProvider, Llm, ProviderError, Retryable
+from agent.provider import (
+    CallFailed,
+    GroqProvider,
+    Llm,
+    OpenAIProvider,
+    ProviderError,
+    Retryable,
+    ToolCall,
+    _responses_input,
+    _responses_tools,
+    provider_for,
+)
 from tests.agent.conftest import FakeClock, ScriptedProvider, text_reply
 
 PRIMARY, FALLBACK = "model-a", "model-b"
@@ -124,10 +137,15 @@ def test_the_limiter_waits_when_the_minutes_tokens_are_spent() -> None:
     assert clock.pauses == [60.0]
 
 
-def _status_error(cls: type[groq.APIStatusError], status: int, headers: dict[str, str]) -> Any:
+def _status_error(
+    cls: type[groq.APIStatusError], status: int, headers: dict[str, str], body: object = None
+) -> Any:
     request = httpx.Request("POST", "https://api.groq.test/v1/chat/completions")
     response = httpx.Response(status, headers=headers, request=request)
-    return cls("refused, key fake-key", response=response, body=None)
+    return cls("refused, key fake-key", response=response, body=body)
+
+
+TOOL_USE_FAILED = {"error": {"code": "tool_use_failed", "message": "bad call"}}
 
 
 @pytest.mark.parametrize(
@@ -136,6 +154,8 @@ def _status_error(cls: type[groq.APIStatusError], status: int, headers: dict[str
         (_status_error(groq.RateLimitError, 429, {"retry-after": "7"}), Retryable, "rate limited"),
         (_status_error(groq.InternalServerError, 503, {}), Retryable, "unavailable"),
         (_status_error(groq.AuthenticationError, 401, {}), ProviderError, "(401)"),
+        (_status_error(groq.BadRequestError, 400, {}, TOOL_USE_FAILED), Retryable, "malformed"),
+        (_status_error(groq.BadRequestError, 400, {}), ProviderError, "(400)"),
     ],
 )
 def test_groq_errors_map_to_retryable_or_refused_without_their_message(
@@ -167,3 +187,85 @@ def test_a_long_retry_after_still_switches_to_the_fallback() -> None:
     )
     reply, _ = wrapper.complete([], [])
     assert reply.text == "ok" and provider.models == [PRIMARY, FALLBACK]
+
+
+# --- OpenAI (Responses API) -----------------------------------------------------------------
+
+CHAT = [
+    {"role": "system", "content": "card"},
+    {"role": "user", "content": "why?"},
+    {"role": "assistant", "content": "", "tool_calls": [
+        {"id": "c1", "type": "function", "function": {"name": "get_incident", "arguments": "{}"}},
+    ]},
+    {"role": "tool", "tool_call_id": "c1", "content": "{\"x\":1}"},
+    {"role": "user", "content": "fix it"},
+]  # fmt: skip
+SPEC = [{"type": "function", "function": {"name": "t", "description": "d", "parameters": {}}}]
+
+
+def test_the_loops_messages_become_responses_input() -> None:
+    instructions, items = _responses_input(CHAT)
+    assert instructions == "card"
+    assert items == [
+        {"role": "user", "content": "why?"},
+        {"type": "function_call", "call_id": "c1", "name": "get_incident", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "c1", "output": "{\"x\":1}"},
+        {"role": "user", "content": "fix it"},
+    ]  # fmt: skip
+    assert _responses_tools(SPEC) == [
+        {"type": "function", "name": "t", "description": "d", "parameters": {}, "strict": False}
+    ]
+
+
+def test_an_openai_reply_has_its_tool_calls_text_and_tokens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider, sent = OpenAIProvider("fake-key"), {}
+    call = SimpleNamespace(type="function_call", call_id="c2", name="list_alarms", arguments="{}")
+    resp = SimpleNamespace(output=[SimpleNamespace(type="reasoning"), call], output_text="",
+                           usage=SimpleNamespace(input_tokens=11, output_tokens=3))  # fmt: skip
+
+    def create(**kw: Any) -> Any:
+        sent.update(kw)
+        return resp
+
+    monkeypatch.setattr(provider._client.responses, "create", create)
+    reply = provider.complete("m", CHAT, SPEC)
+    assert reply.tool_calls == (ToolCall("c2", "list_alarms", "{}"),) and reply.text is None
+    assert (reply.tokens_in, reply.tokens_out) == (11, 3)
+    assert sent["store"] is False and sent["parallel_tool_calls"] is False  # nothing kept there
+
+
+def _openai_error(cls: type[openai.APIStatusError], status: int, body: object = None) -> Any:
+    request = httpx.Request("POST", "https://api.openai.test/v1/responses")
+    response = httpx.Response(status, request=request)
+    return cls("refused, key fake-key", response=response, body=body)
+
+
+@pytest.mark.parametrize(
+    ("error", "expected", "text"),
+    [
+        (_openai_error(openai.RateLimitError, 429), Retryable, "rate limited"),
+        (_openai_error(openai.RateLimitError, 429, {"error": {"code": "insufficient_quota"}}),
+         ProviderError, "out of credit"),
+        (_openai_error(openai.InternalServerError, 500), Retryable, "unavailable"),
+        (_openai_error(openai.AuthenticationError, 401), ProviderError, "(401)"),
+    ],
+)  # fmt: skip
+def test_openai_errors_map_and_spent_credit_is_never_retried(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, expected: type[Exception], text: str
+) -> None:
+    provider = OpenAIProvider("fake-key")
+
+    def boom(**_: Any) -> Any:
+        raise error
+
+    monkeypatch.setattr(provider._client.responses, "create", boom)
+    with pytest.raises(expected) as raised:
+        provider.complete("m", [], [])
+    assert text in str(raised.value) and "fake-key" not in str(raised.value)  # P6
+
+
+def test_provider_for_picks_the_configured_provider() -> None:
+    assert isinstance(provider_for(LlmSettings("openai", "m", None, "k")), OpenAIProvider)
+    assert isinstance(provider_for(LlmSettings("groq", "m", None, "k")), GroqProvider)

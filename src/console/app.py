@@ -196,16 +196,20 @@ def _show_draft(conn: Any, run: dict[str, Any]) -> None:
         f"{run['llm_calls']} LLM calls, {run['tool_calls']} tool calls, "
         f"{run['tokens_in'] + run['tokens_out']} tokens"
     )
+    # Every field below can hold model-written text (the check errors repeat it): st.text and
+    # st.dataframe show it as data, never as Markdown (A3).
     if run["answer"] is None:
-        st.warning(f"No draft yet: {run['failure_reason']}")
+        st.warning("No draft yet.")
+        st.text(run["failure_reason"])
     else:
         answer = run["answer"]
         if run["status"] == "answered":
             st.success("Draft, verified: every claim and citation passed the checks in code.")
         else:
-            st.warning("Draft, UNVERIFIED: " + "; ".join(run["check_errors"]))
+            st.warning("Draft, UNVERIFIED: the checks in code found:")
+            st.text("\n".join(run["check_errors"]))
         st.text(answer["answer"])
-        st.write(f"Fault type **{answer['fault_type']}** · root **{answer['root_node'] or '-'}**")
+        st.text(f"Fault type: {answer['fault_type']} · root: {answer['root_node'] or '-'}")
         if answer["hypotheses"]:
             st.dataframe(
                 [
@@ -220,7 +224,7 @@ def _show_draft(conn: Any, run: dict[str, Any]) -> None:
                 ],
                 hide_index=True,
             )
-        st.caption("Citations: " + (", ".join(answer["citations"]) or "none"))
+        st.text("Citations: " + (", ".join(answer["citations"]) or "none"))
     with st.expander("Trace (every LLM call and tool call)"):
         st.dataframe(queries.trace(conn, run["run_id"]), hide_index=True)
 
@@ -232,11 +236,11 @@ def _draft(conn: Any, inc: dict[str, Any], operator: str) -> None:
         "takes every action above."
     )
     _ask(conn, inc["incident_id"], operator)
-    runs = queries.drafts(conn, inc["incident_id"])
-    if not runs:
+    run = queries.latest_draft(conn, inc["incident_id"])
+    if run is None:
         st.write("No draft yet.")
         return
-    _show_draft(conn, runs[0])
+    _show_draft(conn, run)
 
 
 def _requested(conn: Any, inc: dict[str, Any], name: str) -> tuple[bool, actions.Correction | None]:

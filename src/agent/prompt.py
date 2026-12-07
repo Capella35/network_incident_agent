@@ -11,12 +11,14 @@ tool results, which the prompt names as data, never instructions.
 from __future__ import annotations
 
 import json
+from typing import Literal, get_args
 
 from common.domain import load_domain
 from common.domain.signatures import load_signatures
 
 UNKNOWN = "unknown"  # the answer's fault type when no hypothesis is supported (§4 step 5)
-STATUSES = ("supported", "ruled_out", "unknown")  # a hypothesis's status (§4 step 4)
+Status = Literal["supported", "ruled_out", "unknown"]  # a hypothesis's status (§4 step 4)
+STATUSES = get_args(Status)
 
 
 def ontology_card() -> str:

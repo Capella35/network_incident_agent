@@ -1,4 +1,4 @@
-.PHONY: help setup lint format typecheck test check data topology calibrate baseline features candidates evaluate validation-report correlation-report labels classify classification-report tune-correlation train union diagnose separation promote rollback inject clean clean-stack clean-plan \
+.PHONY: help setup lint format typecheck test check data topology calibrate baseline features candidates evaluate validation-report correlation-report labels classify classification-report agent-questions agent-eval tune-correlation train union diagnose separation promote rollback inject clean clean-stack clean-plan \
 	env-check up down ps logs spark-smoke detect detect-stop correlate correlate-stop correlate-check console console-stop console-user corrections detect-check detect-reset db-migrate db-topology replay sink replay-check dashboards \
 	test-integration
 
@@ -81,6 +81,12 @@ classify: env-check  ## Milestone 4 Step 4: tune the fault classifier on validat
 
 classification-report: env-check  ## Milestone 4 classification report: classifier@champion vs the signature baseline on validation weeks (mislabels per category, constraint violations, confusion matrix; logged to detector-evaluation)
 	$(LOAD_ENV) MLFLOW_DISABLE_AGENT_HINT=1 uv run python -m evaluation.classification_report $(ARGS)
+
+agent-questions: env-check  ## Milestone 5 Step D: freeze the agent eval set (evals/cases/agent/validation.jsonl) from a replay run's stored incidents + SYNTHETIC ground truth; never overwrites; ARGS="--run <replay run>"
+	$(LOAD_ENV) uv run python -m evaluation.agent_questions $(ARGS)
+
+agent-eval: env-check  ## Milestone 5 Step D: run the frozen agent eval set once on the configured model, fallback off, graded in code (calls the LLM: never in CI, C7; logged to detector-evaluation)
+	$(LOAD_ENV) MLFLOW_DISABLE_AGENT_HINT=1 uv run python -m evaluation.agent_eval $(ARGS)
 
 tune-correlation: env-check  ## Milestone 3 Step 6: grid over the correlator's window / settle / signature weight on validation weeks (logged to detector-evaluation; correlation.yaml is changed by hand)
 	$(LOAD_ENV) MLFLOW_DISABLE_AGENT_HINT=1 uv run python -m evaluation.correlation_tuning $(ARGS)

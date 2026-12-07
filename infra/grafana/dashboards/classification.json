@@ -1,5 +1,5 @@
 {
-  "description": "The classifier's labels on one run's incidents and what operators did with them. Opens on the validation weeks (data time): pick the time range of another run. Labels from the registered classifier on detector incidents; on injected replays the faults and field reports are SYNTHETIC. Human status, corrections and the audit trail are written only by the console, by a logged-in operator.",
+  "description": "The classifier's labels on one run's incidents, what operators did with them, and the ops agent's use. Opens on the validation weeks (data time): pick the time range of another run. Labels from the registered classifier on detector incidents; on injected replays the faults and field reports are SYNTHETIC. Human status, corrections and the audit trail are written only by the console, by a logged-in operator.",
   "editable": false,
   "graphTooltip": 1,
   "panels": [
@@ -207,6 +207,47 @@
       ],
       "title": "Human actions (audit trail, wall clock)",
       "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "netops-postgres"
+      },
+      "description": "Every agent run (console drafts and `make agent-eval`), by UTC day; the trace of each is in `agent_steps`. Drafts only: the agent never changes an incident.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 25
+      },
+      "id": 6,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "netops-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT started_at::date AS day, count(*) AS runs,\n  count(*) FILTER (WHERE status = 'answered') AS answered,\n  count(*) FILTER (WHERE status = 'unverified') AS unverified,\n  count(*) FILTER (WHERE status = 'failed') AS failed,\n  sum(llm_calls) AS llm_calls, sum(tool_calls) AS tool_calls,\n  sum(tokens_in + tokens_out) AS tokens\nFROM agent_runs\nGROUP BY 1 ORDER BY 1 DESC LIMIT 30",
+          "refId": "A"
+        }
+      ],
+      "title": "Ops agent: runs, LLM calls and tokens per day (wall clock)",
+      "type": "table"
     }
   ],
   "refresh": "1m",
@@ -250,7 +291,7 @@
     "to": "2013-12-15T23:00:00.000Z"
   },
   "timezone": "utc",
-  "title": "Classification and human actions (milestone 4)",
+  "title": "Classification, human actions and the ops agent (milestones 4-5)",
   "uid": "netops-classification",
   "version": 1
 }

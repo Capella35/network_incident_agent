@@ -13,6 +13,7 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
+from functools import cache
 from pathlib import Path
 
 from pydantic import Field, PositiveFloat, PositiveInt
@@ -20,7 +21,7 @@ from pydantic import Field, PositiveFloat, PositiveInt
 from common.domain.loader import FrozenModel, read_config
 
 CONFIG = Path(__file__).with_name("agent.yaml")
-PROVIDERS = frozenset({"groq"})  # the implementations `agent` has
+PROVIDERS = frozenset({"groq", "openai"})  # the implementations `agent` has (`provider_for`)
 
 
 class Caps(FrozenModel):
@@ -53,13 +54,15 @@ class ToolLimits(FrozenModel):
 
 
 class AgentConfig(FrozenModel):
-    fallback_model: str | None
+    fallback_models: dict[str, str]  # provider -> its fallback model (none if absent)
     caps: Caps
     rate_limit: RateLimit
     tools: ToolLimits
 
 
+@cache
 def load_config(path: Path = CONFIG) -> AgentConfig:
+    """`agent.yaml`, read once per process (the console calls it on every page run)."""
     return read_config(AgentConfig, path)
 
 
@@ -90,4 +93,4 @@ def llm_settings(cfg: AgentConfig, env: Mapping[str, str] | None = None) -> LlmS
     provider = env.get("LLM_PROVIDER", "")
     if provider not in PROVIDERS:
         raise AgentDisabled(f"LLM_PROVIDER must be one of {sorted(PROVIDERS)}")
-    return LlmSettings(provider, model, cfg.fallback_model, key)
+    return LlmSettings(provider, model, cfg.fallback_models.get(provider), key)

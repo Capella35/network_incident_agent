@@ -9,7 +9,7 @@ M3 correlation report runs it: the registered champion detector scores them
 (`correlation.pipeline`), and each incident gets its feature row (`classification.features`,
 which never sees ground truth).
 Only here is the label joined (Rule 6): the type of the fault the incident is graded against
-(`correlation_report.graded_fault`, the M2 matching rule), or the "nothing wrong" fault type
+(`metrics.graded_fault`, the M2 matching rule), or the "nothing wrong" fault type
 for a false incident. Training uses the training weeks (the detector and baseline stay fitted
 on the clean ones); tuning and the report use the validation weeks. Never the test weeks
 (Rule 7). The CLI prints the class counts, and how often false and real incidents get a field
@@ -35,7 +35,7 @@ from common import alarms, process, splits
 from common.domain import load_domain
 from correlation.group import Incident
 from correlation.pipeline import correlate
-from evaluation import correlation_report, ground_truth, validation_report
+from evaluation import correlation_report, ground_truth, metrics, validation_report
 from evaluation.ground_truth import Fault
 from models import cli, detectors, tracking, tune
 from producer import data_prep
@@ -57,10 +57,10 @@ class Labeled:
 
 def label_of(incident: Incident, faults: Sequence[Fault]) -> str:
     """The graded fault's type, or the domain's `no_fault()` if `incident` matches none."""
-    found = correlation_report.matched_faults(incident, faults)
+    found = metrics.matched_faults(incident, faults)
     if not found:
         return load_domain().no_fault()
-    return correlation_report.graded_fault(incident, found).fault_type
+    return metrics.graded_fault(incident, found).fault_type
 
 
 @dataclass(frozen=True)
