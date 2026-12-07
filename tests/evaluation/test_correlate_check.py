@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -128,3 +130,33 @@ def test_a_missing_or_other_correlator_version_is_refused(
 
 def test_no_alarms_correlate_to_no_incidents() -> None:
     assert cc.offline_incidents(Path("no-data"), date(2013, 12, 3), [], None, None) == {}  # type: ignore[arg-type]
+
+
+def test_final_eval_reaches_the_replay_and_the_offline_side(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, object] = {}
+
+    class Settings:
+        def connect(self) -> Any:
+            return nullcontext(FakeConn(None))
+
+    def replay_day(*_a: object, final_eval: bool, **_k: object) -> str:
+        seen["replay"] = final_eval
+        return "correlate-check-2013-12-16-abc"
+
+    def offline(*_a: object, final_eval: bool) -> dict[str, cc.Incident]:
+        seen["offline"] = final_eval
+        return {}
+
+    monkeypatch.setattr(cc.DbSettings, "from_env", lambda _role: Settings())
+    monkeypatch.setattr(cc, "require_running", lambda *_a: None)
+    monkeypatch.setattr(cc.detect_check, "replay_day", replay_day)
+    monkeypatch.setattr(cc, "wait_for_correlator", lambda *_a: 0)
+    monkeypatch.setattr(cc.PgStore, "alarms", lambda _self, _run: [])
+    monkeypatch.setattr(cc, "offline_incidents", offline)
+    day = date(2013, 12, 16)
+    spec: Any = SimpleNamespace(config=None)
+    r = cc.run_check(Path(), Path(), day, spec, load=None, timeout_s=0, final_eval=True)  # type: ignore[arg-type]
+    assert seen == {"replay": True, "offline": True}
+    assert cc.render(r).startswith("# Correlator parity check: 2013-12-16 (test, SYNTHETIC")

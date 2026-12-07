@@ -1,4 +1,4 @@
-.PHONY: help setup lint format typecheck test check data topology calibrate baseline features candidates evaluate validation-report correlation-report labels classify classification-report final-eval agent-questions agent-eval tune-correlation train union diagnose separation promote rollback inject clean clean-stack clean-plan \
+.PHONY: help setup lint format typecheck test check data topology calibrate baseline features candidates evaluate validation-report correlation-report labels classify classification-report final-eval agent-questions agent-eval demo tune-correlation train union diagnose separation promote rollback inject clean clean-stack clean-plan \
 	env-check up down ps logs spark-smoke detect detect-stop correlate correlate-stop correlate-check console console-stop console-user corrections detect-check detect-reset db-migrate db-topology replay sink replay-check dashboards \
 	test-integration
 
@@ -185,6 +185,29 @@ replay-check: env-check  ## Milestone 1 Definition of done: replay twice, compar
 
 dashboards:  ## Regenerate Grafana dashboards from kpis.yaml -> infra/grafana/dashboards/
 	uv run python -m common.grafana
+
+# Milestone 6: the demo, one command. A validation day (never a test day, Rule 7) whose
+# SYNTHETIC faults the parity check has passed on (M3-M4); the check replays it after its clean
+# history, waits for the detector and the correlator, and proves streamed == offline. The sink
+# runs beside it: the correlator reads its evidence from what the sink writes (telemetry_raw),
+# so it is stopped (SIGTERM: it finishes its batch) only once the check is done; its idle exit
+# is a backstop if the check never starts.
+DEMO_DAY := 2013-12-03
+demo: env-check  ## Milestone 6: stack up -> migrations, topology, dashboards -> detector, correlator, console -> a fault-injected validation day replayed (correlate-check, the sink beside it) -> console + Grafana URLs. Needs processed data and the champions in MLflow; safe to rerun (each run is a new replay)
+	$(MAKE) up
+	$(MAKE) db-migrate
+	$(MAKE) db-topology
+	$(MAKE) dashboards
+	$(MAKE) detect
+	$(MAKE) correlate
+	$(MAKE) console
+	@$(LOAD_ENV) uv run python -m producer.sink --idle-exit 900 & sink=$$!; \
+	trap 'kill $$sink 2>/dev/null; wait $$sink' EXIT; \
+	$(MAKE) correlate-check ARGS="--day $(DEMO_DAY)"
+	@echo "Demo ready (SYNTHETIC faults, topology and reports on $(DEMO_DAY)):"
+	@echo "  console  http://127.0.0.1:8501   (an operator from CONSOLE_OPERATORS)"
+	@echo "  Grafana  http://127.0.0.1:3000"
+	@echo "  MLflow   http://127.0.0.1:5001"
 
 test-integration: env-check  ## Integration tests against the running stack (not in CI)
 	@$(LOAD_ENV) uv run pytest -m integration -p no:cacheprovider

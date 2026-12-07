@@ -2,21 +2,25 @@
 specs/09-evals.md "Agent eval design"; guardrail C7).
 
     make agent-eval
+    make agent-eval ARGS="--cases evals/cases/agent/test.jsonl --final-eval"   # M6, once
 
-Each investigation of `evals/cases/agent/validation.jsonl` (`agent_questions`) is one agent run
-through the console's own core (`agent.service.investigate_and_store`: same tools, prompt, caps,
-answer check and storage), asked by `service.EVAL_OPERATOR` (the console never shows these runs
-as drafts) on the configured model with the **fallback off** (C7: one model is measured). Runs
-are `PAUSE_S` apart, so one run's per-minute tokens are spent before the next starts (each run
-has its own limiter, C5). Never in CI: it calls the LLM (C7). Refused if the ground truth
-changed since the set was frozen.
+Each investigation of a frozen set (`agent_questions`; default the validation set), in its
+incident's replay run, is one agent run through the console's own core
+(`agent.service.investigate_and_store`: same tools, prompt, caps, answer check and storage), asked
+by `service.EVAL_OPERATOR` (the console never shows these runs as drafts) on the configured model
+with the **fallback off** (C7: one model is measured). Runs are `PAUSE_S` apart, so one run's per-
+minute tokens are spent before the next starts (each run has its own limiter, C5). Never in CI: it
+calls the LLM (C7). Refused if the ground truth changed since the set was frozen; a test-week set
+only with `--final-eval` (Rule 7, exit 2).
 
 Grading is exact and deterministic (no LLM judge): IDs and enums match or not, a change-event
-question compares the cited change event IDs with the expected set. A failed run gets every one
-of its questions wrong. Also reported, not bars: the unverified rate (runs whose answer failed
-the code check after the retry) and the hallucinated-entity rate (answers citing an ID that does
-not exist). One MLflow run in `detector-evaluation` (`report.md`, `cases.csv`). The incidents and
-faults are SYNTHETIC, on validation days: the honest numbers come at M6.
+question compares the cited change event IDs with the expected set, leaving out the change events
+after onset that a set lists (`after_onset_ids`: the test set on, M6; the validation set has none
+and is graded as recorded). A failed run gets every one of its questions wrong. Also reported, not
+bars: the unverified rate (runs whose answer failed the code check after the retry) and the
+hallucinated-entity rate (answers citing an ID that does not exist). One MLflow run in
+`detector-evaluation` (`report.md`, `cases.csv`), tagged with the set's split. The incidents and
+faults are SYNTHETIC; validation numbers are optimistic.
 """
 
 from __future__ import annotations
@@ -78,7 +82,8 @@ _GRADERS: dict[str, Callable[[dict[str, Any], Answer], bool]] = {
     aq.ROOT_NODE: lambda exp, a: a.root_node == exp["root_node"],
     aq.TEAM: lambda exp, a: _team(a.fault_type) == exp["team"],
     aq.CHANGE_BEFORE: lambda exp, a: (
-        {i for i in a.cited() if _CHANGE.matches(i)} == set(exp["change_ids"])
+        {i for i in a.cited() if _CHANGE.matches(i)} - set(exp.get("after_onset_ids", ()))
+        == set(exp["change_ids"])
     ),
     aq.NEGATIVE: _negative,
     aq.NO_FAULT: lambda _, a: a.fault_type in (DOMAIN.no_fault(), UNKNOWN),
@@ -154,6 +159,7 @@ class Investigation:
 
     key: str
     incident_id: str
+    run: str  # the incident's replay run
     question: str
     report: str | None
 
@@ -165,8 +171,10 @@ def investigations(cases: Sequence[Case]) -> list[Investigation]:
     for k in keys:
         mine = [c for c in cases if c.investigation == k]
         report_text = next((c.report for c in mine if c.report is not None), None)
+        first = mine[0]
+        question = " ".join(c.question for c in mine)
         out.append(
-            Investigation(k, mine[0].incident_id, " ".join(c.question for c in mine), report_text)
+            Investigation(k, first.incident_id, first.source["replay_run"], question, report_text)
         )
     return out
 
@@ -198,10 +206,18 @@ _EXISTING = (
 )
 
 
-def existing_ids(conn: Any, run: str, records: dict[str, RunRecord]) -> set[str]:
+def existing_ids(conn: Any, run: str, records: Sequence[RunRecord]) -> set[str]:
     """Of the IDs the answers name, those in the topology or the replay run."""
-    ids = sorted({i for r in records.values() if (a := answer_of(r)) for i in named(a)})
+    ids = sorted({i for r in records if (a := answer_of(r)) for i in named(a)})
     return {row[0] for row in conn.execute(_EXISTING, {"ids": ids, "run": run}).fetchall()}
+
+
+def existing_in_runs(
+    conn: Any, todo: Sequence[Investigation], records: dict[str, RunRecord]
+) -> set[str]:
+    """`existing_ids` of each investigation's answer in its own replay run."""
+    runs = {inv.run: [records[i.key] for i in todo if i.run == inv.run] for inv in todo}
+    return {i for run, mine in runs.items() for i in existing_ids(conn, run, mine)}
 
 
 # --- Report --------------------------------------------------------------------------------
@@ -220,12 +236,12 @@ def render(s: Score, provenance: dict[str, str]) -> str:
     m, n = metrics(s), len(s.graded)
     kinds = Counter(g.case.kind for g in s.graded)
     lines = [
-        "# Agent eval (validation, SYNTHETIC incidents and faults)",
+        f"# Agent eval ({provenance.get('Split', 'validation')}, SYNTHETIC incidents and faults)",
         "",
         *(f"- {k}: {v}" for k, v in provenance.items()),
         "",
         f"**Score: {s.right}/{n} = {s.share:.1%}** (bar ≥ {BAR:.0%}; "
-        f"{'met' if s.share >= BAR else 'not met'}; optimistic until the test weeks at M6)",
+        f"{'met' if s.share >= BAR else 'not met'})",
         "",
         "| Kind | Right | Questions |",
         "|---|---:|---:|",
@@ -279,24 +295,32 @@ def metrics(s: Score) -> dict[str, float]:
 # --- CLI -----------------------------------------------------------------------------------
 
 
-def _frozen(cases: Sequence[Case], data_dir: Path) -> str:
-    """The set's replay run; ValueError if empty, mixed, or the ground truth changed since."""
-    sources = {tuple(sorted(c.source.items())) for c in cases}
+def _frozen(cases: Sequence[Case], data_dir: Path, *, final_eval: bool) -> splits.Split:
+    """The set's split (a set frozen without one: validation). ValueError if empty, from mixed
+    sources (its incidents' replay runs aside), or the ground truth changed since; RefusedError
+    for a test-week set without `final_eval` (Rule 7)."""
+    sources = {tuple(sorted((k, v) for k, v in c.source.items() if k != "replay_run"))
+               for c in cases}  # fmt: skip
     if len(sources) != 1:
         raise ValueError(f"{len(sources)} sources in the case set: expected one")
     source = dict(sources.pop())
-    now = ground_truth.fingerprint(data_dir, splits.Split.VALIDATION)
+    split = splits.Split(source.get("split", splits.Split.VALIDATION))
+    if split is splits.Split.TEST and not final_eval:
+        raise cli.RefusedError("a test-week set runs only with --final-eval (Rule 7)")
+    now = ground_truth.fingerprint(data_dir, split)
     if source["fault_schedule"] != now:
         raise ValueError(f"set frozen on fault schedule {source['fault_schedule']}, now {now}")
-    return source["replay_run"]
+    return split
 
 
-def _require_run(conn: Any, todo: Sequence[Investigation], run: str) -> None:
-    """Before any LLM call: every incident is stored, in the set's replay run. LookupError if
+def _require_run(conn: Any, todo: Sequence[Investigation]) -> None:
+    """Before any LLM call: every incident is stored, in its case's replay run. LookupError if
     not (the run was cleaned or replayed again: freeze a new set, with a reason)."""
-    for inc in dict.fromkeys(i.incident_id for i in todo):
-        if (found := service.run_of(conn, inc)) != run:
-            raise LookupError(f"{inc} is in replay run {found}, not the set's {run}")
+    for inv in todo:
+        if (found := service.run_of(conn, inv.incident_id)) != inv.run:
+            raise LookupError(
+                f"{inv.incident_id} is in replay run {found}, not the set's {inv.run}"
+            )
 
 
 def eval_settings(env: Mapping[str, str] | None = None) -> LlmSettings:
@@ -304,11 +328,11 @@ def eval_settings(env: Mapping[str, str] | None = None) -> LlmSettings:
     return replace(llm_settings(load_config(), env), fallback_model=None)
 
 
-def evaluate(cases_path: Path, data_dir: Path) -> str:
+def evaluate(cases_path: Path, data_dir: Path, *, final_eval: bool = False) -> str:
     """Run, grade and log the frozen set; returns the report. Raises `AgentDisabled`, the
-    `RUN_ERRORS`, or a database error."""
+    `RUN_ERRORS`, `RefusedError` (`_frozen`), or a database error."""
     cases = aq.read(cases_path)
-    run = _frozen(cases, data_dir)
+    split = _frozen(cases, data_dir, final_eval=final_eval)
     cfg, settings = load_config(), eval_settings()
     provider = provider_for(settings)
     todo = investigations(cases)
@@ -317,25 +341,27 @@ def evaluate(cases_path: Path, data_dir: Path) -> str:
         DbSettings.from_env(Role.AGENT_WRITER).connect() as writer,
     ):
         conn.autocommit = True  # reads only: one failed query must not abort the later ones
-        _require_run(conn, todo, run)
+        _require_run(conn, todo)
 
         def ask(inv: Investigation) -> RunRecord:
             reports = {inv.incident_id: inv.report} if inv.report is not None else {}
-            scope = Scope(conn, run, cfg.tools, reports)
+            scope = Scope(conn, inv.run, cfg.tools, reports)
             q = Question(inv.incident_id, inv.question, service.EVAL_OPERATOR)
             return service.investigate_and_store(scope, Llm(provider, settings, cfg), q, writer)
 
         records = run_all(todo, ask)
-        s = score(cases, records, existing_ids(conn, run, records))
+        s = score(cases, records, existing_in_runs(conn, todo, records))
     model, code = ", ".join(sorted({r.model for r in s.runs})), tracking.code_version()
     digest = hashlib.sha256(cases_path.read_bytes()).hexdigest()[:8]
-    provenance = {"Case set": f"{cases_path} ({digest})", "Replay run": run, "Model": model,
-                  "Fallback": "off (C7)", "Code": code}  # fmt: skip
+    runs = ", ".join(dict.fromkeys(inv.run for inv in todo))
+    provenance = {"Split": str(split), "Case set": f"{cases_path} ({digest})",
+                  "Replay runs": runs, "Model": model, "Fallback": "off (C7)",
+                  "Code": code}  # fmt: skip
     md = render(s, provenance)
     with tracking.start_run(report.EXPERIMENT, run_name=ROLE):
-        mlflow.set_tags({"role": ROLE, "split": str(splits.Split.VALIDATION),
-                         "synthetic_faults": "yes", "model": model, "case_set": digest,
-                         "replay_run": run, "code_version": code})  # fmt: skip
+        mlflow.set_tags({"role": ROLE, "split": str(split), "synthetic_faults": "yes",
+                         "model": model, "case_set": digest, "replay_run": runs,
+                         "code_version": code})  # fmt: skip
         mlflow.log_metrics(metrics(s))
         mlflow.log_text(md, "report.md")
         mlflow.log_text(cases_csv(s), "cases.csv")
@@ -346,10 +372,14 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("--cases", type=Path, default=aq.CASES)
     ap.add_argument("--data-dir", type=Path, default=Path("data"))
+    ap.add_argument("--final-eval", action="store_true", help="allow a test-week set (Rule 7)")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     try:
-        md = evaluate(args.cases, args.data_dir)
+        md = evaluate(args.cases, args.data_dir, final_eval=args.final_eval)
+    except cli.RefusedError as exc:
+        log.error("refused: %s", exc)
+        return cli.REFUSED
     except (*cli.RUN_ERRORS, AgentDisabled, LookupError, psycopg.Error) as exc:
         log.error("%s", exc)
         return 1

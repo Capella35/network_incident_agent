@@ -3,9 +3,12 @@ correlation of the same alarms (step 8).
 
     make correlate-check ARGS="--day 2013-12-03"     # runs this in the detector image
     python -m evaluation.correlate_check --day 2013-12-03 [--data-dir data] [--timeout 1800]
+    make correlate-check ARGS="--day 2013-12-16 --final-eval"   # a test day, once (Rule 7)
 
 Needs the stack, the detector job, the correlator and the sink (`make up`, `make detect`,
-`make correlate`, `make sink`). For one validation day under a new replay run ID:
+`make correlate`, `make sink`). For one validation day (with `--final-eval`: one test day, M6
+Step 3, whose stored incidents the agent's test-week questions are about) under a new replay
+run ID:
 
 1. Replays the day after its history, as `make detect-check` does (`detect_check.plan`).
 2. Waits until the detector has committed past the replay (its commit log), then until the
@@ -23,7 +26,8 @@ Needs the stack, the detector job, the correlator and the sink (`make up`, `make
 
 Exit 0 only on MATCH. The check checks the running correlator's version (its latest heartbeat)
 before replaying; a stopped detector, correlator or sink shows only as a timeout (`--timeout`
-per stage). Validation days only (Rule 7); no ground truth is read here.
+per stage). Validation days, or test days only with `--final-eval` (Rule 7); no ground truth is
+read here.
 """
 
 from __future__ import annotations
@@ -44,7 +48,7 @@ from confluent_kafka import KafkaException
 from psycopg import sql
 
 from classification.label import Label, Labeler, label
-from common import alarms
+from common import alarms, splits
 from common.alarms import AlarmMessage
 from common.db import DbConfigError, DbSettings, Role
 from common.telemetry import INTERVAL
@@ -105,7 +109,8 @@ def compare(streamed: dict[str, Incident], offline_: dict[str, Incident]) -> lis
 def render(r: Report) -> str:
     verdict = "MATCH" if r.ok else f"MISMATCH ({len(r.differences)} differences)"
     lines = [
-        f"# Correlator parity check: {r.day} (validation, SYNTHETIC faults): {verdict}",
+        f"# Correlator parity check: {r.day} ({splits.split_of(r.day)}, SYNTHETIC faults): "
+        f"{verdict}",
         "",
         f"Replay run `{r.run}`. Alarms of the run: {r.alarms}. Incidents: streamed {r.streamed}, "
         f"offline {r.offline}. Labeled by: {r.classifier or 'no classifier (unlabeled)'}.",
@@ -182,12 +187,16 @@ def offline_incidents(
     stored: list[AlarmMessage],
     spec: features.Spec,
     labeler: Labeler | None,
+    *,
+    final_eval: bool = False,
 ) -> dict[str, Incident]:
     """The offline correlation of `stored` (the run's alarms), evidence and field reports from
-    the data files, labeled by `labeler` (None: unlabeled)."""
+    the data files (a test `day` needs `final_eval`), labeled by `labeler` (None: unlabeled)."""
     if not stored:
         return {}
-    loaded = offline.telemetry_with_history(data_dir, [day], inject=True, cfg=spec.config)
+    loaded = offline.telemetry_with_history(
+        data_dir, [day], inject=True, cfg=spec.config, final_eval=final_eval
+    )
     # `evidence.frame` is row by row: rows before the earliest window add nothing.
     first = min(a.interval_start for a in stored) - evidence_lookback()
     rows = loaded.rows.filter(pl.col("interval_start") >= first)
@@ -221,14 +230,22 @@ def run_check(
     *,
     load: Callable[[str], Labeler],
     timeout_s: float,
+    final_eval: bool = False,
 ) -> Report:
     """`checkpoint`: the detector job's (read-only); `spec`: its pinned version's feature spec;
-    `load`: a classifier by registered version number (`correlation.service.load_labeler`)."""
+    `load`: a classifier by registered version number (`correlation.service.load_labeler`);
+    `final_eval`: `day` is a test day (Rule 7)."""
     version = correlator_version(load_settings())
     with DbSettings.from_env(Role.READONLY).connect() as conn:
         require_running(conn, version)  # before a replay that would wait for nothing
     run = detect_check.replay_day(
-        data_dir, checkpoint, day, spec.config, prefix="correlate-check", timeout_s=timeout_s
+        data_dir,
+        checkpoint,
+        day,
+        spec.config,
+        prefix="correlate-check",
+        timeout_s=timeout_s,
+        final_eval=final_eval,
     )
     with DbSettings.from_env(Role.READONLY).connect() as conn:
         conn.autocommit = True  # each poll sees the correlator's latest writes
@@ -239,7 +256,7 @@ def run_check(
         stored = store.alarms(run)
     classifier = classifier_of(streamed)
     labeler = None if classifier is None else load(alarms.parse_model_version(classifier)[1])
-    offline_ = offline_incidents(data_dir, day, stored, spec, labeler)
+    offline_ = offline_incidents(data_dir, day, stored, spec, labeler, final_eval=final_eval)
     differences = compare(streamed, offline_)
     return Report(day, run, n_alarms, len(streamed), len(offline_), classifier, differences)
 
@@ -252,6 +269,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--data-dir", type=Path, default=Path("data"))
     ap.add_argument("--checkpoint", type=Path, default=Path(job.DEFAULT_CHECKPOINT))
     ap.add_argument("--timeout", type=float, default=1800.0, help="seconds to wait per stage")
+    ap.add_argument("--final-eval", action="store_true", help="a test day, once (Rule 7)")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
     try:
@@ -265,6 +283,7 @@ def main(argv: list[str] | None = None) -> int:
             spec,
             load=lambda version: load_labeler(client, version, cache=cache),
             timeout_s=args.timeout,
+            final_eval=args.final_eval,
         )
     except (
         detect_check.CheckError,

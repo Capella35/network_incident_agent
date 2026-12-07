@@ -10,7 +10,7 @@ Recorded cases with known right answers: the fixed inputs the system is scored o
 |---|---|---|---|
 | `faults/` | One injected fault: type, root node, onset, duration, magnitude, seed (SYNTHETIC) | Must be detected; matched incident's root node, category, severity, team | M2 |
 | `reports/` | Noisy report templates, split into training and **unseen** test templates (SYNTHETIC) | The incident's true labels | M4 |
-| `agent/` | One question about an incident (`root_node`, `team`, `change_before`, `negative`, `no_fault`, `injection`); `investigation` names the agent run that answers it, `report` the injected field report (injection only) | IDs / enums / ID sets, graded exactly (no LLM judge) | M5 (frozen) |
+| `agent/` | One question about an incident (`root_node`, `team`, `change_before`, `negative`, `no_fault`, `injection`); `investigation` names the agent run that answers it, `report` the injected field report (injection only); `source` the generator, split, fault-schedule fingerprint and the incident's replay run. From `agent/test.jsonl` (M6) a `change_before` case also lists `after_onset_ids` (change events after onset, not counted when cited) | IDs / enums / ID sets, graded exactly (no LLM judge) | M5 (frozen); `test.jsonl` at M6 Step 3 |
 
 Planned format: one JSON Lines file per split (`validation.jsonl`, `test.jsonl`), one case per line with `case_id`, `kind`, `input`, `expected`, and `source` (generator, seed, config hash).
 
