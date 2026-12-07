@@ -27,7 +27,7 @@ Below, `<pkg>` is the folder name, e.g. `correlation`.
      - `agent`: tools read-only and parameterized; no SQL from the model; nothing that closes, escalates, or re-routes (Rules 4, 13). The human-gate test lives in `tests/agent/`.
      - Fault injector (in `producer`): must not import fault signatures (Rule 15).
 6. **Verify**: `make check`. Confirm mypy lists the new package (no "not found" error) and the new tests ran.
-7. **Docs**: if the package adds a `make` target, add it to `CLAUDE.md`'s commands table, or to "Planned" if it doesn't work yet.
+7. **Docs**: if the package adds a `make` target, add it to `docs/commands.md` once it works (and to `CLAUDE.md` only if it is an everyday or risky command).
 
 ## Done when
 `make check` passes with the new package type-checked and at least one test in `tests/<pkg>/`, and `uv run python -c "import <pkg>"` succeeds.

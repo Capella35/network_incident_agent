@@ -1,0 +1,66 @@
+# Reuse map
+
+Search before you write (`CLAUDE.md` → Code quality). Existing helpers, by module; never copy a block into a second file, move it to `common/` or a shared test helper instead. Add an entry when a step adds a shared helper.
+
+- `common.kafka` (Kafka settings, `Producer` protocol)
+- `common.db` (Postgres roles, `insert_into`)
+- `common.alarms` (alarm message, `alarm_id`)
+- `common.telemetry` (message schema, `INTERVAL`, `LOCAL_TZ`, `local_day_start`, `add_real_kpis`)
+- `producer.data_prep.processed_days` (a split's processed days)
+- `producer.replay.telemetry_for` (telemetry for a day range, optionally fault-injected: the one path for replay and offline code)
+- `producer.topology.Index` (topology lookups; `aggregation_node`, `ancestors`)
+- `common.changes.ChangeEvent` (the change log's one type)
+- `common.reports` (`FieldReport`, the SYNTHETIC trouble ticket; `reports_for`: an incident's reports by site and time)
+- `streaming.features.log_ratio` (a KPI against its seasonal baseline)
+- `tests/factories.py` (test messages and alarms; `telemetry_frame` for `telemetry_for`-shaped rows, `noisy_rows`, `zscore_scorer`, `DB_DIR`, `check_report`)
+- `common.grafana` (`_sql_panel` / `_target` / `query_var` for any new generated panel or alert rule)
+- `streaming.features` (detection features; imports only `common`)
+- `streaming.offline.features_for` (features for consecutive days with their history: the one offline path)
+- `streaming.scoring` (per-cell streaming state and scoring, no Spark; `Scorer.of` / `Scorer.alarms`)
+- `streaming.offline.history_days` / `split_history`
+- `common.kafka.end_offsets`
+- `models.tracking.load_champion` / `load_version` (from a local copy, `cache=`)
+- `streaming.job.pinned_version` (the detector version a checkpoint is pinned to)
+- `models.detectors` (candidates, `alarms`)
+- `models.tracking.start_run` (MLflow run by experiment ID)
+- `models.tracking.code_version`
+- `models.cli.RUN_ERRORS` (CLI one-line errors)
+- `common.process.check_budget` (memory budget, R1)
+- `data_prep.snapshot` (data ID for a run)
+- `detectors.training_rows`
+- `evaluation.report.gaps`
+- `evaluation.report.score` (alarms → detection metrics; the only way to score against the ground truth)
+- `milan.window` (UTC span of local days)
+- `common.domain.loader.read_config` (versioned YAML config → model)
+- `evaluation.report.comparison_table` / `outcomes_csv`
+- `models.tune.score_tuned` (score any tuned alarm rule on the validation frame)
+- `evaluation.validation_report.champion_scored` (the champion's validation alarms)
+- `correlation.pipeline.correlate` (alarms → ranked incidents: every caller)
+- `streaming.scoring.stamp` (alarm rows → message columns)
+- `streaming.features.Spec.matches`
+- `tests/fakes.py` (fake Kafka message and producer, fake clock)
+- `tests/integration/conftest.py` (throwaway topics, producer, writer connection, read-back)
+- `models.tracking.register` / `log_pyfunc` (register + alias any model; log a pyfunc with its code)
+- `models.tune.optimize` (a budgeted, seeded Optuna study, R1/R4)
+- `models.cli.Verdict` / `REFUSED`
+- `classification.columns` (feature and label column names, light to import)
+- `classification.label.label` (ranked incidents → report text + labels: the one labeling path, streaming and parity)
+- `common.alarms.model_version` / `parse_model_version` (`detector/1`, `classifier/4`)
+- `models.tracking.load_python_model` (any registered pyfunc by version, from the local copy)
+- `evaluation.labels.mislabels` (predicted categories vs the ground truth: the only mislabel scoring)
+- `tests/classification/conftest.py` (`row` / `frame` / `training`: hand-written feature rows)
+- `console.actions.act` (the one write path for human actions: lifecycle check, status + human fields + audit row in one transaction)
+- `correlation.evidence.telemetry_rows` (an incident window's `telemetry_raw` rows)
+- `models.tracking.detector_spec` (a detector version's feature spec)
+- `common.domain` `Lifecycle.actions_from` / `correcting` / `Domain.topology_type_of`
+- `tests/console/conftest.py` (`FakeConn`: a `console_writer` connection)
+- `common.db.dict_rows` (a query's rows as dicts)
+- `common.domain.loader.validation_reasons` (a pydantic error on one line)
+- `agent.service.investigate_and_store` (one stored, logged agent run: console and eval)
+- `evaluation.labels.correlated` / `incident_frame` / `Scoring` (a champion's alarms → correlated incidents → labeled feature rows: labels and the final evaluation)
+- `evaluation.classification_report.scored` / `require_current` / `classifier_champion`
+- `tests/evaluation/conftest.py` (`labeled_incidents`, `labeler_output`)
+- `agent.tools.signature_checks` / `known_nodes` / `parents`
+- `evaluation.metrics.matched_faults` / `graded_fault` (an incident's SYNTHETIC fault)
+- `tests/agent/conftest.py` (`FakeDb`, `FakeWriter`, `ScriptedProvider`, `AGENT_ON`)
+- `tests/console/test_human_gate.py` (`grants`: the schema files' GRANTs; `writes_outside_actions`)
