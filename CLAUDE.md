@@ -68,6 +68,9 @@ The ops agent drafts from the console (`AGENT_ENABLED=true` + `LLM_PROVIDER` / `
 
 **Laptop limit:** memory is tight. Keep containers memory-capped; Spark runs only under its Compose profile.
 
+## Subagents
+Set the model explicitly. Read-only exploration, summaries, and simple mechanical edits: `haiku` (pass `model: "haiku"` when spawning `Explore` or `general-purpose` for them). Design, debugging, and review: `sonnet` or `opus` (`eval-failure-reviewer` is `sonnet`; `/simplify` and `/code-review` keep their own models). A new agent in `.claude/agents/` declares `model:` in its frontmatter.
+
 ## Code conventions
 - `src/` layout, one package per component (`common`, `producer`, …); add each new package to `[tool.hatch.build.targets.wheel]` and `[tool.mypy] packages` in `pyproject.toml`.
 - Entity, KPI, team, fault, and state names come from `common.domain.load_domain()`; never string literals elsewhere. Build entity IDs with `domain.entity(<type>).make_id(...)`, never by string formatting.
