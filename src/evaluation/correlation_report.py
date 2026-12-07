@@ -269,13 +269,20 @@ def _predicates(x: Candidate) -> str:
     return f"{x.node_id}: {sigs}; coverage {x.coverage:.2f}; purity {x.purity:.2f} -> {x.score:.2f}"
 
 
+TITLE = "# Milestone 3 correlation report: incidents and root ranking (validation)"
+
+
 def render(
-    result: CorrelationResult, provenance: dict[str, str], *, m2_false_per_day: float
+    result: CorrelationResult,
+    provenance: dict[str, str],
+    *,
+    m2_false_per_day: float,
+    title: str = TITLE,
 ) -> str:
     """The report as Markdown: provenance, headline numbers, one row per fault type."""
     d = result.days
     lines = [
-        "# Milestone 3 correlation report: incidents and root ranking (validation)",
+        title,
         "",
         *(f"- {k}: {v}" for k, v in provenance.items()),
         "",
@@ -407,12 +414,14 @@ class Context:
     fault_schedule: str | None  # the injected schedule's fingerprint
 
 
-def context_for(data_dir: Path, days: list[date], reference: features.Reference) -> Context:
+def context_for(
+    data_dir: Path, days: list[date], reference: features.Reference, *, final_eval: bool = False
+) -> Context:
     """`days`' injected telemetry as the correlator's inputs (evidence against `reference`, the
     change log), with the field reports. A second build of the telemetry after scoring: the
     feature frame no longer has raw KPIs, and keeping the raw rows in it would cost every
-    scoring run the memory; the raw rows are dropped on return."""
-    telemetry = replay.telemetry_for(data_dir, days, inject=True)
+    scoring run the memory; the raw rows are dropped on return. Test days need `final_eval`."""
+    telemetry = replay.telemetry_for(data_dir, days, inject=True, final_eval=final_eval)
     return Context(
         inputs=Inputs(
             index=topology.load_index(data_dir / "processed"),

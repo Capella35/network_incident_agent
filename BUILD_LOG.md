@@ -5,6 +5,22 @@ One entry per working session, newest at the top. Copy the template below.
 ---
 
 <!--
+## 2026-12-06 — Milestone 6 Steps 0–1: test-week data, final-evaluation harness
+
+**What was built:**
+- Step 0: the user downloaded the 17 test-week Milan files (2013-12-16 → 2014-01-01); `make data ARGS="--delete-raw"`: every MD5 matches the published value, 20,736 rows a day, 0 gaps, raw files deleted, topology files byte-identical. Only file checks; no test-week number read (Rule 7).
+- Step 1: `make final-eval` (`src/evaluation/final_eval.py`): one pass per split, champion + z-score baseline → correlator → classifier + signature baseline, every Definition of done bar next to its number (the agent's stays with `make agent-eval`), one MLflow run in the new experiment `final-evaluation` with provenance tags (data snapshot, fault schedule, injector and detector seeds, detector / baseline / correlator / classifier versions, code). Test-week guard: `--final-eval`, a clean commit, and once (`--rerun "<reason>"` otherwise, tagged; exit 2 = refused).
+- Shared paths instead of copies: `labels.correlated` (alarms → correlated incidents, the labels and the final evaluation), `labels.incident_frame`, `classification_report.scored` / `require_current`; `final_eval` threads through `offline.features_for` / `telemetry_with_history`, `correlation_report.context_for` (only injected test days need it) and `report.score(split=)`; report titles parameterized. Test helpers `labeled_incidents` / `labeler_output` moved to `tests/evaluation/conftest.py`.
+- The false-incident bar is shown twice: on the correlator's incidents (what an operator sees) and on the M2 provisional grouping (how the validation number was recorded); both 0.29/day on validation.
+
+**Tests run and measured results:**
+- `make check`: 975 passed, 1 skipped, coverage 91.98%.
+- `make final-eval ARGS="--split validation"` (MLflow c23ec5d2, `+dirty` tree): identical to the recorded runs: detection 41/57 (71.9%), KM median 1 [0, 9], 0.29 false/day; z-score 37/57 at 0.86; 3,941 alarms → 58 incidents (67.95 per incident), root #1 36/38 (94.7%); mislabels 6/58 (10.3%) vs 11/58 signature-only. Bars on validation: detection rate and mislabel rate **not met**, the rest met. Peak 973 MiB.
+
+**Decisions made:** none beyond the plan (DECISIONS 2026-12-06).
+
+**Open items:** none new.
+
 ## YYYY-MM-DD — Milestone N, step N: <short title>
 
 **What was built:**

@@ -66,7 +66,12 @@ def split_history(history: list[date], split: splits.Split | None) -> tuple[list
 
 
 def telemetry_with_history(
-    data_dir: Path, days: list[date], *, inject: bool = False, cfg: features.Config | None = None
+    data_dir: Path,
+    days: list[date],
+    *,
+    inject: bool = False,
+    cfg: features.Config | None = None,
+    final_eval: bool = False,
 ) -> WithHistory:
     """Telemetry for `days` plus up to `level.days` (of `cfg`, default `features.yaml`)
     processed days before them, injected as described in the module docstring. Same contract and
@@ -75,7 +80,7 @@ def telemetry_with_history(
     split = splits.split_of(days[0])
     history = history_days(data_dir, days[0], cfg)
     earlier, same = split_history(history, split)
-    loaded = replay.telemetry_for(data_dir, [*same, *days], inject=inject)
+    loaded = replay.telemetry_for(data_dir, [*same, *days], inject=inject, final_eval=final_eval)
     parts = [replay.telemetry_for(data_dir, earlier).rows] if earlier else []
     return WithHistory(
         pl.concat([*parts, loaded.rows]),
@@ -87,12 +92,15 @@ def telemetry_with_history(
     )
 
 
-def features_for(data_dir: Path, days: list[date], *, inject: bool = False) -> OfflineFeatures:
+def features_for(
+    data_dir: Path, days: list[date], *, inject: bool = False, final_eval: bool = False
+) -> OfflineFeatures:
     """`days` must be consecutive and in one split (`replay.telemetry_for` checks the split
-    when injecting). Raises FileNotFoundError / ValueError / `replay.ReplayError`."""
+    when injecting; injected test days need `final_eval`, Rule 7). Raises FileNotFoundError /
+    ValueError / `replay.ReplayError`."""
     _require_consecutive(days)
     ref = baseline.load(data_dir)  # a missing or stale baseline fails before any telemetry
-    loaded = telemetry_with_history(data_dir, days, inject=inject)
+    loaded = telemetry_with_history(data_dir, days, inject=inject, final_eval=final_eval)
     return OfflineFeatures(
         features_of(loaded.rows, days, ref),
         loaded.history_days,

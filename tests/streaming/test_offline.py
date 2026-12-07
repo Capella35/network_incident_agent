@@ -30,7 +30,9 @@ def test_history_from_an_earlier_split_comes_clean(
         paths.traffic_day(d).write_bytes(b"stub")
     calls: list[tuple[list[date], bool]] = []
 
-    def fake(_d: Path, days: list[date], *, inject: bool = False) -> replay.Telemetry:
+    def fake(
+        _d: Path, days: list[date], *, inject: bool = False, final_eval: bool = False
+    ) -> replay.Telemetry:
         calls.append((days, inject))
         rows = pl.concat([_day_rows(d) for d in days])
         return replay.Telemetry(
@@ -57,7 +59,9 @@ def test_telemetry_with_history_puts_history_rows_first(
     for d in (earlier, VAL_DAY):
         paths.traffic_day(d).write_bytes(b"stub")
 
-    def fake(_d: Path, days: list[date], *, inject: bool = False) -> replay.Telemetry:
+    def fake(
+        _d: Path, days: list[date], *, inject: bool = False, final_eval: bool = False
+    ) -> replay.Telemetry:
         return replay.Telemetry(pl.concat([_day_rows(d) for d in days]), [], n_faults=inject)
 
     monkeypatch.setattr(offline.replay, "telemetry_for", fake)
@@ -70,3 +74,27 @@ def test_telemetry_with_history_puts_history_rows_first(
 def test_days_must_be_consecutive(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="consecutive"):
         offline.features_for(tmp_path, [VAL_DAY, VAL_DAY + timedelta(days=2)])
+
+
+def test_final_eval_reaches_only_the_injected_days(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first test day's history is validation days: loaded clean, so no flag; the test
+    day itself is injected, which the replay refuses without `final_eval` (Rule 7)."""
+    test_day = splits.days(splits.Split.TEST)[0]
+    paths = offline.data_prep.Paths(tmp_path)
+    paths.traffic.mkdir(parents=True)
+    earlier = test_day - timedelta(days=1)
+    for d in (earlier, test_day):
+        paths.traffic_day(d).write_bytes(b"stub")
+    calls: list[tuple[list[date], bool, bool]] = []
+
+    def fake(
+        _d: Path, days: list[date], *, inject: bool = False, final_eval: bool = False
+    ) -> replay.Telemetry:
+        calls.append((days, inject, final_eval))
+        return replay.Telemetry(pl.concat([_day_rows(d) for d in days]), [], n_faults=inject)
+
+    monkeypatch.setattr(offline.replay, "telemetry_for", fake)
+    offline.telemetry_with_history(tmp_path, [test_day], inject=True, final_eval=True)
+    assert calls == [([test_day], True, True), ([earlier], False, False)]
