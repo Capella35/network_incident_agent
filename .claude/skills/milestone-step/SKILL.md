@@ -31,7 +31,7 @@ One step of `specs/milestones/milestone-N.md`, from handoff to pull request. The
 - **Review the code last, before any verification** (the "Code quality" rules in `CLAUDE.md`), so the evidence in §4 describes the final code. **Since 2026-12-06 (the user): run `simplify` and `code-review` once per milestone, in its last step, over the whole milestone diff, not after each step**; the other bullets apply every step:
   - Run the `simplify` skill on the changed code: reuse, duplication, dead code, needless layers. Apply what it finds.
   - Run the `code-review` skill at `medium` on the diff for correctness bugs. Fix every confirmed finding, or say in the report why one is left.
-  - Grep the new code for anything that duplicates an existing helper (`common/`, `tests/factories.py`, `tests/fakes.py`, `tests/integration/conftest.py`); move shared code instead of copying it.
+  - Grep the new code for anything that duplicates an existing helper (`docs/reuse.md`, `common/`, `tests/factories.py`, `tests/fakes.py`, `tests/integration/conftest.py`); move shared code instead of copying it.
   - Note what the review found and fixed, for the step summary.
   - If anything in §4 later forces a code change, re-run this review on that change before re-verifying.
 
@@ -46,7 +46,7 @@ Update, in this order:
 1. The milestone file: mark the step `— *done YYYY-MM-DD*`; update its **Status** paragraph.
 2. `BUILD_LOG.md`: new entry at the top using the template (what was built; tests run and measured results with real numbers; decisions; open items).
 3. `DECISIONS.md` (and `PROJECT.md`'s decision log if it is project-level): any decision made, with date and reason.
-4. `CLAUDE.md`: commands table if a `make` target now works (move it out of "Planned"); file table if a new top-level file appeared.
+4. `docs/commands.md`: a row if a `make` target now works (and `CLAUDE.md`'s everyday table or cautions only if it is everyday or risky); `docs/reuse.md` if a shared helper was added; `CLAUDE.md` file table if a new top-level file appeared.
 5. `specs/HANDOFF.md` last: **Where things stand**, **Last session**, **Next step** (concrete, numbered), **Blocked on**.
 
 Use absolute dates (today's date), never "yesterday" or "last week".
