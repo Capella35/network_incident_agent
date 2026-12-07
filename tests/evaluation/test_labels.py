@@ -106,7 +106,7 @@ def fake_pipeline(monkeypatch: pytest.MonkeyPatch, *, scored_schedule: str = SCH
     )
     report = FieldReport("RPT-1", "SITE-1", t(0), "customers say no service")
     context = correlation_report.Context(inputs(OUTAGE_EVIDENCE), (report,), SCHEDULE)
-    monkeypatch.setattr(labels.correlation_report, "context_for", lambda *_a: context)
+    monkeypatch.setattr(labels.correlation_report, "context_for", lambda *_a, **_k: context)
     truth_fault = Fault(
         "F1", "site_power", ("CELL-1-1", "CELL-1-2"), t(0), t(2), "SITE-1", INDEX.site_type
     )

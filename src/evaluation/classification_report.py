@@ -90,14 +90,22 @@ def confusion_table(counts: Counter[tuple[str, str]]) -> list[str]:
     ]
 
 
+TITLE = "# Milestone 4 classification report: classifier vs signature-only baseline"
+
+
 def render(
-    classifier: Scored, baseline: Scored, labeled: pl.DataFrame, provenance: dict[str, str]
+    classifier: Scored,
+    baseline: Scored,
+    labeled: pl.DataFrame,
+    provenance: dict[str, str],
+    *,
+    title: str = TITLE,
 ) -> str:
     """The report: provenance, mislabels per true category, violation rates, both confusion
     matrices."""
     return "\n".join(
         [
-            "# Milestone 4 classification report: classifier vs signature-only baseline",
+            title,
             "",
             *(f"- {k}: {v}" for k, v in provenance.items()),
             "",
@@ -136,7 +144,7 @@ def incidents_csv(labeled: pl.DataFrame, classifier: Scored, baseline: Scored) -
     return rows.sort(columns.KEY).write_csv()
 
 
-def _metrics(scored: Scored) -> dict[str, float]:
+def metrics_of(scored: Scored) -> dict[str, float]:
     """`labels.Mislabels.mlflow_metrics` and the violation count and rate (with incidents)."""
     v = scored.violations
     out = {**scored.mislabels.mlflow_metrics(), "violations": float(v.wrong)}
@@ -158,7 +166,8 @@ def require_gated(champion: ModelVersion, classifier: Scored, baseline: Scored) 
         )
 
 
-def _champion(client: MlflowClient) -> ModelVersion:
+def classifier_champion(client: MlflowClient) -> ModelVersion:
+    """`classifier@champion`. Raises ValueError if there is none."""
     current = tracking.champion(client, tracking.CLASSIFIER)
     if current is None:
         raise ValueError(f"no {tracking.CLASSIFIER}@{tracking.ALIAS}: run `make classify`")
@@ -174,12 +183,9 @@ def _detector_version(client: MlflowClient) -> str:
     return str(current.version)
 
 
-def run(data_dir: Path) -> str:
-    """Label, score, check against the gate, log to MLflow, return the report (module docstring).
-    Raises ValueError with no champion or one scored on other data, as `labels.labeled`, or
-    `process.OverBudgetError` (R1) before anything is logged."""
-    client = MlflowClient()
-    champion = _champion(client)
+def require_current(data_dir: Path, client: MlflowClient, champion: ModelVersion) -> dict[str, str]:
+    """The `classify.scored_on` tags of the current data, detector and correlator. Raises
+    ValueError unless `champion` was scored there (cheap: no incidents are built)."""
     tags = classify.scored_on(
         data_dir,
         train_schedule=ground_truth.fingerprint(data_dir, splits.Split.TRAIN),
@@ -191,15 +197,33 @@ def run(data_dir: Path) -> str:
             f"{tracking.CLASSIFIER} v{champion.version} was scored on other data, detector, "
             "correlator or features than now: run `make classify` again"
         )
+    return tags
+
+
+def scored(
+    client: MlflowClient, champion: ModelVersion, labeled: pl.DataFrame
+) -> tuple[Scored, Scored, str]:
+    """`labeled` incidents scored by `champion` and by the signature-only baseline, with the
+    champion's labeler version."""
+    with tempfile.TemporaryDirectory() as cache:  # a one-off load, no copy worth keeping
+        labeler = load_labeler(client, str(champion.version), cache=Path(cache))
+        classifier = Scored.of(labeled, labeler.classifier.predict(labeled))
+    return classifier, Scored.of(labeled, model.signature_baseline(labeled)), labeler.version
+
+
+def run(data_dir: Path) -> str:
+    """Label, score, check against the gate, log to MLflow, return the report (module docstring).
+    Raises ValueError with no champion or one scored on other data, as `labels.labeled`, or
+    `process.OverBudgetError` (R1) before anything is logged."""
+    client = MlflowClient()
+    champion = classifier_champion(client)
+    tags = require_current(data_dir, client, champion)
     validation = labels.labeled(data_dir, splits.Split.VALIDATION)
     labeled_from = (validation.champion_version, validation.fault_schedule)
     if labeled_from != (tags["detector_version"], tags["fault_schedule_fingerprint"]):
         raise ValueError("the champion detector or the fault schedule changed: run again")
     frame = validation.frame
-    with tempfile.TemporaryDirectory() as cache:  # a one-off load, no copy worth keeping
-        labeler = load_labeler(client, str(champion.version), cache=Path(cache))
-        classifier = Scored.of(frame, labeler.classifier.predict(frame))
-    baseline = Scored.of(frame, model.signature_baseline(frame))
+    classifier, baseline, labeler_version = scored(client, champion, frame)
     require_gated(champion, classifier, baseline)
     md = render(
         classifier,
@@ -209,7 +233,7 @@ def run(data_dir: Path) -> str:
             "Split": f"{report.VALIDATION_SPLIT} ({frame.height} incidents)",
             "Faults and field reports": "SYNTHETIC; validation report templates, "
             "unseen by the fit (training weeks), seen by the tuning",
-            "Classifier": f"{labeler.version} (`{tracking.CLASSIFIER}@{tracking.ALIAS}`), "
+            "Classifier": f"{labeler_version} (`{tracking.CLASSIFIER}@{tracking.ALIAS}`), "
             f"study {champion.tags.get('study', 'unknown')}",
             "Detector / correlator": f"{tracking.MODEL} v{tags['detector_version']} / "
             f"{tags['correlator_version']}",
@@ -224,8 +248,8 @@ def run(data_dir: Path) -> str:
         mlflow.set_tags({**tags, "role": ROLE, "classifier_version": str(champion.version)})
         mlflow.log_metrics(
             {
-                **_metrics(classifier),
-                **{f"baseline.{k}": v for k, v in _metrics(baseline).items()},
+                **metrics_of(classifier),
+                **{f"baseline.{k}": v for k, v in metrics_of(baseline).items()},
                 "peak_rss_mib": peak,
             }
         )

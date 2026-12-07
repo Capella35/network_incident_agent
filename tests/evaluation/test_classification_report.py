@@ -13,38 +13,18 @@ import pytest
 from mlflow import MlflowClient
 
 from classification import columns as col
-from classification import model
 from common import splits
 from evaluation import classification_report as cr
 from evaluation import labels, report
 from models import classify, tracking
-from tests.classification.conftest import TRAIN_TYPES, frame, row
+from tests.classification.conftest import TRAIN_TYPES
+from tests.evaluation.conftest import labeled_incidents, labeler_output
 from tests.models.labeled import NOTHING, fake_labels, validation_frame
 
 
-def _labeled(truth: list[str]) -> pl.DataFrame:
-    rows = frame([row(f"I-{i}", None) for i in range(len(truth))])
-    return rows.with_columns(pl.Series(labels.LABEL, truth))
-
-
-def _predicted(categories: list[str], violations: list[list[str]] | None = None) -> pl.DataFrame:
-    n = len(categories)
-    return pl.DataFrame(
-        {
-            col.KEY: [f"I-{i}" for i in range(n)],
-            col.CATEGORY: categories,
-            col.SEVERITY: [None] * n,
-            col.TEAM: [None] * n,
-            col.CONFIDENCE: [None] * n,
-            col.VIOLATIONS: violations or [[] for _ in range(n)],
-        },
-        schema=model.OUTPUT,
-    )
-
-
 def test_the_confusion_matrix_counts_true_against_predicted() -> None:
-    labeled = _labeled(["backhaul", "backhaul", "site_power", NOTHING])
-    predicted = _predicted(["backhaul", "site_power", "site_power", "backhaul"])
+    labeled = labeled_incidents(["backhaul", "backhaul", "site_power", NOTHING])
+    predicted = labeler_output(["backhaul", "site_power", "site_power", "backhaul"])
     counts = cr.confusion(labeled, predicted)
     assert counts == {
         ("backhaul", "backhaul"): 1,
@@ -65,15 +45,15 @@ def test_the_confusion_matrix_counts_true_against_predicted() -> None:
 
 
 def test_the_violation_rate_counts_incidents_with_any_violation() -> None:
-    labeled = _labeled(["config_push", "backhaul", "backhaul"])
-    predicted = _predicted(
+    labeled = labeled_incidents(["config_push", "backhaul", "backhaul"])
+    predicted = labeler_output(
         ["config_push", "backhaul", "backhaul"], [["no change event", "wrong level"], [], []]
     )
     assert cr.Scored.of(labeled, predicted).violations == labels.Rate(1, 3)
 
 
 def _scored(wrong: list[str]) -> cr.Scored:
-    return cr.Scored.of(_labeled(["backhaul", "backhaul"]), _predicted(wrong))
+    return cr.Scored.of(labeled_incidents(["backhaul", "backhaul"]), labeler_output(wrong))
 
 
 def test_counts_must_equal_the_gates() -> None:

@@ -151,15 +151,21 @@ def gaps(features: pl.DataFrame) -> pl.DataFrame:
 
 
 def score(
-    data_dir: Path, alarms: pl.DataFrame, *, days: list[date], gaps: pl.DataFrame
+    data_dir: Path,
+    alarms: pl.DataFrame,
+    *,
+    days: list[date],
+    gaps: pl.DataFrame,
+    split: splits.Split = splits.Split.VALIDATION,
 ) -> tuple[metrics.Result, str]:
-    """Score alarms on validation `days` against the ground truth, which is read here and never
-    handed out (Rule 6): the entry point for this report and Step 6's tuning. `gaps`: `cell_id`,
+    """Score alarms on `split`'s `days` against its ground truth, which is read here and never
+    handed out (Rule 6): the entry point for this report, Step 6's tuning, and the final
+    evaluation (`evaluation.final_eval`, the only caller with the test split). `gaps`: `cell_id`,
     `interval_start` of the days' data-gap rows. Returns the result and the ground truth's
-    fingerprint. Raises ValueError for a non-validation day, FileNotFoundError without it."""
+    fingerprint. Raises ValueError for a day of another split, FileNotFoundError without it."""
     for d in days:
-        splits.require(d, splits.Split.VALIDATION)
-    truth = ground_truth.read(data_dir, splits.Split.VALIDATION)
+        splits.require(d, split)
+    truth = ground_truth.read(data_dir, split)
     index = topology.load_index(data_dir / "processed")
     return metrics.evaluate(
         alarms, truth.faults, days=days, index=index, gaps=gaps

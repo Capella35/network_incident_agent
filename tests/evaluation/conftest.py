@@ -25,12 +25,16 @@ from datetime import date, datetime
 
 import polars as pl
 
+from classification import columns as col
+from classification import model
 from correlation.group import Incident
 from correlation.pipeline import Correlated
 from correlation.rank import Candidate, Ranking
+from evaluation import labels
 from evaluation.correlation_report import RUN
 from evaluation.ground_truth import Fault
 from producer import milan
+from tests.classification.conftest import frame, row
 from tests.factories import INDEX
 
 DAY = date(2013, 12, 2)  # first validation day
@@ -121,3 +125,27 @@ def correlated(
     )
     candidates = tuple(Candidate(n, "", 0.0, None, (), 0.0, 0.0) for n in ranked)
     return Correlated(incident, Ranking(candidates, ()))
+
+
+def labeled_incidents(truth: list[str]) -> pl.DataFrame:
+    """Hand-written incident feature rows `I-0`.. with true labels `truth`."""
+    rows = frame([row(f"I-{i}", None) for i in range(len(truth))])
+    return rows.with_columns(pl.Series(labels.LABEL, truth))
+
+
+def labeler_output(
+    categories: list[str], violations: list[list[str]] | None = None
+) -> pl.DataFrame:
+    """A labeler's output for `I-0`..: `categories`, optional `violations`."""
+    n = len(categories)
+    return pl.DataFrame(
+        {
+            col.KEY: [f"I-{i}" for i in range(n)],
+            col.CATEGORY: categories,
+            col.SEVERITY: [None] * n,
+            col.TEAM: [None] * n,
+            col.CONFIDENCE: [None] * n,
+            col.VIOLATIONS: violations or [[] for _ in range(n)],
+        },
+        schema=model.OUTPUT,
+    )

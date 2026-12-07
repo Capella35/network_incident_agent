@@ -1,4 +1,4 @@
-.PHONY: help setup lint format typecheck test check data topology calibrate baseline features candidates evaluate validation-report correlation-report labels classify classification-report agent-questions agent-eval tune-correlation train union diagnose separation promote rollback inject clean clean-stack clean-plan \
+.PHONY: help setup lint format typecheck test check data topology calibrate baseline features candidates evaluate validation-report correlation-report labels classify classification-report final-eval agent-questions agent-eval tune-correlation train union diagnose separation promote rollback inject clean clean-stack clean-plan \
 	env-check up down ps logs spark-smoke detect detect-stop correlate correlate-stop correlate-check console console-stop console-user corrections detect-check detect-reset db-migrate db-topology replay sink replay-check dashboards \
 	test-integration
 
@@ -81,6 +81,9 @@ classify: env-check  ## Milestone 4 Step 4: tune the fault classifier on validat
 
 classification-report: env-check  ## Milestone 4 classification report: classifier@champion vs the signature baseline on validation weeks (mislabels per category, constraint violations, confusion matrix; logged to detector-evaluation)
 	$(LOAD_ENV) MLFLOW_DISABLE_AGENT_HINT=1 uv run python -m evaluation.classification_report $(ARGS)
+
+final-eval: env-check  ## Milestone 6 final evaluation: every Definition of done bar on a split, one MLflow run in final-evaluation (ARGS="--split validation"; the test weeks only with --final-eval, from a clean commit, once)
+	$(LOAD_ENV) MLFLOW_DISABLE_AGENT_HINT=1 uv run python -m evaluation.final_eval $(ARGS)
 
 agent-questions: env-check  ## Milestone 5 Step D: freeze the agent eval set (evals/cases/agent/validation.jsonl) from a replay run's stored incidents + SYNTHETIC ground truth; never overwrites; ARGS="--run <replay run>"
 	$(LOAD_ENV) uv run python -m evaluation.agent_questions $(ARGS)

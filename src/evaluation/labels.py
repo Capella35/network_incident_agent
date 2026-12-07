@@ -34,7 +34,7 @@ from classification import features as incident_features
 from common import alarms, process, splits
 from common.domain import load_domain
 from correlation.group import Incident
-from correlation.pipeline import correlate
+from correlation.pipeline import Correlated, correlate
 from evaluation import correlation_report, ground_truth, metrics, validation_report
 from evaluation.ground_truth import Fault
 from models import cli, detectors, tracking, tune
@@ -64,14 +64,16 @@ def label_of(incident: Incident, faults: Sequence[Fault]) -> str:
 
 
 @dataclass(frozen=True)
-class _Scoring:
+class Scoring:
+    """A champion detector's alarms on some days."""
+
     version: str
     reference: features.Reference
     alarms: pl.DataFrame  # `detectors.alarms` at the champion's tuned threshold
     fault_schedule: str | None  # the schedule the scored telemetry was injected with
 
 
-def _champion_alarms(data_dir: Path, split: splits.Split, days: list[date]) -> _Scoring:
+def _champion_alarms(data_dir: Path, split: splits.Split, days: list[date]) -> Scoring:
     """The champion's alarms on `days`. On the validation weeks through
     `validation_report.champion_scored`, which also refuses a champion promoted on other
     validation data; the training weeks were never part of a promotion, so only its features
@@ -79,12 +81,12 @@ def _champion_alarms(data_dir: Path, split: splits.Split, days: list[date]) -> _
     if split is splits.Split.VALIDATION:
         with validation_report.champion_scored(data_dir) as champ:
             v = champ.validation
-            return _Scoring(champ.version, v.reference, champ.alarms, champ.fault_schedule)
+            return Scoring(champ.version, v.reference, champ.alarms, champ.fault_schedule)
     with validation_report.loaded_champion() as champion:
         scored = offline.features_for(data_dir, days, inject=True)
         validation_report.require_packaged_with(champion, scored.reference)
         _, found = tune.tuned_alarms(champion.package.tuned, scored.frame)
-        return _Scoring(champion.version, scored.reference, found, scored.fault_schedule)
+        return Scoring(champion.version, scored.reference, found, scored.fault_schedule)
 
 
 def labeled(data_dir: Path, split: splits.Split) -> Labeled:
@@ -97,20 +99,52 @@ def labeled(data_dir: Path, split: splits.Split) -> Labeled:
     for day in days:
         splits.require(day, split)
     scoring = _champion_alarms(data_dir, split, days)
-    context = correlation_report.context_for(data_dir, days, scoring.reference)
+    c = correlated(data_dir, split, days, scoring)
+    frame = incident_frame(c.incidents, c.context, c.truth.faults)
+    return Labeled(split, frame, scoring.version, c.truth.fingerprint)
+
+
+@dataclass(frozen=True)
+class Correlation:
+    incidents: list[Correlated]
+    context: correlation_report.Context
+    truth: ground_truth.GroundTruth
+
+
+def correlated(
+    data_dir: Path,
+    split: splits.Split,
+    days: list[date],
+    scoring: Scoring,
+    *,
+    final_eval: bool = False,
+) -> Correlation:
+    """`scoring`'s alarms on `split`'s `days` correlated offline, with the days' context and
+    ground truth (test days need `final_eval`, Rule 7). Raises ValueError unless the scored
+    alarms, the evidence and the ground truth come from one fault schedule."""
+    context = correlation_report.context_for(
+        data_dir, days, scoring.reference, final_eval=final_eval
+    )
     truth = ground_truth.read(data_dir, split)
     if not scoring.fault_schedule == context.fault_schedule == truth.fingerprint:
-        raise ValueError(f"the {split} fault schedule changed while labeling: run again")
+        raise ValueError(f"the {split} fault schedule changed while scoring: run again")
     messages = correlation_report.messages(
         scoring.alarms,
         run=correlation_report.offline_run(split),
         detector=alarms.model_version(tracking.MODEL, scoring.version),
     )
-    correlated = correlate(messages, context.inputs, until=correlation_report.last_interval(days))
+    until = correlation_report.last_interval(days)
+    return Correlation(correlate(messages, context.inputs, until=until), context, truth)
+
+
+def incident_frame(
+    correlated: Sequence[Correlated], context: correlation_report.Context, faults: Sequence[Fault]
+) -> pl.DataFrame:
+    """The incidents' classifier features (`classification.features.frame`) and their true
+    label `LABEL` (`label_of`)."""
     frame = incident_features.frame(correlated, context.inputs, context.field_reports)
-    labels = [label_of(c.incident, truth.faults) for c in correlated]
-    frame = frame.with_columns(pl.Series(LABEL, labels, pl.String))
-    return Labeled(split, frame, scoring.version, truth.fingerprint)
+    truth = [label_of(c.incident, faults) for c in correlated]
+    return frame.with_columns(pl.Series(LABEL, truth, pl.String))
 
 
 def summary(labeled: Labeled) -> str:

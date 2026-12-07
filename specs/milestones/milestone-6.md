@@ -27,12 +27,12 @@
 | Agent grader fix | **Fixed before the test set is frozen:** `change_before` counts only change events cited as before onset (2 false misses in run f039bfad) | Keep the validation grader | A new set version is the moment Rule 5 allows; the validation runs stay as recorded |
 | Agent model | `gpt-6-luna` on OpenAI (chosen by the validation eval, DECISIONS 2026-12-06), fallback off | — | One model measured (C7) |
 
-### Step 0 — Test-week data (the user, ~30 min)
+### Step 0 — Test-week data (the user, ~30 min) — *done 2026-12-06*
 - Download the 17 Milan daily files for 2013-12-16 → 2014-01-01 from Harvard Dataverse in the browser (the guestbook needs an email: never scripted, Rule 3), into `data/raw/`.
 - Claude runs `make data` for those dates: hashes into the manifest, processed, raw files deleted (`--delete-raw`). **Only file checks and processing; no test-week number is looked at** (Rule 7).
 - **Done when:** the 17 test days are processed and in the manifest; nothing else read them.
 
-### Step 1 — Final-evaluation harness, built on validation (~3 h)
+### Step 1 — Final-evaluation harness, built on validation (~3 h) — *done 2026-12-06*
 - `make final-eval` (`src/evaluation/final_eval.py`): one command that scores the whole pipeline on a split and writes one MLflow run in a new experiment `final-evaluation`:
   - detection: the champion detector `detector@champion`, from the registry, on the split with its SYNTHETIC faults (the same scoring as `validation-report`): detection %, Kaplan–Meier median delay with CI, false incidents/day, days measured, per fault type; the z-score baseline beside it;
   - correlation: root #1 on multi-cell incidents, compression ratio, merges/splits (as `correlation-report`);
@@ -81,4 +81,4 @@
 
 ## Status
 
-Plan confirmed 2026-12-06. Next: Step 0, the user downloads the 17 test-week days.
+Plan confirmed 2026-12-06. **Step 0 done:** the 17 test days downloaded by the user, MD5-checked against the published values and processed (20,736 rows a day, no gaps), raw files deleted, topology unchanged; no test number looked at. **Step 1 done:** `make final-eval` (`evaluation.final_eval`, MLflow `final-evaluation`); on validation (run c23ec5d2) it reproduces the recorded reports exactly (41/57 at 0.29/day, z-score 37/57; 3,941 alarms → 58 incidents, root #1 36/38 = 94.7%; 6/58 mislabeled); peak 973 MiB. Next: Step 2 (`make demo`, test-week flags, the grader fix).
