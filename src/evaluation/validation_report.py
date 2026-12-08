@@ -145,10 +145,7 @@ def render(results: dict[str, metrics.Result], provenance: dict[str, str]) -> st
 def run(data_dir: Path) -> str:
     """Score both detectors, log the report to MLflow, return it. Raises ValueError if there is
     no champion or no feasible z-score study, or as `score` for a stale one."""
-    baseline = tune.feasible_studies().get(BASELINE)
-    if baseline is None:
-        raise ValueError(f"{BASELINE}: no feasible tuning study for the baseline; `make train`")
-    tune.require_current(baseline)
+    baseline = tune.current_study(BASELINE)
     s = score(data_dir, baseline)
     results = {
         f"{tracking.MODEL} v{s.champion_version} (champion)": s.champion,

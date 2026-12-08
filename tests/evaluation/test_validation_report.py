@@ -71,7 +71,7 @@ def test_no_feasible_baseline_is_refused(
     local_mlflow: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(tune, "feasible_studies", dict)
-    with pytest.raises(ValueError, match="no feasible tuning study for the baseline"):
+    with pytest.raises(ValueError, match="no feasible tuning study"):
         validation_report.run(Path())
 
 

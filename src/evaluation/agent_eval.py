@@ -32,7 +32,7 @@ import io
 import logging
 import sys
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -51,9 +51,10 @@ from agent.tools import Scope
 from common import splits
 from common.db import DbSettings, Role
 from evaluation import agent_questions as aq
+from evaluation import final_eval as fe
 from evaluation import ground_truth, report
 from evaluation.agent_questions import Case
-from models import cli, tracking
+from models import cli
 
 log = logging.getLogger("evaluation.agent_eval")
 
@@ -139,14 +140,17 @@ def answer_of(record: RunRecord) -> Answer | None:
     return None if record.answer is None else Answer.model_validate(record.answer)
 
 
-def score(cases: Sequence[Case], records: dict[str, RunRecord], existing: set[str]) -> Score:
-    """Grade `cases` on their investigations' `records`; `existing`: the IDs that exist."""
+def score(
+    cases: Sequence[Case], records: dict[str, RunRecord], existing: Mapping[str, set[str]]
+) -> Score:
+    """Grade `cases` on their investigations' `records`; `existing`: per investigation, the IDs
+    that exist in its own replay run (`existing_in_runs`)."""
     graded = [
         Graded(c, records[c.investigation], correct(c, answer_of(records[c.investigation])))
         for c in cases
     ]
-    answers = [a for r in records.values() if (a := answer_of(r)) is not None]
-    bad = sum(hallucinated(a, existing) for a in answers)
+    answers = {k: a for k, r in records.items() if (a := answer_of(r)) is not None}
+    bad = sum(hallucinated(a, existing[k]) for k, a in answers.items())
     return Score(graded, list(records.values()), len(answers), bad)
 
 
@@ -214,10 +218,17 @@ def existing_ids(conn: Any, run: str, records: Sequence[RunRecord]) -> set[str]:
 
 def existing_in_runs(
     conn: Any, todo: Sequence[Investigation], records: dict[str, RunRecord]
-) -> set[str]:
-    """`existing_ids` of each investigation's answer in its own replay run."""
-    runs = {inv.run: [records[i.key] for i in todo if i.run == inv.run] for inv in todo}
-    return {i for run, mine in runs.items() for i in existing_ids(conn, run, mine)}
+) -> dict[str, set[str]]:
+    """Per investigation key, `existing_ids` in its own replay run: an ID that exists only in
+    another run is still hallucinated."""
+    runs: dict[str, list[Investigation]] = defaultdict(list)
+    for inv in todo:
+        runs[inv.run].append(inv)
+    out: dict[str, set[str]] = {}
+    for run, mine in runs.items():
+        found = existing_ids(conn, run, [records[i.key] for i in mine])
+        out.update({i.key: found for i in mine})
+    return out
 
 
 # --- Report --------------------------------------------------------------------------------
@@ -328,9 +339,12 @@ def eval_settings(env: Mapping[str, str] | None = None) -> LlmSettings:
     return replace(llm_settings(load_config(), env), fallback_model=None)
 
 
-def evaluate(cases_path: Path, data_dir: Path, *, final_eval: bool = False) -> str:
+def evaluate(
+    cases_path: Path, data_dir: Path, *, final_eval: bool = False, rerun: str | None = None
+) -> str:
     """Run, grade and log the frozen set; returns the report. Raises `AgentDisabled`, the
-    `RUN_ERRORS`, `RefusedError` (`_frozen`), or a database error."""
+    `RUN_ERRORS`, `RefusedError` (`_frozen`, `final_eval.once`: a test-week set runs once from
+    a clean commit), or a database error."""
     cases = aq.read(cases_path)
     split = _frozen(cases, data_dir, final_eval=final_eval)
     cfg, settings = load_config(), eval_settings()
@@ -349,22 +363,22 @@ def evaluate(cases_path: Path, data_dir: Path, *, final_eval: bool = False) -> s
             q = Question(inv.incident_id, inv.question, service.EVAL_OPERATOR)
             return service.investigate_and_store(scope, Llm(provider, settings, cfg), q, writer)
 
-        records = run_all(todo, ask)
-        s = score(cases, records, existing_in_runs(conn, todo, records))
-    model, code = ", ".join(sorted({r.model for r in s.runs})), tracking.code_version()
-    digest = hashlib.sha256(cases_path.read_bytes()).hexdigest()[:8]
-    runs = ", ".join(dict.fromkeys(inv.run for inv in todo))
-    provenance = {"Split": str(split), "Case set": f"{cases_path} ({digest})",
-                  "Replay runs": runs, "Model": model, "Fallback": "off (C7)",
-                  "Code": code}  # fmt: skip
-    md = render(s, provenance)
-    with tracking.start_run(report.EXPERIMENT, run_name=ROLE):
-        mlflow.set_tags({"role": ROLE, "split": str(split), "synthetic_faults": "yes",
-                         "model": model, "case_set": digest, "replay_run": runs,
-                         "code_version": code})  # fmt: skip
-        mlflow.log_metrics(metrics(s))
-        mlflow.log_text(md, "report.md")
-        mlflow.log_text(cases_csv(s), "cases.csv")
+        with fe.once(split, experiment=report.EXPERIMENT, role=ROLE, final_eval=final_eval,
+                     rerun=rerun) as code:  # fmt: skip
+            records = run_all(todo, ask)
+            s = score(cases, records, existing_in_runs(conn, todo, records))
+            model = ", ".join(sorted({r.model for r in s.runs}))
+            digest = hashlib.sha256(cases_path.read_bytes()).hexdigest()[:8]
+            runs = ", ".join(dict.fromkeys(inv.run for inv in todo))
+            provenance = {"Split": str(split), "Case set": f"{cases_path} ({digest})",
+                          "Replay runs": runs, "Model": model, "Fallback": "off (C7)",
+                          "Code": code}  # fmt: skip
+            md = render(s, provenance)
+            mlflow.set_tags({"synthetic_faults": "yes", "model": model, "case_set": digest,
+                             "replay_run": runs})  # fmt: skip
+            mlflow.log_metrics(metrics(s))
+            mlflow.log_text(md, "report.md")
+            mlflow.log_text(cases_csv(s), "cases.csv")
     return md
 
 
@@ -373,10 +387,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--cases", type=Path, default=aq.CASES)
     ap.add_argument("--data-dir", type=Path, default=Path("data"))
     ap.add_argument("--final-eval", action="store_true", help="allow a test-week set (Rule 7)")
+    ap.add_argument("--rerun", metavar="REASON", help="run a test-week set again, with a reason")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     try:
-        md = evaluate(args.cases, args.data_dir, final_eval=args.final_eval)
+        md = evaluate(args.cases, args.data_dir, final_eval=args.final_eval, rerun=args.rerun)
     except cli.RefusedError as exc:
         log.error("refused: %s", exc)
         return cli.REFUSED

@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-from contextlib import nullcontext
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -15,6 +13,7 @@ from evaluation import agent_questions as aq
 from evaluation.agent_questions import Stored
 from tests.agent.conftest import CORE, INCIDENT, RUN, T0, at, incident_row, scope
 from tests.evaluation.conftest import FAULTS, t
+from tests.fakes import FakeDbSettings
 
 DOMAIN = load_domain()
 FAULTS_ = DOMAIN.real_faults()
@@ -149,12 +148,21 @@ def test_a_change_after_the_update_is_neither_before_nor_after_onset() -> None:
     assert inc.changes_after == ("CHG-2",)
 
 
-def test_stored_reads_every_run_and_holds_its_days_to_the_split() -> None:
+def test_stored_holds_every_runs_days_to_the_split() -> None:
     _, db = scope(db_answers())
-    got, _ = aq.stored(db, [RUN, RUN], VALIDATION)
-    assert len(got) == 2
     with pytest.raises(ValueError, match="only test days"):
         aq.stored(db, [RUN], TEST)
+
+
+def test_a_day_two_runs_stored_is_asked_about_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The second run replayed the first run's day again as its history: only its own day's
+    incidents are new."""
+    copy = replace(OUTAGE, run="s", incident_id="INC-copy")
+    next_day = replace(OUTAGE, run="s", incident_id="INC-next", opened_at=T0 + timedelta(days=1))
+    by_run = {RUN: [OUTAGE], "s": [copy, next_day]}
+    monkeypatch.setattr(aq, "_stored_of", lambda _c, run, _split, _span: by_run[run])
+    got, _ = aq.stored(scope(db_answers())[1], [RUN, "s"], VALIDATION)
+    assert [i.incident_id for i in got] == [OUTAGE.incident_id, "INC-next"]
 
 
 def test_a_test_week_set_is_refused_without_final_eval(tmp_path: Path) -> None:
@@ -172,13 +180,9 @@ def test_the_test_week_set_reads_the_test_ground_truth_into_its_own_file(
         read.append(split)
         return aq.ground_truth.GroundTruth(FAULTS, "fp-test")
 
-    class Settings:
-        def connect(self) -> Any:
-            return nullcontext(None)
-
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(aq.ground_truth, "read", truth)
-    monkeypatch.setattr(aq.DbSettings, "from_env", lambda _role: Settings())
+    monkeypatch.setattr(aq.DbSettings, "from_env", lambda _role: FakeDbSettings())
     monkeypatch.setattr(
         aq, "stored", lambda _c, runs, split: read.append((runs, split)) or ([OUTAGE], CORE)
     )

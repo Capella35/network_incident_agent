@@ -1,8 +1,10 @@
-"""Test doubles shared by unit tests: a fake Kafka message and producer, a manual clock."""
+"""Test doubles shared by unit tests: a fake Kafka message and producer, a manual clock, fake
+database settings."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -106,3 +108,13 @@ class FakeConsumer:
 
     def close(self) -> None:
         self.events.append("close")
+
+
+@dataclass
+class FakeDbSettings:
+    """Stands in for `common.db.DbSettings`: `connect()` yields `conn` (patch `from_env`)."""
+
+    conn: Any = None
+
+    def connect(self) -> Any:
+        return nullcontext(self.conn)

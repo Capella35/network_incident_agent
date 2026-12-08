@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from contextlib import nullcontext
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -12,6 +11,7 @@ import pytest
 from classification.label import Label
 from evaluation import correlate_check as cc
 from evaluation import detect_check
+from tests.fakes import FakeDbSettings
 
 SITE = {"node_id": "SITE-1", "score": 3.0, "signature": "site_power"}
 AGG = {"node_id": "AGG-1", "score": 2.0, "signature": None}
@@ -137,10 +137,6 @@ def test_final_eval_reaches_the_replay_and_the_offline_side(
 ) -> None:
     seen: dict[str, object] = {}
 
-    class Settings:
-        def connect(self) -> Any:
-            return nullcontext(FakeConn(None))
-
     def replay_day(*_a: object, final_eval: bool, **_k: object) -> str:
         seen["replay"] = final_eval
         return "correlate-check-2013-12-16-abc"
@@ -149,7 +145,7 @@ def test_final_eval_reaches_the_replay_and_the_offline_side(
         seen["offline"] = final_eval
         return {}
 
-    monkeypatch.setattr(cc.DbSettings, "from_env", lambda _role: Settings())
+    monkeypatch.setattr(cc.DbSettings, "from_env", lambda _role: FakeDbSettings(FakeConn(None)))
     monkeypatch.setattr(cc, "require_running", lambda *_a: None)
     monkeypatch.setattr(cc.detect_check, "replay_day", replay_day)
     monkeypatch.setattr(cc, "wait_for_correlator", lambda *_a: 0)

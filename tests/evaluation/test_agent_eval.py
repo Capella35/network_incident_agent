@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -18,6 +19,7 @@ from evaluation import agent_eval as ev
 from evaluation import agent_questions as aq
 from evaluation.agent_questions import Case
 from tests.agent.conftest import AGENT_ON, CHANGE, CORE, INCIDENT, T0, scope
+from tests.fakes import FakeDbSettings
 
 DOMAIN = load_domain()
 OUTAGE, POWER = "cell_outage", "site_power"
@@ -126,7 +128,7 @@ def test_score_report_and_metrics() -> None:
         "INC-b": record(UNVERIFIED, answer(OUTAGE, "CELL-9-9")),  # wrong, and a missing ID
         "INC-c": record(FAILED),
     }
-    s = ev.score(cases, records, {"CELL-1-1", "INC-a"})
+    s = ev.score(cases, records, {key: {"CELL-1-1", "INC-a"} for key in records})
     assert (s.right, s.share, s.answered, s.hallucinated) == (2, 0.5, 2, 1)
     m = ev.metrics(s)
     assert m["score"] == 0.5 and m["score.root_node"] == 0.5 and m["score.no_fault"] == 0
@@ -185,6 +187,21 @@ def test_main_refuses_a_test_week_set_without_final_eval(tmp_path: Path) -> None
     assert ev.main(["--cases", str(path)]) == ev.cli.REFUSED
 
 
+def test_a_test_week_set_needs_a_clean_commit_before_any_question(
+    tmp_path: Path, local_mlflow: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "test.jsonl"
+    aq.write([replace(case(aq.TEAM), source=SOURCE | {"split": "test"})], path)
+    monkeypatch.setattr(ev.ground_truth, "fingerprint", lambda *_: "fp")
+    monkeypatch.setattr(ev, "eval_settings", lambda: None)
+    monkeypatch.setattr(ev, "provider_for", lambda _s: None)
+    monkeypatch.setattr(ev.DbSettings, "from_env", lambda _r: FakeDbSettings(SimpleNamespace()))
+    monkeypatch.setattr(ev, "_require_run", lambda *_a: None)
+    monkeypatch.setattr(ev.fe.tracking, "code_version", lambda: "abc+dirty")
+    monkeypatch.setattr(ev, "run_all", pytest.fail)  # refused before any LLM call
+    assert ev.main(["--cases", str(path), "--final-eval"]) == ev.cli.REFUSED
+
+
 def test_main_reports_a_missing_case_set_as_one_line(tmp_path: Path) -> None:
     assert ev.main(["--cases", str(tmp_path / "none.jsonl")]) == 1
 
@@ -210,5 +227,6 @@ def test_existing_ids_are_asked_in_each_investigations_own_run() -> None:
     in_s = replace(case(aq.TEAM, "INC-b"), source=SOURCE | {"replay_run": "s"})
     todo = ev.investigations([case(aq.TEAM), in_s])
     records = {"INC-a": record(a=answer()), "INC-b": record(a=answer(root="SITE-2"))}
-    ev.existing_in_runs(db, todo, records)
+    found = ev.existing_in_runs(db, todo, records)
     assert [(p["run"], p["ids"]) for _, p in db.asked] == [("r", ["CELL-1-1"]), ("s", ["SITE-2"])]
+    assert found.keys() == {"INC-a", "INC-b"}  # each answer checked against its own run

@@ -310,6 +310,15 @@ def require_current(study: Run) -> None:
         )
 
 
+def current_study(candidate: str) -> Run:
+    """`candidate`'s feasible study, checked `require_current`. ValueError if none or stale."""
+    study = feasible_studies().get(candidate)
+    if study is None:
+        raise ValueError(f"{candidate}: no feasible tuning study; run `make train`")
+    require_current(study)
+    return study
+
+
 def score_study(data_dir: Path, study: Run, v: Validation) -> ScoredStudy:
     """Score the validation weeks with a study's tuned model, as its trials were scored. Raises
     ValueError if the study was tuned under another `features.yaml` or fault schedule (its

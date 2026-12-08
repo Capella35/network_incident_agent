@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -53,8 +54,14 @@ def test_earlier_runs_counts_only_that_splits_runs(local_mlflow: None) -> None:
     assert final_eval.earlier_runs(TEST) == 0  # no experiment yet
     for split in (VALIDATION, TEST, VALIDATION):
         with final_eval.tracking.start_run(final_eval.EXPERIMENT, run_name="r"):
-            mlflow.set_tag("split", str(split))
+            mlflow.set_tags({"split": str(split), "role": final_eval.ROLE})
+    with final_eval.tracking.start_run(final_eval.EXPERIMENT, run_name="other"):
+        mlflow.set_tags({"split": str(TEST), "role": "agent-eval"})  # another role: not counted
     assert (final_eval.earlier_runs(TEST), final_eval.earlier_runs(VALIDATION)) == (1, 2)
+    with final_eval.tracking.start_run(final_eval.EXPERIMENT, run_name="deleted") as gone:
+        mlflow.set_tags({"split": str(TEST), "role": final_eval.ROLE})
+    MlflowClient().delete_run(gone.info.run_id)
+    assert final_eval.earlier_runs(TEST) == 2  # a deleted run still counts
 
 
 def _detection(*, detected: int, false: int = 0, delay: float | None = 1) -> metrics.Result:
@@ -91,7 +98,7 @@ def _scored(
 
 
 def _met(s: final_eval.Scored) -> list[bool | None]:
-    return [b.met for b in final_eval.bars(s.detection, s.correlation, s.classifier)]
+    return [b.met for b in final_eval.bars(s)]
 
 
 def test_every_bar_is_met_at_or_inside_its_limit() -> None:
@@ -115,9 +122,11 @@ def test_the_report_puts_the_bars_first_with_the_numbers_behind_them() -> None:
 
 
 def _fake_run_inputs(monkeypatch: pytest.MonkeyPatch, code: str = "abc123") -> None:
-    models = final_eval.Models(SimpleNamespace(), SimpleNamespace(), {})  # type: ignore[arg-type]
+    models = final_eval.Models(SimpleNamespace(), SimpleNamespace(), "v1")  # type: ignore[arg-type]
     monkeypatch.setattr(final_eval, "current_models", lambda _d: models)
-    monkeypatch.setattr(final_eval, "score", lambda _d, split, _m, **_k: _scored_for(split))
+    monkeypatch.setattr(
+        final_eval, "score", lambda _d, split, _m, **_k: replace(_scored(), split=split)
+    )
     monkeypatch.setattr(
         final_eval, "tags_of", lambda _d, s, _m: {"split": str(s.split), "code_version": code}
     )
@@ -125,17 +134,14 @@ def _fake_run_inputs(monkeypatch: pytest.MonkeyPatch, code: str = "abc123") -> N
     monkeypatch.setattr(final_eval.tracking, "code_version", lambda: code)
 
 
-def _scored_for(split: splits.Split) -> final_eval.Scored:
-    s = _scored()
-    return final_eval.Scored(
-        split, s.detection, s.correlation, s.incidents, s.classifier, s.signature
-    )
-
-
 def _runs(split: splits.Split) -> list[Any]:
-    exp = mlflow.get_experiment_by_name(final_eval.EXPERIMENT)
-    assert exp is not None
-    return list(MlflowClient().search_runs([exp.experiment_id], f"tags.split = '{split}'"))
+    return list(
+        mlflow.search_runs(
+            experiment_names=[final_eval.EXPERIMENT],
+            filter_string=f"tags.split = '{split}'",
+            output_format="list",
+        )
+    )
 
 
 def test_a_run_logs_the_report_metrics_and_artifacts(
@@ -170,6 +176,23 @@ def test_a_second_test_run_needs_a_reason_and_logs_it(
     assert reasons == ["-", "the MLflow server died"]
 
 
+def test_a_failed_test_attempt_counts_as_touching_the_test_weeks(
+    local_mlflow: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_run_inputs(monkeypatch)
+    scored = final_eval.score
+
+    def crash(*_a: object, **_k: object) -> final_eval.Scored:
+        raise ValueError("over the memory budget")
+
+    monkeypatch.setattr(final_eval, "score", crash)
+    with pytest.raises(ValueError, match="memory budget"):
+        final_eval.run(Path("data"), TEST, final_eval=True)
+    monkeypatch.setattr(final_eval, "score", scored)
+    with pytest.raises(cli.RefusedError, match="already scored"):
+        final_eval.run(Path("data"), TEST, final_eval=True)
+
+
 def test_the_cli_refuses_the_test_weeks_without_the_flag_and_scores_nothing(
     local_mlflow: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -200,9 +223,9 @@ def test_score_runs_one_pass_from_the_champions_alarms_to_labeled_incidents(
 
     def features_for(*_a: object, final_eval: bool = False, **_k: object) -> object:
         passed.append(final_eval)
-        return SimpleNamespace(frame=pl.DataFrame(), reference=None)
+        return SimpleNamespace(frame=pl.DataFrame(), reference=None, fault_schedule=SCHEDULE)
 
-    monkeypatch.setattr(final_eval.offline, "features_for", features_for)
+    monkeypatch.setattr(labels.offline, "features_for", features_for)
     monkeypatch.setattr(final_eval.tracking, "load_tuned", lambda _r: None)
     monkeypatch.setattr(final_eval.report, "gaps", lambda _f: pl.DataFrame())
     monkeypatch.setattr(
@@ -212,7 +235,7 @@ def test_score_runs_one_pass_from_the_champions_alarms_to_labeled_incidents(
     monkeypatch.setattr(
         final_eval.classification_report, "scored", lambda *_a: (scored, scored, "v")
     )
-    models = final_eval.Models(SimpleNamespace(info=SimpleNamespace(run_id="r")), None, {})  # type: ignore[arg-type]
+    models = final_eval.Models(SimpleNamespace(info=SimpleNamespace(run_id="r")), None, "v1")  # type: ignore[arg-type]
     s = final_eval.score(Path("data"), VALIDATION, models, final_eval=True)
     assert passed == [True]
     assert (s.correlation.incidents, s.correlation.false_incidents) == (2, 1)

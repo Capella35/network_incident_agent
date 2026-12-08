@@ -20,6 +20,22 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-12-07 — Milestone 6 Step 3 (part 1): the milestone review
+
+**What was built:**
+- `/simplify` over the M6 code diff (`feee435..`): one champion-scoring path (`labels.champion_features`, used by `labels` and `final_eval.detect`); `tune.current_study` (the feasible, current study: validation report, final eval, promote); `splits.EVALUATED`; `bars(Scored)`; `Models.correlator_version`; `earlier_runs` via `mlflow.search_runs`; dead split check and `_met` removed; test helpers shared (`tests/fakes.FakeDbSettings`, one `telemetry_for` fake in `test_offline`, `dataclasses.replace`).
+- `/code-review` medium, 7 findings; fixed the 4 important ones plus 1 nit: the once-guard opens its MLflow run before scoring (a failed test attempt counts), counts deleted runs, and now also covers `agent-eval` (clean commit, once, `--rerun`); `agent-questions` keeps each day's incidents from the first run that has it (a run also stores its same-split history day: checked in Postgres); hallucinations checked per replay run. Left, with reasons: DECISIONS 2026-12-07 (Step 3 review).
+- Skipped from `/simplify`, recorded as limits: a contextvar "test-weeks unlock" in `common.splits` instead of the `final_eval=` flag through ~12 signatures (a redesign of the guard right before the one test run); one shared refusal type for the five Rule 7 sites; the bar constants in one place (fixed by Rule 5, moving them adds churn).
+
+**Tests run and measured results:**
+- `make check`: 991 passed, 1 skipped, coverage 92.59%. `make test-integration`: 79 passed.
+- `make final-eval ARGS="--split validation"` after the refactor (run 3fa4ebc3): reproduces the recorded numbers exactly: 41/57 (71.9%) at 0.29 false incidents/day, z-score 37/57; root #1 36/38 (94.7%); 6/58 mislabeled; compression 67.95; peak 978 MiB.
+- No test-split run exists in MLflow (checked, deleted runs included) before the test weeks.
+
+**Decisions made:** DECISIONS 2026-12-07 (Step 3 review).
+
+**Open items:** the test weeks, once, from the review commit (the user's go-ahead).
+
 ## 2026-12-07 — Milestone 6 Step 2: `make demo` and the agent's test-week path
 
 **What was built:**
