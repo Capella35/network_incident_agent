@@ -20,6 +20,17 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-12-07 — Milestone 6 Step 5: v1 closed
+
+**What was built:**
+- No code. Step 5 closed by the user's decision; Milestone 6 and v1 marked done (milestone file, `CLAUDE.md` status, handoff).
+
+**Tests run and results:** docs only; `make check`: 992 passed, 1 skipped, coverage 92.59%.
+
+**Decisions made:** DECISIONS 2026-12-07 (v1 closed).
+
+**Open items:** none for v1.
+
 ## 2026-12-07 — Milestone 6 Step 4: README, write-up, screenshots, guardrail walk
 
 **What was built:**
