@@ -120,10 +120,10 @@ def test_stored_reads_incidents_their_signature_checks_and_change_events() -> No
 
 
 def test_stored_refuses_an_empty_run_a_training_day_and_unchecked_incidents() -> None:
-    with pytest.raises(ValueError, match="no incidents"):
+    with pytest.raises(ValueError, match="no incidents on validation days"):
         aq.stored(scope(db_answers(**{"FROM incidents WHERE": []}))[1], [RUN], VALIDATION)
     early = LISTED | {"opened_at": T0 - timedelta(days=20)}
-    with pytest.raises(ValueError, match="only validation"):
+    with pytest.raises(ValueError, match="no incidents on validation days"):
         aq.stored(scope(db_answers(**{"FROM incidents WHERE": [early]}))[1], [RUN], VALIDATION)
     unchecked = LISTED | {"root_candidates": [{"node_id": CELL_ID, "score": 1.0}]}
     with pytest.raises(ValueError, match="ranked before signature checks"):
@@ -150,8 +150,17 @@ def test_a_change_after_the_update_is_neither_before_nor_after_onset() -> None:
 
 def test_stored_holds_every_runs_days_to_the_split() -> None:
     _, db = scope(db_answers())
-    with pytest.raises(ValueError, match="only test days"):
+    with pytest.raises(ValueError, match="no incidents on test days"):
         aq.stored(db, [RUN], TEST)
+
+
+def test_incidents_on_an_earlier_splits_history_days_are_skipped() -> None:
+    """A test run replays clean validation history first; its incidents there are no test
+    cases."""
+    early = LISTED | {"incident_id": "INC-early", "opened_at": T0 - timedelta(days=20)}
+    _, db = scope(db_answers(**{"FROM incidents WHERE": [early, LISTED]}))
+    got, _ = aq.stored(db, [RUN], VALIDATION)
+    assert [i.incident_id for i in got] == [LISTED["incident_id"]]
 
 
 def test_a_day_two_runs_stored_is_asked_about_once(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -218,13 +218,16 @@ def _stored(
 
 
 def _stored_of(conn: Any, run: str, split: splits.Split, span: timedelta) -> list[Stored]:
+    """`run`'s incidents opened on a day of `split` (Rule 7). The others come from the clean
+    history of an earlier split the run replayed first (`detect_check.plan`): skipped."""
     rows = dict_rows(conn, _INCIDENTS, (run,))
-    if not rows:
-        raise ValueError(f"no incidents in replay run {run}")
-    for r in rows:
-        splits.require(r["opened_at"].astimezone(LOCAL_TZ).date(), split)
+    mine = [r for r in rows if splits.split_of(r["opened_at"].astimezone(LOCAL_TZ).date()) is split]
+    if not mine:
+        raise ValueError(f"no incidents on {split} days in replay run {run}")
+    if skipped := len(rows) - len(mine):
+        log.info("%s: %d incident(s) on its earlier-split history days skipped", run, skipped)
     changes = dict_rows(conn, _CHANGES, (run,))
-    return [_stored(run, r, changes, span) for r in rows]
+    return [_stored(run, r, changes, span) for r in mine]
 
 
 def _day(inc: Stored) -> date:
@@ -232,11 +235,11 @@ def _day(inc: Stored) -> date:
 
 
 def stored(conn: Any, runs: Sequence[str], split: splits.Split) -> tuple[list[Stored], str]:
-    """The runs' incidents (in run order; each on a day of `split`, Rule 7) and the core node.
+    """The runs' incidents on days of `split` (in run order; Rule 7) and the core node.
     A run also stores its same-split history days (`detect_check.plan`), so each local day's
     incidents come from the first run listed that has that day: no fault is asked about twice.
-    Raises ValueError for a run without incidents, on other days, or without stored signature
-    checks."""
+    Raises ValueError for a run without incidents on `split`'s days, or for incidents without
+    stored signature checks."""
     span = load_config().tools.max_span
     out: list[Stored] = []
     for run in runs:
