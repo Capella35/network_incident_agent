@@ -17,6 +17,10 @@ class Split(StrEnum):
     TEST = "test"
 
 
+# The splits frozen models are scored on, never fitted on (the test weeks only with --final-eval).
+EVALUATED = (Split.VALIDATION, Split.TEST)
+
+
 @cache
 def bounds() -> dict[Split, tuple[date, date]]:
     raw = yaml.safe_load(files("common").joinpath("splits.yaml").read_text(encoding="utf-8"))

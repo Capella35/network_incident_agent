@@ -20,6 +20,40 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-12-07 — Milestone 6 Step 3 (part 2): the test weeks, once
+
+**What was built:**
+- `agent-questions` skips incidents opened on an earlier split's history days (a test run replays clean validation history first; false incidents opened there on 2013-12-10 and 12-13) instead of refusing the run (commit 2d197b9; DECISIONS 2026-12-07). Found when the first `agent-questions` refused; nothing was written then.
+- Frozen test set `evals/cases/agent/test.jsonl` committed (171324c) before `agent-eval`, so it ran from a clean tree.
+
+**Tests run and measured results** (each once; full table in `evals/results-log.md`):
+- `make check` (2d197b9): 992 passed, 1 skipped, coverage 92.59%.
+- `make inject --split test --final-eval`: 73 SYNTHETIC faults (backhaul 15, cell_outage 14, config_push 14, congestion 13, site_power 17), schedule 6b66f8f9.
+- `make final-eval --split test --final-eval` (bcad894, run 427c9f77, peak 1,105 MiB): detected 61/73 (83.6%; z-score 44/73), KM delay 1 [0, 6], 1.59 false incidents/day (27 in 17 days; M2 grouping 5.94), root #1 47/50 (94.0%), mislabels 34/96 (35.4%; signature baseline 23/96). Bars met: delay, root #1; not met: detection, false incidents/day, mislabels.
+- `make correlate-check --day 2013-12-16 --final-eval`: MATCH (run correlate-check-2013-12-16-0bc059e4, 429 alarms, 5 = 5 incidents); `--day 2013-12-17`: MATCH (…-2c6c3637, 640 alarms, 7 = 7).
+- `make agent-questions --split test --final-eval`: 25 questions on 7 investigations (6 test incidents; 3 history-day incidents skipped).
+- `make agent-eval --final-eval` (171324c, run cd7938d7, `gpt-6-luna`): **23/25 = 92.0%** (bar met); 0 unverified, 0 failed, 0/7 hallucinated; 45 LLM calls, 121,885 tokens.
+
+**Decisions made:** DECISIONS 2026-12-07 (history-day incidents skipped). The 2-day agent set was kept (25 questions vs 28 on validation): no third day.
+
+**Open items:** Step 4 write-up must explain the misses honestly: congestion 3/13; holiday false incidents; `no_fault` 27/27 mislabeled (the M4 choice), the classifier 7/69 on real faults vs the baseline 17/69. Nothing is tuned after the test weeks.
+
+## 2026-12-07 — Milestone 6 Step 3 (part 1): the milestone review
+
+**What was built:**
+- `/simplify` over the M6 code diff (`feee435..`): one champion-scoring path (`labels.champion_features`, used by `labels` and `final_eval.detect`); `tune.current_study` (the feasible, current study: validation report, final eval, promote); `splits.EVALUATED`; `bars(Scored)`; `Models.correlator_version`; `earlier_runs` via `mlflow.search_runs`; dead split check and `_met` removed; test helpers shared (`tests/fakes.FakeDbSettings`, one `telemetry_for` fake in `test_offline`, `dataclasses.replace`).
+- `/code-review` medium, 7 findings; fixed the 4 important ones plus 1 nit: the once-guard opens its MLflow run before scoring (a failed test attempt counts), counts deleted runs, and now also covers `agent-eval` (clean commit, once, `--rerun`); `agent-questions` keeps each day's incidents from the first run that has it (a run also stores its same-split history day: checked in Postgres); hallucinations checked per replay run. Left, with reasons: DECISIONS 2026-12-07 (Step 3 review).
+- Skipped from `/simplify`, recorded as limits: a contextvar "test-weeks unlock" in `common.splits` instead of the `final_eval=` flag through ~12 signatures (a redesign of the guard right before the one test run); one shared refusal type for the five Rule 7 sites; the bar constants in one place (fixed by Rule 5, moving them adds churn).
+
+**Tests run and measured results:**
+- `make check`: 991 passed, 1 skipped, coverage 92.59%. `make test-integration`: 79 passed.
+- `make final-eval ARGS="--split validation"` after the refactor (run 3fa4ebc3): reproduces the recorded numbers exactly: 41/57 (71.9%) at 0.29 false incidents/day, z-score 37/57; root #1 36/38 (94.7%); 6/58 mislabeled; compression 67.95; peak 978 MiB.
+- No test-split run exists in MLflow (checked, deleted runs included) before the test weeks.
+
+**Decisions made:** DECISIONS 2026-12-07 (Step 3 review).
+
+**Open items:** the test weeks, once, from the review commit (the user's go-ahead).
+
 ## 2026-12-07 — Milestone 6 Step 2: `make demo` and the agent's test-week path
 
 **What was built:**

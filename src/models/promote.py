@@ -157,10 +157,7 @@ def promote(data_dir: Path, candidate: str) -> Decision:
     """Run the gate for `candidate`'s latest feasible study; register and alias it if it passes.
     Raises ValueError, before any data is read, if the candidate has no feasible study, it is
     stale, it is the champion's or a rolled-back version's, or the champion has no numbers."""
-    study = tune.feasible_studies().get(candidate)
-    if study is None:
-        raise ValueError(f"{candidate}: no feasible tuning study; run `make train`")
-    tune.require_current(study)
+    study = tune.current_study(candidate)
     client = MlflowClient()
     current = champion(client)
     _refuse_known(client, current, study.info.run_id)

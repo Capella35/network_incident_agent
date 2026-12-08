@@ -27,6 +27,31 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-06 | validation | replay run correlate-check-2013-12-03-bea32b26 (fault schedule 62d292f4) | **M5 Step D agent eval** (`make agent-eval`): frozen set `evals/cases/agent/validation.jsonl` (0962fe4e), 28 questions on 8 investigations, fallback off | `openai/gpt-oss-120b` (Groq free tier), MLflow run **ffb5e7dd** (`detector-evaluation`) | – | – | – | 2013-12-02 → 12-03 (2) | – | **agent score 60.7% (17/28; bar ≥ 80%, not met)**; answered runs 17/19 |
 | 2026-12-06 | validation | replay run correlate-check-2013-12-03-bea32b26 (fault schedule 62d292f4) | **M5 Step D agent eval, second run** after the provider change (DECISIONS 2026-12-06: OpenAI, prepaid credit): same frozen set (0962fe4e), fallback off | `gpt-6-luna` (OpenAI Responses API), MLflow run **f039bfad** | – | – | – | 2013-12-02 → 12-03 (2) | – | **agent score 85.7% (24/28; bar ≥ 80%, met)**; 0 failed runs; ≈ $0.02 |
 | 2026-12-06 | validation | 80c52048 (fault schedule 62d292f4) | **M6 Step 1 `make final-eval --split validation`**: the harness check, one pass over the milestone reports' scoring | `detector` v1, z-score study 6321919a, `correlation/1-6ac0818d`, `classifier` v4; MLflow `final-evaluation` run **c23ec5d2** | – | – | – | 2013-12-02 → 12-15 (14) | – | identical to the recorded reports: 41/57 at 0.29/day; 3,941 alarms → 58 incidents, root #1 94.7%; 6/58 mislabeled |
+| 2026-12-07 | validation | 80c52048 (fault schedule 62d292f4) | **M6 Step 3 review check** (`make final-eval --split validation` after `/simplify` + `/code-review`, commit bcad894) | same models; MLflow `final-evaluation` run **3fa4ebc3** | 71.9% (41/57) | 1 [0, 9] | 0.29 | 2013-12-02 → 12-15 (14) | 94.7% (36/38) | 10.3% (6/58): identical to c23ec5d2 |
+| 2026-12-07 | **test** (once) | ab44b818 (fault schedule 6b66f8f9, injector seed 20131216) | **M6 Step 3 final evaluation** (`make final-eval --split test --final-eval`, clean commit bcad894; peak 1,105 MiB) | `detector` v1, `correlation/1-6ac0818d`, `classifier` v4; MLflow `final-evaluation` run **427c9f77** | **83.6% (61/73; bar ≥ 90%, not met)**; z-score 44/73 | **1 [0, 6] (bar ≤ 2, met)** | **1.59 correlator incidents (27 in 17 days; bar ≤ 1, not met)**; M2 grouping 5.94 | 2013-12-16 → 2014-01-01 (17) | **94.0% (47/50; bar ≥ 80%, met)** | **35.4% (34/96; bar ≤ 10%, not met)**; signature baseline 24.0% (23/96) |
+| 2026-12-07 | **test** (once) | replay runs correlate-check-2013-12-16-0bc059e4, -2013-12-17-2c6c3637 (fault schedule 6b66f8f9) | **M6 Step 3 agent eval** (`make agent-eval --final-eval`, commit 171324c): frozen set `evals/cases/agent/test.jsonl` (de2384ca), 25 questions on 7 investigations, fallback off | `gpt-6-luna`, MLflow run **cd7938d7** (`detector-evaluation`) | – | – | – | 2013-12-16 → 12-17 (2) | – | **agent score 92.0% (23/25; bar ≥ 80%, met)**; 0 unverified, 0 failed, 0/7 hallucinated |
+
+## Milestone 6 test weeks (2026-12-07): touched once (Rule 7)
+
+Every number below was measured once from a committed tree and is not tuned afterwards. Faults, field reports, change events and topology are SYNTHETIC; latency / load / drop KPIs are MODELED. Test faults use the training magnitude ranges with the test seed (DECISIONS 2026-12-06).
+
+| Bar (specs/00-overview.md) | Test (17 days, 73 faults) | Validation (recorded) | Met on test |
+|---|---|---|---|
+| Faults detected ≥ 90% | 61/73 (83.6%) | 41/57 (71.9%) | no |
+| KM median delay ≤ 2 intervals | 1 [0, 6] | 1 [0, 9] | yes |
+| False incidents/day ≤ 1 (correlator) | 1.59 (27 in 17 days) | 0.29 | no |
+| Root #1 ≥ 80% of multi-cell incidents | 94.0% (47/50) | 94.7% (36/38) | yes |
+| Mislabel rate ≤ 10% | 35.4% (34/96) | 10.3% (6/58) | no |
+| Agent score ≥ 80% | 92.0% (23/25) | 85.7% (24/28) | yes |
+| Champion vs z-score baseline (detected) | 61 vs 44 of 73 | 41 vs 37 of 57 | reported |
+
+What the numbers say (read from run 427c9f77's report, nothing re-run):
+- **Detection:** backhaul, cell_outage and site_power 100%; config_push 12/14; **congestion 3/13**, the known miss (validation 1/12).
+- **False incidents:** 27 over 17 days including Christmas and New Year (the known holiday-traffic risk). The provisional M2 grouping of the same alarms gives 5.94/day; the correlator cuts it to 1.59.
+- **Mislabels:** all 27 false incidents are labeled as faults (`no_fault` 27/27: the rule switched off in M4 tuning, the user's choice, DECISIONS 2026-11-30); on the 69 real-fault incidents the classifier mislabels 7 (10.1%), the signature baseline 17 (24.6%). Overall the signature baseline (23/96) beats the classifier (34/96) because it does label some false incidents `no_fault` (6/27 wrong). Classifier constraint violations: 17/96.
+- **Correlation:** 9,370 alarms → 96 incidents (compression 97.6); misranks 3 (merge 1, missed 1, scoring 1).
+- **Parity on the test days:** correlate-check 2013-12-16 MATCH (429 alarms, 5 = 5 incidents), 2013-12-17 MATCH (640 alarms, 7 = 7), both `classifier/4`.
+- **Agent:** misses are one incident (root SITE-33, team field_ops) answered `unknown`; 45 LLM calls, 38 tool calls, 121,885 tokens.
 
 ## Milestone 5 agent eval (2026-12-06)
 

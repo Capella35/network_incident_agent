@@ -20,6 +20,8 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -27,7 +29,7 @@ from pathlib import Path
 import mlflow
 import polars as pl
 from mlflow import MlflowClient
-from mlflow.entities import Run
+from mlflow.entities import Run, ViewType
 from mlflow.entities.model_registry import ModelVersion
 
 from common import process, splits
@@ -42,13 +44,11 @@ from evaluation import (
 from evaluation.correlation_report import CorrelationResult
 from models import cli, detectors, tracking, tune
 from producer import data_prep, injector
-from streaming import offline
 
 log = logging.getLogger("evaluation.final_eval")
 
 EXPERIMENT = "final-evaluation"
 ROLE = "final-eval"
-SPLITS = (splits.Split.VALIDATION, splits.Split.TEST)
 # The Definition of done bars (specs/00-overview.md); the false-incident cap is tune.yaml's.
 DETECTION_RATE = 0.90
 MEDIAN_DELAY_INTERVALS = 2
@@ -72,18 +72,37 @@ def require_allowed(
         )
     if earlier and not rerun:
         raise cli.RefusedError(
-            f"the test weeks were already scored ({earlier} run(s) in {EXPERIMENT!r}); a rerun "
+            f"the test weeks were already scored ({earlier} earlier run(s)); a rerun "
             'needs --rerun "<reason>", recorded in DECISIONS.md (Rule 7)'
         )
 
 
-def earlier_runs(split: splits.Split) -> int:
-    """Runs of `split` already in `EXPERIMENT`."""
-    found = mlflow.get_experiment_by_name(EXPERIMENT)
-    if found is None:
-        return 0
-    runs = MlflowClient().search_runs([found.experiment_id], f"tags.split = '{split}'")
+def earlier_runs(split: splits.Split, *, experiment: str = EXPERIMENT, role: str = ROLE) -> int:
+    """`role`'s runs of `split` in `experiment`, failed and deleted ones included: an attempt
+    that read the test weeks counts, whatever became of its run."""
+    runs = mlflow.search_runs(
+        experiment_names=[experiment],
+        filter_string=f"tags.split = '{split}' and tags.role = '{role}'",
+        run_view_type=ViewType.ALL,
+        output_format="list",
+    )
     return len(runs)
+
+
+@contextmanager
+def once(
+    split: splits.Split, *, experiment: str, role: str, final_eval: bool, rerun: str | None
+) -> Iterator[str]:
+    """Rule 7 for one scored run: `require_allowed`, then the MLflow run, opened and tagged
+    (role, split, code, rerun reason) before the split is read, so a failed attempt is counted
+    by `earlier_runs` too. Yields the code version."""
+    code = tracking.code_version()
+    earlier = earlier_runs(split, experiment=experiment, role=role)
+    require_allowed(split, final_eval=final_eval, code=code, earlier=earlier, rerun=rerun)
+    with tracking.start_run(experiment, run_name=f"{role}-{split}"):
+        tags = {"role": role, "split": str(split), "code_version": code}
+        mlflow.set_tags({**tags, **({"rerun_reason": rerun} if rerun else {})})
+        yield code
 
 
 @dataclass(frozen=True)
@@ -98,16 +117,13 @@ def detect(
 ) -> Detection:
     """The champion and `baseline` on `split`'s `days` (SYNTHETIC faults), from one feature
     frame. Raises ValueError for a champion packaged with other features."""
-    with validation_report.loaded_champion() as champion:
-        out = offline.features_for(data_dir, days, inject=True, final_eval=final_eval)
-        validation_report.require_packaged_with(champion, out.reference)
-        _, found = tune.tuned_alarms(champion.package.tuned, out.frame)
-        _, base = tune.tuned_alarms(tracking.load_tuned(baseline.info.run_id), out.frame)
-        gaps, version, reference = report.gaps(out.frame), champion.version, out.reference
-        del out  # every day's features: only the alarms and gaps are needed from here on
-    result, schedule = report.score(data_dir, found, days=days, gaps=gaps, split=split)
+    scoring, frame = labels.champion_features(data_dir, days, final_eval=final_eval)
+    _, base = tune.tuned_alarms(tracking.load_tuned(baseline.info.run_id), frame)
+    gaps = report.gaps(frame)
+    del frame  # every day's features: only the alarms and gaps are needed from here on
+    result, _ = report.score(data_dir, scoring.alarms, days=days, gaps=gaps, split=split)
     base_result, _ = report.score(data_dir, base, days=days, gaps=gaps, split=split)
-    return Detection(labels.Scoring(version, reference, found, schedule), result, base_result)
+    return Detection(scoring, result, base_result)
 
 
 @dataclass(frozen=True)
@@ -117,29 +133,24 @@ class Bar:
     met: bool | None  # None: reported, no bar
 
 
-def _met(value: float | None, ok: bool) -> bool:
-    return value is not None and ok
-
-
-def bars(
-    d: Detection, corr: CorrelationResult, classified: classification_report.Scored
-) -> list[Bar]:
+def bars(scored: Scored) -> list[Bar]:
     """Every Definition of done bar this run measures, next to its number."""
+    d, corr = scored.detection, scored.correlation
     s, cap = d.champion.overall, tune.load_config().max_false_incidents_per_day
     rate, delay = s.detection_rate, s.delay.value
     root = corr.overall.rates()["root_first_rate"]
-    wrong = classified.mislabels.overall
+    wrong = scored.classifier.mislabels.overall
     base = d.baseline.overall
     return [
         Bar(
             f"Faults detected >= {DETECTION_RATE:.0%}",
             f"{s.detected}/{s.observable} ({report.pct(rate)})",
-            _met(rate, rate is not None and rate >= DETECTION_RATE),
+            rate is not None and rate >= DETECTION_RATE,
         ),
         Bar(
             f"KM median delay <= {MEDIAN_DELAY_INTERVALS} intervals",
             f"{report.num(delay)} [{report.num(s.delay.low)}, {report.num(s.delay.high)}]",
-            _met(delay, delay is not None and delay <= MEDIAN_DELAY_INTERVALS),
+            delay is not None and delay <= MEDIAN_DELAY_INTERVALS,
         ),
         Bar(
             f"False incidents/day <= {cap:g} (correlator incidents)",
@@ -154,13 +165,13 @@ def bars(
         Bar(
             f"Root #1 >= {ROOT_FIRST_RATE:.0%} of multi-cell incidents",
             f"{corr.overall.root_first}/{corr.overall.multi_cell} ({report.pct(root)})",
-            _met(root, root is not None and root >= ROOT_FIRST_RATE),
+            root is not None and root >= ROOT_FIRST_RATE,
         ),
         Bar("Compression (alarms per incident)", report.num(corr.compression), None),
         Bar(
             f"Mislabel rate <= {MISLABEL_RATE:.0%}",
             wrong.text(),
-            _met(wrong.rate, wrong.rate is not None and wrong.rate <= MISLABEL_RATE),
+            wrong.rate is not None and wrong.rate <= MISLABEL_RATE,
         ),
         Bar(
             "Champion vs z-score baseline (faults detected)",
@@ -205,7 +216,7 @@ def render(s: Scored, provenance: dict[str, str]) -> str:
         "",
         "## Definition of done bars (the agent's: `make agent-eval`)",
         "",
-        *bar_table(bars(d, s.correlation, s.classifier)),
+        *bar_table(bars(s)),
         "",
         "## Detection: champion vs z-score baseline",
         "",
@@ -234,22 +245,17 @@ class Models:
 
     baseline: Run  # the z-score tuning study
     classifier: ModelVersion
-    classifier_tags: dict[str, str]  # `classify.scored_on`: where it was fitted and scored
+    correlator_version: str  # the correlator `classifier` was scored with (current)
 
 
 def current_models(data_dir: Path) -> Models:
     """The baseline study and `classifier@champion`. Raises ValueError if either is missing or
     stale (tuned or scored on other features, data, detector or correlator)."""
-    baseline = tune.feasible_studies().get(validation_report.BASELINE)
-    if baseline is None:
-        raise ValueError(
-            f"{validation_report.BASELINE}: no feasible tuning study for the baseline; `make train`"
-        )
-    tune.require_current(baseline)
+    baseline = tune.current_study(validation_report.BASELINE)
     client = MlflowClient()
     champion = classification_report.classifier_champion(client)
     tags = classification_report.require_current(data_dir, client, champion)
-    return Models(baseline, champion, tags)
+    return Models(baseline, champion, tags["correlator_version"])
 
 
 def score(data_dir: Path, split: splits.Split, m: Models, *, final_eval: bool) -> Scored:
@@ -280,7 +286,7 @@ def tags_of(data_dir: Path, s: Scored, m: Models) -> dict[str, str]:
         "detector_seed": str(detectors.load_config().seed),
         "detector_version": s.detection.scoring.version,
         "baseline_study": m.baseline.info.run_id,
-        "correlator_version": m.classifier_tags["correlator_version"],  # current settings
+        "correlator_version": m.correlator_version,
         "classifier_version": str(m.classifier.version),
         "code_version": tracking.code_version(),
     }
@@ -328,21 +334,15 @@ def metrics_of(s: Scored) -> dict[str, float]:
 def run(
     data_dir: Path, split: splits.Split, *, final_eval: bool = False, rerun: str | None = None
 ) -> str:
-    """Check, score, log one MLflow run in `EXPERIMENT`; returns the report. Raises
+    """Check, score, log one MLflow run in `EXPERIMENT` (`once`); returns the report. Raises
     cli.RefusedError (`require_allowed`), ValueError for stale models, as the reports otherwise."""
-    if split not in SPLITS:
-        raise ValueError(f"the final evaluation scores {', '.join(SPLITS)}, not {split}")
-    code = tracking.code_version()
-    require_allowed(
-        split, final_eval=final_eval, code=code, earlier=earlier_runs(split), rerun=rerun
-    )
-    m = current_models(data_dir)
-    s = score(data_dir, split, m, final_eval=final_eval)
-    tags = tags_of(data_dir, s, m)
-    md = render(s, provenance(tags, rerun))
-    peak = process.check_budget(ROLE, detectors.load_config().memory_budget_mib)
-    with tracking.start_run(EXPERIMENT, run_name=f"{ROLE}-{split}"):
-        mlflow.set_tags({**tags, **({"rerun_reason": rerun} if rerun else {})})
+    m = current_models(data_dir)  # no data read: a stale model is not a test-week attempt
+    with once(split, experiment=EXPERIMENT, role=ROLE, final_eval=final_eval, rerun=rerun):
+        s = score(data_dir, split, m, final_eval=final_eval)
+        tags = tags_of(data_dir, s, m)
+        md = render(s, provenance(tags, rerun))
+        peak = process.check_budget(ROLE, detectors.load_config().memory_budget_mib)
+        mlflow.set_tags(tags)
         mlflow.log_metrics({**metrics_of(s), "peak_rss_mib": peak})
         mlflow.log_text(md, "report.md")
         mlflow.log_text(report.outcomes_csv(s.detection.champion), "champion_fault_outcomes.csv")
@@ -357,7 +357,7 @@ def run(
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
-    ap.add_argument("--split", type=splits.Split, choices=SPLITS, required=True)
+    ap.add_argument("--split", type=splits.Split, choices=splits.EVALUATED, required=True)
     ap.add_argument("--final-eval", action="store_true", help="allow the test weeks (Rule 7)")
     ap.add_argument("--rerun", metavar="REASON", help="score the test weeks again, with a reason")
     ap.add_argument("--data-dir", type=Path, default=Path("data"))

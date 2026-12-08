@@ -38,7 +38,7 @@ Search before you write (`CLAUDE.md` → Code quality). Existing helpers, by mod
 - `correlation.pipeline.correlate` (alarms → ranked incidents: every caller)
 - `streaming.scoring.stamp` (alarm rows → message columns)
 - `streaming.features.Spec.matches`
-- `tests/fakes.py` (fake Kafka message and producer, fake clock)
+- `tests/fakes.py` (fake Kafka message and producer, fake clock, `FakeDbSettings` for a patched `DbSettings.from_env`)
 - `tests/integration/conftest.py` (throwaway topics, producer, writer connection, read-back)
 - `models.tracking.register` / `log_pyfunc` (register + alias any model; log a pyfunc with its code)
 - `models.tune.optimize` (a budgeted, seeded Optuna study, R1/R4)
@@ -58,6 +58,9 @@ Search before you write (`CLAUDE.md` → Code quality). Existing helpers, by mod
 - `common.domain.loader.validation_reasons` (a pydantic error on one line)
 - `agent.service.investigate_and_store` (one stored, logged agent run: console and eval)
 - `evaluation.labels.correlated` / `incident_frame` / `Scoring` (a champion's alarms → correlated incidents → labeled feature rows: labels and the final evaluation)
+- `evaluation.labels.champion_features` (`detector@champion`'s alarms on injected days, with the feature frame they were scored on)
+- `models.tune.current_study` (a detector's feasible, current tuning study, or ValueError)
+- `common.splits.EVALUATED` (the splits frozen models are scored on: validation, test)
 - `evaluation.classification_report.scored` / `require_current` / `classifier_champion`
 - `tests/evaluation/conftest.py` (`labeled_incidents`, `labeler_output`)
 - `agent.tools.signature_checks` / `known_nodes` / `parents`

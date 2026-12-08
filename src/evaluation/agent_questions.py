@@ -32,7 +32,7 @@ import logging
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -218,21 +218,34 @@ def _stored(
 
 
 def _stored_of(conn: Any, run: str, split: splits.Split, span: timedelta) -> list[Stored]:
+    """`run`'s incidents opened on a day of `split` (Rule 7). The others come from the clean
+    history of an earlier split the run replayed first (`detect_check.plan`): skipped."""
     rows = dict_rows(conn, _INCIDENTS, (run,))
-    if not rows:
-        raise ValueError(f"no incidents in replay run {run}")
-    for r in rows:
-        splits.require(r["opened_at"].astimezone(LOCAL_TZ).date(), split)
+    mine = [r for r in rows if splits.split_of(r["opened_at"].astimezone(LOCAL_TZ).date()) is split]
+    if not mine:
+        raise ValueError(f"no incidents on {split} days in replay run {run}")
+    if skipped := len(rows) - len(mine):
+        log.info("%s: %d incident(s) on its earlier-split history days skipped", run, skipped)
     changes = dict_rows(conn, _CHANGES, (run,))
-    return [_stored(run, r, changes, span) for r in rows]
+    return [_stored(run, r, changes, span) for r in mine]
+
+
+def _day(inc: Stored) -> date:
+    return inc.opened_at.astimezone(LOCAL_TZ).date()
 
 
 def stored(conn: Any, runs: Sequence[str], split: splits.Split) -> tuple[list[Stored], str]:
-    """The runs' incidents (in run order; each on a day of `split`, Rule 7) and the core node.
-    Raises ValueError for a run without incidents, on other days, or without stored signature
-    checks."""
+    """The runs' incidents on days of `split` (in run order; Rule 7) and the core node.
+    A run also stores its same-split history days (`detect_check.plan`), so each local day's
+    incidents come from the first run listed that has that day: no fault is asked about twice.
+    Raises ValueError for a run without incidents on `split`'s days, or for incidents without
+    stored signature checks."""
     span = load_config().tools.max_span
-    out = [inc for run in runs for inc in _stored_of(conn, run, split, span)]
+    out: list[Stored] = []
+    for run in runs:
+        mine = _stored_of(conn, run, split, span)
+        seen = {_day(inc) for inc in out}
+        out += [inc for inc in mine if _day(inc) not in seen]
     core = dict_rows(conn, _CORE, (DOMAIN.topology_types()[0].name,))[0]["node_id"]
     return out, core
 
@@ -249,14 +262,13 @@ def read(path: Path = CASES) -> list[Case]:
     return [Case(**json.loads(line)) for line in lines if line.strip()]
 
 
-SPLITS = (splits.Split.VALIDATION, splits.Split.TEST)
-
-
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("--run", required=True, nargs="+", action="extend",
                     help="the replay run(s) whose incidents are asked about")  # fmt: skip
-    ap.add_argument("--split", type=splits.Split, choices=SPLITS, default=splits.Split.VALIDATION)
+    ap.add_argument(
+        "--split", type=splits.Split, choices=splits.EVALUATED, default=splits.Split.VALIDATION
+    )
     ap.add_argument("--final-eval", action="store_true", help="allow the test weeks (Rule 7)")
     ap.add_argument("--data-dir", type=Path, default=Path("data"))
     ap.add_argument("--out", type=Path, help="default: evals/cases/agent/<split>.jsonl")

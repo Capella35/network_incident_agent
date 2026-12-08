@@ -82,11 +82,20 @@ def _champion_alarms(data_dir: Path, split: splits.Split, days: list[date]) -> S
         with validation_report.champion_scored(data_dir) as champ:
             v = champ.validation
             return Scoring(champ.version, v.reference, champ.alarms, champ.fault_schedule)
+    return champion_features(data_dir, days)[0]
+
+
+def champion_features(
+    data_dir: Path, days: list[date], *, final_eval: bool = False
+) -> tuple[Scoring, pl.DataFrame]:
+    """`detector@champion`'s alarms on `days` (SYNTHETIC faults injected) and the feature frame
+    they were scored on. Raises ValueError for a champion packaged with other features."""
     with validation_report.loaded_champion() as champion:
-        scored = offline.features_for(data_dir, days, inject=True)
+        scored = offline.features_for(data_dir, days, inject=True, final_eval=final_eval)
         validation_report.require_packaged_with(champion, scored.reference)
         _, found = tune.tuned_alarms(champion.package.tuned, scored.frame)
-        return Scoring(champion.version, scored.reference, found, scored.fault_schedule)
+        scoring = Scoring(champion.version, scored.reference, found, scored.fault_schedule)
+        return scoring, scored.frame
 
 
 def labeled(data_dir: Path, split: splits.Split) -> Labeled:
