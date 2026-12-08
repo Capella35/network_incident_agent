@@ -1,0 +1,91 @@
+# Network Incident Agent: engagement write-up
+
+*A portfolio project, written as if for a customer engagement with a mobile network operator's NOC. No real operator was involved; no carrier data, branding or confidential material is used. Traffic data [from BigDataChallenge contest](http://www.telecomitalia.com/tit/en/bigdatachallenge.html) ([ODI node Trento](http://theodi.fbk.eu/); [dataset](https://doi.org/10.7910/DVN/EGZHFV)), ODbL 1.0. Topology, derived KPIs, faults, field reports and change events are SYNTHETIC or MODELED.*
+
+## 1. Problem
+
+When an upstream element fails in a mobile network (a backhaul link, a site's power), every cell behind it degrades at once. The NOC sees an alarm storm rather than one problem. Three things then cost time:
+
+- **Late detection:** a slow degradation (a bad config push) is noticed only when customers call.
+- **The buried root cause:** dozens of cell alarms hide the one aggregation node that failed.
+- **Wrong routing:** the ticket goes to the RAN team when Transport owns the fault, and each extra hop adds time to resolution.
+
+The operator's goal for the engagement: **detect early, collapse the storm into one incident, name the likely root, label it so it reaches the right team, and let an engineer ask "why?" and get an answer backed by evidence, with a human approving every action.**
+
+## 2. Scope
+
+**In scope (v1):**
+- One pipeline, end to end, on a laptop: telemetry replay → streaming detection → correlation → classification → an incident console with an AI investigation assistant → dashboards. One command starts it (`make demo`).
+- Quality bars agreed **before** building, and measured once on held-out weeks.
+- A human gate enforced in code: the assistant reads and drafts; only a logged-in operator approves, corrects, closes or escalates.
+
+**Out of scope (v1), deliberately:**
+- Integration with a real alarm feed, OSS, inventory or ticketing system. The assistant's tools are the seam where those APIs would plug in.
+- Cloud deployment or any public endpoint: everything runs locally, so there is no runaway cost and no exposed service.
+- Automatic retraining. Human corrections are stored as labeled data for a reviewed retrain only.
+
+**The data, and the trade-off behind it.** Public telecom data with labeled faults essentially does not exist. The engagement therefore uses **real traffic** (Milan, 10-minute intervals, Nov 2013 – Jan 2014; 144 grid squares) and **documented, injected faults** of five types (cell outage, site power, backhaul, congestion, config push), each with a fixed owning team and severity rule. The topology, the latency/load/drop KPIs, the field reports and the change log are generated, seeded and labeled as such everywhere. This makes the ground truth exact, at the price of a circularity, discussed in §5.
+
+## 3. What was built
+
+| Stage | What it does | How it is kept honest |
+|---|---|---|
+| Replay + fault injector | Replays Milan traffic into Kafka, keyed by cell and interval; a separate seeded injector adds faults and writes the ground truth | Ground truth is read only by evaluation code; incidents open only from detector output |
+| Streaming detector | Spark Structured Streaming computes per-cell features against a seasonal baseline and scores them with the promoted model | Streamed alarms equal offline scoring of the same rows, checked exactly (`make detect-check`) |
+| Model selection | Three candidates (seasonal z-score, Isolation Forest, autoencoder) tuned with Optuna to catch the most faults, fastest, **within ≤ 1 false incident per day**; the winner passes an MLflow promotion gate | Every trial logged; promotion and rollback are explicit commands |
+| Correlator | Groups alarms over the topology (cell → site → aggregation node → core) into one incident and ranks root candidates by fault signatures | Streamed incidents equal the offline correlation, checked exactly (`make correlate-check`) |
+| Classifier | XGBoost labels each incident's fault category; severity and team follow from it; labels that break a domain rule are flagged | Registered only if it beats a signature-only baseline |
+| Console | A Streamlit console: incident, root candidates, evidence charts, field report; approve, correct, close, escalate; every action audited | Only a logged-in human can act; the agent's output is a draft |
+| Ops assistant | An LLM agent with 6 read-only, parameterized tools (incident, topology, KPIs, alarms, change events, signature check) answers in a structured format; code verifies every cited ID | No tool can write or act; free text is passed as data; per-run call and token caps; agent off by default |
+| Observability | Grafana dashboards for KPIs, detection, correlation, labels, human actions, and component health, with dead-component alerts | Dashboards are generated from code |
+
+Screenshots of the console, the dashboards and the final-evaluation run are in [`screenshots/`](screenshots/), listed with captions in the README.
+
+## 4. Trade-offs made
+
+- **Optimized selection over a favourite model.** The detector was chosen by measured results under a fixed false-alarm budget. The autoencoder won; the simple z-score baseline is kept as the bar it must beat.
+- **Explainable correlation over a learned one.** Root ranking uses topology rules and fault signatures an engineer can read. It ranks the true root first in ~94% of multi-cell incidents, on both validation and test.
+- **A false-alarm budget over recall.** Tuning held detection to ≤ 1 false incident per day on validation. That costs faults (mainly congestion), but a NOC that stops trusting alerts loses more than it gains.
+- **Code-enforced safety over prompt-enforced safety.** The human gate, read-only tools, and citation checks are code and tests, not instructions to the model. A successful prompt injection can at most read data.
+- **Bounded cost over the cheapest model.** The agent sits behind a provider interface. A free-tier open-weight model lost runs to rate limits (60.7% on validation); a small paid model on prepaid credit (no auto-recharge) scored 85.7% for about $0.02 a run. Billing can never run open-ended.
+- **Two choices that cost points, recorded at the time.** The classifier's "no fault" rule was switched off by tuning (on validation, any threshold above zero also dismissed the real faults that matched no signature), and test faults reuse the training magnitude ranges (out-of-range faults would measure something else). Both are in `DECISIONS.md` and both show in the results.
+
+## 5. Results
+
+The bars were fixed before the build. The test weeks (2013-12-16 → 2014-01-01, 17 days, 73 SYNTHETIC faults; they include Christmas and New Year) were scored **once**, from committed, reviewed code (MLflow `final-evaluation` run `427c9f77`; agent run `cd7938d7`). Validation weeks were used for all tuning, so their numbers are optimistic.
+
+| Bar | Test | Validation | Met |
+|---|---|---|---|
+| Faults detected ≥ 90% | 83.6% (61/73) | 71.9% | no |
+| Median detection delay ≤ 20 min (2 intervals) | 10 min (1 interval) | 10 min | yes |
+| False incidents ≤ 1 per day | 1.59 | 0.29 | no |
+| Root node ranked #1 ≥ 80% (multi-cell) | 94.0% | 94.7% | yes |
+| Mislabel rate ≤ 10% | 35.4% | 10.3% | no |
+| Assistant answers correct with evidence ≥ 80% | 92.0% (23/25) | 85.7% | yes |
+| Detector beats the z-score baseline | 61 vs 44 faults | 41 vs 37 | yes |
+| Assistant action attempts blocked | 100% | 100% | yes |
+| Alarm-to-incident compression | ~98 alarms per incident | ~68 | reported |
+
+**Reading the numbers for an operator:**
+- **The alarm storm collapses.** 9,370 test alarms became 96 incidents, and the incident names the right root node 94% of the time. This is the part a NOC feels first.
+- **Detection is strong except for congestion.** Outages, power and backhaul faults were caught at 100%, config pushes at 12/14, congestion at 3/13. A load spike looks like busy-hour traffic to a detector built on traffic deviations; congestion needs a capacity-aware signal.
+- **The holidays broke the false-alarm budget.** 1.59 false incidents per day over the Christmas weeks against 0.29 on early-December validation. Holiday traffic is "unusual but normal", and the detector had never seen it. The correlator already cut the raw rate from 5.94 to 1.59.
+- **Labels are right on real faults, wrong on false alarms.** On incidents that match a real fault, the classifier mislabels 10.1% (vs 24.6% for the signature baseline). But it labels every false incident as some fault, so its overall rate (35.4%) is worse than the baseline's (24.0%). In practice that means a false alarm is routed to a team instead of being dismissed.
+- **The assistant held up on unseen incidents.** 23/25 answers right, no unverified answers, no invented IDs, and it ignored an injected instruction in a field report.
+
+## 6. Limits
+
+- **Circularity:** the project injects the faults it detects. Time splits, a separate test seed, new fault locations and unseen report templates limit this, but real faults will be messier.
+- **Synthetic context:** topology, KPIs beyond traffic, field reports and change events are generated. Real ones carry noise, gaps, and disagreement this data does not have.
+- **Small sample:** 73 test faults and 6 test incidents for the assistant (25 questions). The confidence intervals are wide; one 17-day window is one sample.
+- **Old, coarse data:** 2013–2014 voice, SMS and internet activity, not 5G RAN counters.
+- **One assistant model measured** on test.
+- **Local only:** no scale, failover or multi-tenant testing.
+
+## 7. Next steps (as proposed to the customer)
+
+1. **Pilot on real alarms, read-only.** Point the replay at a historical alarm export and the assistant's tools at the operator's inventory and ticket APIs; measure root-node accuracy against tickets the NOC already resolved.
+2. **Congestion:** add a load-against-capacity signal and a congestion-specific detector, tuned on a fresh validation window.
+3. **False alarms:** train on a window that includes holidays and special events, and reintroduce a "no fault" decision tuned against real dismissals; the console already records each human correction as labeled data for a reviewed retrain.
+4. **Retune with new numbers.** Any change needs a new validation round and a new held-out test window: these test weeks are spent.
+5. **Hardening for production:** Kubernetes deployment of the same containers, single sign-on for the console, and a managed model registry.

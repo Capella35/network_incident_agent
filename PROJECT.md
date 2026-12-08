@@ -146,6 +146,7 @@ Moved to `specs/00-overview.md` → Definition of done (2026-11-22). Changing a 
 | 2026-11-26 | **KPI deviation features (M2 Step 6b):** real traffic KPIs on `log1p` against the clock; MODELED latency judged against load (training-week load curve; user's proposal); MODELED drop rate not detected (a function of load only). Measured: Isolation Forest 6 → 32 and autoencoder 14 → 32 of 57 faults within ≤ 1 false incident/day; z-score still infeasible. Details: `DECISIONS.md`. |
 | 2026-11-26 | **Union of Isolation Forest + autoencoder alarms (M2 Step 6c):** chosen from a miss diagnosis (misses long and large, the two detectors' misses mostly different); 38/57 at 0.86 false incidents/day, KM median 6 (from 32/57, KM 9–10). Short of the 90% / ≤ 2 bars. Details: `DECISIONS.md`. |
 | 2026-12-06 | **Ops agent on OpenAI `gpt-6-luna`, prepaid credit (M5 Step D; the user).** Rule 10 / C1 amended from "no payment method" to "no open-ended billing" (Groq free tier, or OpenAI prepaid credit with auto-recharge off). The agent eval: 60.7% on Groq's free tier (3 of 8 runs lost to rate limits), **85.7% on `gpt-6-luna`** (bar ≥ 80% met, ≈ $0.02 a run). Groq stays as the free option. Details: `DECISIONS.md`. |
+| 2026-12-07 | **Repo license: MIT (the user).** Code and docs only; the Milan data stays ODbL 1.0 and is never redistributed. |
 
 ## Still open
 

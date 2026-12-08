@@ -20,6 +20,27 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-12-07 — Milestone 6 Step 4: README, write-up, screenshots, guardrail walk
+
+**What was built:**
+- `README.md` rewritten for v1: status, Results (test beside validation and the bar; detection by fault type, champion vs z-score; what the misses mean), screenshots table, quick start (setup → data → calibrate/baseline → inject → up → train → promote → classify → `make demo`), repo layout, Known limits, Licenses, Later.
+- `docs/write-up.md`: problem → scope → what was built → trade-offs → results → limits → next steps, with the ODbL attribution.
+- `docs/screenshots/`: console (incident list + labels, evidence, a verified agent draft), Grafana (KPIs, detection, correlation, classification + agent) from the test parity run `correlate-check-2013-12-17-2c6c3637`, and MLflow run `427c9f77`'s report. Taken by the user (logins live in `.env`); checked: no username, email or personal detail (operator `ops.admin` is a generic account). The draft is one LLM call (7 calls, 17,610 tokens). The selected incident opened on a replayed history day (2013-12-10) and is false; the draft rules out all five types and calls it a false alarm.
+
+**Guardrail walk** (`specs/08-guardrails.md`; due this milestone C8, C9, L1–L4; every other item re-walked):
+- **C8** pass: no cloud SDKs, IaC or deploy files in the repo; nothing billable outside the laptop. **C9 / S1** pass: live sockets on `127.0.0.1` only (3000, 4040, 5001, 5433, 8501, 9092); `0.0.0.0` appears only inside the MLflow container's bind, published to `127.0.0.1`.
+- **L1** pass: no carrier logo or branding in code, UI, dashboards or screenshots; "Telecom Italia" appears only as the dataset's name in its required ODbL attribution and data-source docs (README, PROJECT, specs/02, DECISIONS), never as an affiliation. **L2** pass: README states the data source and that topology, KPIs, faults, reports and change events are SYNTHETIC or MODELED. **L3** pass: no employer material (self-check). **L4** pass: dependency and dataset license table in the README (Apache-2.0, BSD-3, MIT, LGPL-3.0 psycopg, Grafana image AGPL-3.0 used unmodified; Milan ODbL 1.0). The repo is MIT (`LICENSE`, the user's choice 2026-12-07).
+- **C1/P2** recorded 2026-12-06 (prepaid credit, auto-recharge off; Groq ZDR). **C2–C5, A1–A5** covered by tests (`tests/agent/test_human_gate.py`, `tests/console/test_human_gate.py`, provider quota, tool whitelist, run caps, integration stack). **C6** every run traced (console trace, `agent_runs`/steps). **C7** pass: CI runs only `make check`; `agent-eval` ran once per change.
+- **R1** 10 memory limits in Compose; **R2** retention in `kafka/create-topics.sh`; **R3** `make clean` / `clean-stack` / `clean-plan`; **R4** Optuna 40 trials / 900 s; **R5** 144 cells, the full stack ran the test parity days.
+- **P1/P6** tool outputs built in code, no env values or paths in prompts; no key patterns in tracked files or logs. **P3** attribution link "from BigDataChallenge contest" in README and write-up (the video is the user's). **P4** `data/` git-ignored. **P5** aggregated grid-square data only.
+- **S2** every password `:?` required from `.env`, Grafana anonymous access and sign-up off; **S3** gitleaks pre-commit and CI; **S4** separate readonly / pipeline / console / agent DB users; **S5** pinned image tags and `uv.lock`; **S6** data downloaded manually, no dataset code run.
+
+**Tests run and results:** `make check`: 992 passed, 1 skipped, coverage 92.59% (docs only; no code changed).
+
+**Decisions made:** repo license MIT (DECISIONS 2026-12-07).
+
+**Open items:** Step 5, the video, is the user's.
+
 ## 2026-12-07 — Milestone 6 Step 3 (part 2): the test weeks, once
 
 **What was built:**

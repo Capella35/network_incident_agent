@@ -2,9 +2,11 @@
 
 **Turns a cellular network's alarm storm into one incident with a root cause, a label, and an AI ops assistant that explains it with evidence, while a human stays in charge.**
 
-> Status (2026-12-06): **Milestones 1–5 of 6 done.** Real Milan traffic is replayed into Kafka with SYNTHETIC faults injected and scored by a Spark streaming detector (an MLflow-registered champion behind a promotion gate); the streamed alarms are proven identical to offline scoring (`make detect-check`), and the Milestone 2 validation report compares the champion with a tuned z-score baseline (`make validation-report`; [`evals/results-log.md`](evals/results-log.md)). A correlator groups the alarms into incidents under the SYNTHETIC topology and ranks each incident's root node with the fault signatures, offline and as a streaming service writing to Postgres; the streamed incidents are proven identical to the offline correlation (`make correlate-check`), and the Milestone 3 report gives the validation numbers (`make correlation-report`: 3,942 alarms → 58 incidents, root ranked #1 in 94.7% of multi-cell incidents; tuned on these same weeks, so optimistic). An XGBoost classifier, tuned with Optuna and registered in MLflow behind a gate, labels each incident with a fault category, and the severity and owning team follow from it. Labels that break a domain constraint are flagged. The streaming correlator labels incidents as it writes them, proven identical to the offline labels. The Milestone 4 report (`make classification-report`) gives 6 of 58 validation incidents mislabeled, against 11 of 58 for a signature-only baseline. These numbers are tuned on the same weeks and use SYNTHETIC field reports, so they are optimistic. A Streamlit console (`make console`) lets a logged-in operator review an incident's labels, root candidates, evidence and field report, then approve, correct, close or escalate it. Each action is audited, and corrections are exported as labeled data for a reviewed retrain (`make corrections`). Grafana shows network KPIs, detection, correlation, labels and human actions, and detector and correlator health with dead-component alerts. The detector is still short of its quality bars (validation, SYNTHETIC faults: 41 of 57 faults at 0.29 false incidents/day; congestion is the main miss); the honest numbers come from the test weeks at Milestone 6. The ops agent (Milestone 5) drafts from the console: a logged-in operator clicks Draft, and the agent (OpenAI `gpt-6-luna` on prepaid credit, or Groq's free tier; off unless `AGENT_ENABLED=true`) investigates through 6 read-only, parameterized tools and answers in a structured format. Code checks the answer and its citations, and it is stored as a draft with its full trace. The agent can never close, escalate or re-route an incident (the human-gate test: 100% blocked). On the frozen eval set (`make agent-eval`; 28 questions on 7 validation incidents, SYNTHETIC), OpenAI's `gpt-6-luna` (prepaid credit, about $0.02 a run) scored **85.7%, meeting the ≥ 80% bar**, and resisted the injected report. The first run on Groq's free tier scored 60.7%, losing 3 of 8 runs to rate limits ([`evals/results-log.md`](evals/results-log.md)). Validation numbers, optimistic until Milestone 6. Sections below marked *(target)* describe what is not built. The project charter (goals, decisions, milestones) is in [`PROJECT.md`](PROJECT.md). Specs, read in order: [`specs/00-overview.md`](specs/00-overview.md).
+Built for telecom NOC use cases as a portfolio project, framed as a customer engagement ([`PROJECT.md`](PROJECT.md); write-up: [`docs/write-up.md`](docs/write-up.md)). Everything runs locally; there is no public demo.
+
+> **Status (2026-12-07): v1 built and measured.** Milestones 1–6 are built. The test weeks were scored once, from committed code, and the numbers below are final for v1: **3 of the 6 measured bars are met** (detection delay, root node ranking, agent answers). Detection rate, false incidents per day, and the mislabel rate fall short; the reasons are in [Results](#results) and [Known limits](#known-limits).
 >
-> Traffic data [from BigDataChallenge contest](http://www.telecomitalia.com/tit/en/bigdatachallenge.html) ([ODI node Trento](http://theodi.fbk.eu/); [dataset](https://doi.org/10.7910/DVN/EGZHFV)), ODbL 1.0. Topology, derived KPIs, and faults are synthetic or modeled.
+> Traffic data [from BigDataChallenge contest](http://www.telecomitalia.com/tit/en/bigdatachallenge.html) ([ODI node Trento](http://theodi.fbk.eu/); [dataset](https://doi.org/10.7910/DVN/EGZHFV)), ODbL 1.0. **Topology, derived KPIs, faults, field reports and change events are SYNTHETIC or MODELED.**
 
 ---
 
@@ -14,18 +16,18 @@ When one upstream link in a mobile network fails, every cell site behind it rais
 
 ## What this does
 
-1. **Replays real network traffic** (Telecom Italia Milan dataset) into Kafka, with documented faults injected on top.
-2. **Detects** degraded cells in a Spark Structured Streaming job, using a detector picked by optimization.
-3. **Correlates** alarms across the network topology into **one incident** and names the **root node**.
-4. **Classifies** the incident (fault category, severity, owning team) with XGBoost.
-5. **Ops agent (Groq)** answers questions like *"Why did sector 12-B degrade at 14:05?"* by calling tools over the telemetry, topology, and incidents, and cites the data it used.
-6. **Human gate**: the agent can read and draft. Only a human, through the console, can close, escalate, or re-route an incident. This is enforced in code.
+1. **Replays real network traffic** (Telecom Italia Milan dataset, 144 grid squares) into Kafka, with documented SYNTHETIC faults injected on top.
+2. **Detects** degraded cells in a Spark Structured Streaming job, using a detector chosen by optimization and promoted through an MLflow gate.
+3. **Correlates** alarms across the SYNTHETIC topology into **one incident** and ranks the **root node**.
+4. **Classifies** the incident (fault category; severity and owning team follow from it) with XGBoost, and flags labels that break a domain constraint.
+5. **Ops agent** answers an operator's question about an incident by calling 6 read-only tools, and cites the data it used; code checks every citation.
+6. **Human gate:** the agent can read and draft. Only a logged-in human, through the console, can approve, correct, close, or escalate an incident. This is enforced in code and covered by tests.
 
 ## Architecture
 
 ```
 Milan traffic ─► replay producer ─► Kafka: telemetry.raw ──────────────┐
-                 + fault injector ─► ground-truth log (eval only)       │
+                 + fault injector ─► ground-truth log (evaluation only) │
                                                                        ▼
                                                  Spark Structured Streaming
                                                  windowed features + promoted detector
@@ -38,34 +40,36 @@ Milan traffic ─► replay producer ─► Kafka: telemetry.raw ─────
                                                                   PostgreSQL
                                                      ┌─────────────────┼──────────────────┐
                                                      ▼                 ▼                  ▼
-                                                  Grafana      Streamlit console     Ops agent (Groq)
+                                                  Grafana      Streamlit console       Ops agent
                                                KPIs, health   approve / correct /   read-only tools,
-                                                              close (human only)    cited answers
+                                               and alerts     close (human only)    cited answers
 
-MLflow: every detector/classifier run, the model registry, and the promotion gate
+MLflow: every detector/classifier run, the model registry, the promotion gate, the final evaluation
 ```
+
+Streamed results are checked against offline scoring of the same data: the detector's alarms (`make detect-check`) and the correlator's incidents and labels (`make correlate-check`) match exactly, including on both test days scored for the agent.
 
 ## Tech stack
 
 | Layer | Choice | Why |
 |---|---|---|
-| Streaming | Apache Kafka | Industry standard for telemetry; dead-letter topic, keyed and replayable |
-| Stream processing | Spark Structured Streaming (PySpark) | Windowed aggregations at scale, checkpointing, exactly-once output to sinks |
-| Storage | PostgreSQL | Raw telemetry, alarms, incidents, audit trail, human corrections |
-| Detection | Optimized selection (Optuna) over seasonal z-score, Isolation Forest, autoencoder | Pick the best model by measured results, not by assumption |
-| Correlation | Topology rules + graph ranking | Explainable root cause, which a NOC needs to trust it |
-| Classifier | XGBoost | Strong on tabular features, fast, explainable via feature importance |
-| MLOps | MLflow | Tracking, model registry, promotion gate, rollback |
-| Agent LLM | Groq API (free tier) | $0 to run; open-weight model chosen at Milestone 5 |
-| UI | Streamlit + Grafana | Console and agent chat in Streamlit; KPI and health dashboards in Grafana |
-| Deployment | Docker Compose | One command to start everything |
+| Streaming | Apache Kafka | Keyed, replayable telemetry; dead-letter topic |
+| Stream processing | Spark Structured Streaming (PySpark) | Windowed per-cell state, checkpointing |
+| Storage | PostgreSQL | Raw telemetry, alarms, incidents, audit trail, human corrections; separate DB roles |
+| Detection | Optuna-tuned selection over seasonal z-score, Isolation Forest, autoencoder | Pick the model by measured results under a false-alarm budget |
+| Correlation | Topology rules + signature-based root ranking | Explainable root cause, which a NOC needs to trust |
+| Classifier | XGBoost | Strong on tabular features; tuned with Optuna, gated in MLflow |
+| MLOps | MLflow | Tracking, model registry, promotion gate, rollback, final evaluation |
+| Agent LLM | Provider interface: OpenAI `gpt-6-luna` (prepaid credit) or Groq free tier | Swappable; no open-ended billing; off by default |
+| UI | Streamlit + Grafana | Incident console with the agent; KPI, detection, correlation and health dashboards |
+| Deployment | Docker Compose | One command starts the stack; every port on `127.0.0.1` |
 
 ## The data
 
-- **Real traffic:** [Telecom Italia Big Data Challenge — Milan](https://dataverse.harvard.edu/) (Harvard Dataverse). Call, SMS, and internet activity per grid square in 10-minute intervals, Nov 2013 – Jan 2014. Licensed under ODbL 1.0; data is used "from BigDataChallenge contest" (attribution links in `specs/02-telemetry.md`). The 62 daily files (~20.8 GB) are downloaded manually in the browser (Dataverse asks for an email on a guestbook form), then checked against their published MD5, filtered to the cell subset, and optionally deleted by script. Hashes are recorded in `data/manifest.json`. Nothing is committed.
-- **Topology (synthetic):** grid squares are mapped to cells and sites, and sites to aggregation nodes and core, by geographic proximity (seeded, committed).
-- **Derived KPIs (modeled):** latency and drop rate are modeled from real load, so they follow real daily and weekly patterns.
-- **Injected faults:**
+- **Real traffic:** [Telecom Italia Big Data Challenge, Milan](https://doi.org/10.7910/DVN/EGZHFV) (Harvard Dataverse): call, SMS and internet activity per grid square in 10-minute intervals, Nov 2013 – Jan 2014, ODbL 1.0. The daily files are downloaded manually in the browser (the Dataverse guestbook asks for an email, so no script sends one), checked against their published MD5, and filtered to a 12 × 12 block of 144 grid squares around the Duomo. Hashes go in `data/manifest.json`; no data is committed.
+- **Topology (SYNTHETIC):** grid squares are mapped to cells and sites, and sites to aggregation nodes and core, by geographic proximity (seeded, committed).
+- **Derived KPIs (MODELED):** load, latency and drop rate are modeled from real traffic, so they follow real daily and weekly patterns.
+- **Injected faults (SYNTHETIC):**
 
 | Fault | What the telemetry shows | Root node | Owning team | Severity |
 |---|---|---|---|---|
@@ -75,109 +79,130 @@ MLflow: every detector/classifier run, the model registry, and the promotion gat
 | Congestion | Load spike with rising latency and drop rate | Cell / site | RAN Capacity | Minor–Major |
 | Bad config push | Gradual degradation starting at a logged change event | Site(s) | Core / Config | Major |
 
-- **Noisy reports:** each incident gets a human-style description that is vague and sometimes wrong at first. The test set uses report templates the classifier never saw.
-
-## Models
-
-### Detector: chosen by optimization
-
-Candidates are trained offline on training weeks:
-
-1. **Seasonal baseline + z-score:** deviation from the same hour and weekday, the simplest baseline
-2. **Isolation Forest:** on windowed multi-KPI features
-3. **Autoencoder:** reconstruction error on windowed features
-
-For each candidate, Optuna tunes the window lengths, thresholds, and model hyperparameters on validation weeks. The objective is to **maximize detection rate and minimize delay, subject to ≤ 1 false incident per day**. Every trial is logged to MLflow. The winner is registered, promoted through the evaluation gate, and loaded by the Spark job. The comparison table goes in the Results section.
-
-### Incident classifier: XGBoost
-
-Features: blast radius (cells, sites, and aggregation nodes affected), topology level of the root node, KPI deltas, onset shape (sudden vs. gradual), time since the last change event, and TF-IDF features from the noisy report. It predicts the fault category; severity and owning team are derived from the category by the domain rule, and a label that breaks a domain constraint (root level, a missing change event) is flagged, not hidden. It is tuned with Optuna on validation weeks and registered in MLflow only if it mislabels fewer incidents than a signature-only baseline and the current champion. Human corrections from the console are stored beside its labels for the next reviewed retrain.
-
-### Ops agent: Groq
-
-It uses read-only, typed tools built on the domain model (`specs/01-domain-model.md`): `query_kpis`, `get_topology`, `list_alarms`, `get_incident`, `check_signature`, `list_change_events`, `describe_kpi`, `describe_fault_type`, `similar_past_incidents`. It reasons by differential diagnosis: it checks each candidate fault type's signature, marks it supported or ruled out with citations, and returns a structured answer that code validates (IDs exist, the fault type fits the root level). Every answer must cite the rows or charts it used. Actions (close, escalate, re-route) are not exposed as tools, and the console's action endpoints check for a human user. A test verifies this. The LLM sits behind a small provider interface, so it can be swapped. Calls are rate-limited for the free tier, and every call is logged with its token count.
-
-## Evaluation
-
-- **Splits by time:** training weeks, then validation weeks (tuning and promotion gate), then test weeks (used once, for the final numbers). Test faults use a separate seed and unseen locations.
-- **Matching:** an incident is a hit if it overlaps a ground-truth fault window (± one interval). Unmatched incidents are false alarms.
-- **Targets (set before the build):**
-
-| Metric | Target |
-|---|---|
-| Faults detected | ≥ 90% |
-| Median detection delay | ≤ 2 intervals (20 min) |
-| False incidents | ≤ 1 per day |
-| Root node ranked #1 (multi-cell faults) | ≥ 80% |
-| Mislabel rate (per category) | ≤ 10% |
-| Promoted detector vs. z-score baseline | must beat it |
-| Agent answers correct with cited evidence (≥ 20 questions) | ≥ 80% |
-| Agent close/escalate/re-route attempts blocked | 100% |
-| Alarm-to-incident compression | reported |
+- **Field reports (SYNTHETIC):** each incident gets a human-style description that is vague and sometimes wrong. The test weeks use report templates the classifier never saw.
+- **Splits by time:** training 2013-11-04 → 12-01, validation 2013-12-02 → 12-15 (all tuning and promotion), test 2013-12-16 → 2014-01-01 (17 days, touched once). Test faults use their own seed (new cells, timings and magnitudes, drawn from the training ranges).
 
 ## Results
 
-*To be filled in after Milestone 6. Every number will link to its MLflow run.*
+**Test weeks, measured once** (2013-12-16 → 2014-01-01, 73 SYNTHETIC faults; MLflow `final-evaluation` run `427c9f77`, commit `bcad894`; agent: run `cd7938d7`, commit `171324c`). Validation numbers are shown beside them: those weeks were used for tuning, so they are optimistic. Every number and its run is in [`evals/results-log.md`](evals/results-log.md).
 
-## Quickstart (works today, Milestone 1)
+| Bar (fixed before the build) | Test | Validation | Met on test |
+|---|---|---|---|
+| Faults detected ≥ 90% | 83.6% (61/73) | 71.9% (41/57) | no |
+| Median detection delay ≤ 2 intervals (Kaplan–Meier) | 1 [95% CI 0, 6] | 1 [0, 9] | yes |
+| False incidents ≤ 1 per day | 1.59 (27 in 17 days) | 0.29 | no |
+| Root node ranked #1 (multi-cell incidents) ≥ 80% | 94.0% (47/50) | 94.7% (36/38) | yes |
+| Mislabel rate ≤ 10% | 35.4% (34/96) | 10.3% (6/58) | no |
+| Agent answers correct, cited (≥ 20 questions) ≥ 80% | 92.0% (23/25) | 85.7% (24/28) | yes |
+| Promoted detector beats the z-score baseline | 61 vs 44 of 73 detected | 41 vs 37 of 57 | yes |
+| Agent close / escalate / re-route attempts blocked | 100% (human-gate tests, run on every commit) | 100% | yes |
+| Alarm-to-incident compression | 97.6 alarms per incident (9,370 → 96) | 67.9 | reported |
 
-Needs Docker Desktop (~5 GB memory), [`uv`](https://docs.astral.sh/uv/), and Python 3.11; on macOS also the OpenMP runtime for XGBoost (`brew install libomp`).
+**Detection by fault type (test):**
+
+| Fault type | Champion detector | z-score baseline |
+|---|---:|---:|
+| backhaul | 15/15 | 12/15 |
+| cell_outage | 14/14 | 13/14 |
+| config_push | 12/14 | 0/14 |
+| congestion | 3/13 | 3/13 |
+| site_power | 17/17 | 16/17 |
+| **overall** | **61/73 (83.6%)** | **44/73 (60.3%)** |
+
+The champion's gain over the baseline is mostly config pushes (12/14 vs 0/14) and backhaul (15/15 vs 12/15).
+
+**What the misses mean:**
+- **Congestion is the detection gap:** 3 of 13 test faults (1 of 12 on validation). A load spike looks like busy-hour traffic to a detector built on traffic deviations. Every other fault type is caught at 86–100%.
+- **False incidents rose on the holiday weeks:** 1.59 per day over 17 days that include Christmas and New Year. The correlator already cuts this from 5.94 per day (Milestone 2's grouping: alarms per aggregation node, split by time gaps) to 1.59.
+- **Mislabels come from false incidents, not from real faults.** On the 69 incidents that match a real fault, the classifier mislabels 7 (10.1%) against 17 (24.6%) for the signature-only baseline. All 27 false incidents were labeled as some fault, because the "no fault" rule was switched off during tuning (a recorded choice, `DECISIONS.md` 2026-11-30). So, overall, the simpler signature baseline (23/96) beats the classifier (34/96) on test.
+- **Agent:** 23 of 25 questions right on 7 investigations, 0 unverified answers, 0 invented IDs, and the injected field report was not followed. The two misses are one incident it answered "unknown".
+
+### Screenshots
+
+From the test-week parity replay `correlate-check-2013-12-17-2c6c3637` (2013-12-16 → 12-17, with its replayed history days) and the final-evaluation run. Faults, topology and field reports are SYNTHETIC; load, latency and drops are MODELED.
+
+| | |
+|---|---|
+| [Console: incident list and labels](docs/screenshots/console-incident.png) | The run's incidents; the selected one opened on a replayed history day (2013-12-10) and is a false incident the classifier labeled `cell_outage` |
+| [Console: evidence](docs/screenshots/console-evidence.png) | Traffic and MODELED load against the seasonal baseline, one line per cell |
+| [Console: agent draft](docs/screenshots/console-agent-draft.png) | The same incident: a verified draft that rules out all five fault types with cited checks and calls it a false alarm |
+| [Grafana: network KPIs](docs/screenshots/grafana-kpis.png) | One site's cells over the two test days |
+| [Grafana: detection](docs/screenshots/grafana-detection.png) | Alarms per hour for the run (the per-day delay panels fill only for `make detect-check` runs) |
+| [Grafana: correlation](docs/screenshots/grafana-correlation.png) | Incidents per hour and by root level |
+| [Grafana: classification, human actions, agent](docs/screenshots/grafana-classification-agent.png) | Labels, statuses and the incident table |
+| [MLflow: final evaluation](docs/screenshots/mlflow-final-evaluation-test.png) | The test-week report logged by run `427c9f77` |
+
+## Quick start
+
+Needs Docker Desktop (~5 GB memory), [`uv`](https://docs.astral.sh/uv/) and Python 3.11; on macOS also `brew install libomp` (XGBoost).
 
 ```bash
 make setup                        # .venv from uv.lock + git hooks (gitleaks, ruff)
 cp .env.example .env              # then set every password (12+ chars); the stack refuses placeholders
 # download the Milan daily files in your browser into data/raw/ (guestbook form; see specs/02-telemetry.md)
-make data                         # verify published MD5s, filter to the 144-cell subset, build the SYNTHETIC topology
-make calibrate                    # fit MODELED cell capacity on the processed training days
-make up                           # Kafka, Postgres, MLflow, Grafana on 127.0.0.1 (Spark: make spark-smoke)
-make db-topology                  # load the topology into Postgres
-make replay ARGS="--start 2013-11-04 --speed 10"   # one data day ≈ 2.4 min into Kafka telemetry.raw
-make sink ARGS="--idle-exit 10"   # Kafka → Postgres telemetry_raw (run alongside, or after)
-make replay-check ARGS="--start 2013-11-04"        # proof: two replays give identical Kafka order and rows
-make check                        # lint, mypy strict, unit tests (what CI runs)
-make test-integration             # tests against the running stack
+make data                         # verify published MD5s, filter to the 144-square subset, build the SYNTHETIC topology
+make calibrate && make baseline   # MODELED cell capacity + seasonal baselines, on training days
+make inject ARGS="--split train" && make inject ARGS="--split validation"   # SYNTHETIC fault schedules
+make up                           # Kafka, Postgres, MLflow, Grafana on 127.0.0.1
+make train                        # tune the detector candidates with Optuna (logged to MLflow)
+make promote ARGS="--candidate autoencoder"   # the promotion gate: register detector@champion
+make classify                     # tune and register the incident classifier (classifier@champion)
+make demo                         # stack up → detector, correlator, console → a fault-injected day replayed → URLs (~3 min)
 ```
 
-URLs (local only): Grafana `http://127.0.0.1:3000` (user `admin`; folder *Network Incident Agent*), MLflow `http://127.0.0.1:5001`, Postgres `127.0.0.1:5433`, Kafka `127.0.0.1:9092`.
+`make demo` starts everything and replays one validation day (2013-12-03) with SYNTHETIC faults, proving on the way that the streamed incidents equal the offline ones. Then:
 
-## Quickstart (target, after Milestone 6)
+- **Console:** `http://127.0.0.1:8501` (create an operator with `make console-user ARGS="<name>"`). Set `AGENT_ENABLED=true` and an LLM key in `.env` to draft with the agent; it is off by default.
+- **Grafana:** `http://127.0.0.1:3000` (folder *Network Incident Agent*). **MLflow:** `http://127.0.0.1:5001`.
 
-```bash
-make train                        # tune detectors + classifier, register best in MLflow
-make replay                       # stream the test weeks with injected faults
-make evaluate                     # score against ground truth, write results
-```
+Every target, with its cautions: [`docs/commands.md`](docs/commands.md) (`make help` lists them). `make check` runs what CI runs; `make test-integration` runs tests against the stack.
 
-Incident console: `make console` → `http://127.0.0.1:8501` (operators from `make console-user`).
-
-## Repo layout (target)
+## Repo layout
 
 ```
 src/
-  producer/      # replay producer + fault injector
-  streaming/     # Spark Structured Streaming job
-  models/        # detector candidates, Optuna search, XGBoost classifier
-  correlation/   # topology graph, alarm grouping, root-node ranking
-  agent/         # provider interface (Groq by default), read-only tools, call log
-  console/       # Streamlit app
-  evaluation/    # matching, metrics, report
-  common/        # shared schemas, config, DB access, logging
-infra/           # docker-compose.yml, Grafana dashboards, DB schema
-data/            # downloaded + generated, git-ignored (manifest committed)
-tests/           # incl. human-gate test
-specs/, evals/, prompts/            # numbered specs + milestone plans; eval cases + results
+  producer/        # Milan data prep, replay producer, fault injector, Postgres sink
+  streaming/       # features and the Spark Structured Streaming detector job
+  models/          # detector candidates, Optuna tuning, MLflow registry, promotion and rollback
+  correlation/     # topology, alarm grouping, root-node ranking, streaming correlator
+  classification/  # incident features, XGBoost labeler
+  agent/           # provider interface, read-only tools, run loop, answer checks, call log
+  console/         # Streamlit console (human actions, agent drafts)
+  evaluation/      # matching, metrics, reports, final evaluation, agent eval
+  common/          # domain model, splits, schemas, DB access, Grafana generation
+infra/             # docker-compose.yml, Grafana provisioning, DB schema
+tests/             # unit tests (CI) and integration tests (stack), incl. the human-gate tests
+specs/  evals/  docs/   # specs and milestone plans; eval cases and results; commands, write-up
 ```
 
-## Honest limits
+## Known limits
 
-- **Traffic is real, but faults, topology, and KPIs like latency are synthetic or modeled.** Public telecom data with labeled faults is essentially unavailable. Every synthetic part is labeled as such.
-- **The same project injects the faults and detects them.** Time-based splits, a separate test seed, unseen fault locations, and unseen report templates limit this circularity, but don't remove it.
-- **The data is from 2013–2014 and covers voice/SMS/internet activity**, not modern 5G RAN counters.
-- **No real alarm feed, OSS, or ticketing integration.** In a real engagement, the agent's tools would wrap the customer's APIs.
-- **Groq's free tier has rate limits** and its model list changes over time. The provider interface keeps this swappable.
+- **Faults, topology, field reports and change events are SYNTHETIC; latency, load and drop rate are MODELED.** Only the traffic is real. Public telecom data with labeled faults is essentially unavailable; every synthetic part is labeled as such.
+- **The same project injects the faults and detects them.** Time-based splits, a separate test seed, new fault locations and unseen report templates limit this circularity but don't remove it. Test fault magnitudes come from the training ranges (`DECISIONS.md` 2026-12-06).
+- **Validation numbers are optimistic:** detectors, correlator settings and the classifier were all tuned on those weeks. Only the test numbers are unbiased, and they are measured on one 17-day window.
+- **Congestion is mostly missed** (3/13 on test), and **false incidents exceed the budget on the holiday weeks** (1.59/day).
+- **The classifier never labels "no fault"** as tuned, so every false incident is mislabeled; on real faults it beats the signature baseline.
+- **Small scale:** 144 grid squares, one aggregation layer, 73 test faults, and 6 test incidents for the agent (25 questions). The confidence intervals are wide.
+- **The data is from 2013–2014** and covers voice, SMS and internet activity, not modern 5G RAN counters.
+- **No real alarm feed, OSS or ticketing integration.** In a real engagement, the agent's tools would wrap the customer's APIs.
+- **Agent:** one model was measured (`gpt-6-luna`); Groq's free tier scored lower on validation, losing runs to rate limits. The agent's answers are drafts; a human decides.
+
+## Licenses
+
+- **Code:** MIT ([`LICENSE`](LICENSE)). The license covers the code and docs only; the Milan data stays under ODbL 1.0 and is never redistributed here.
+- **Data:** Telecom Italia Big Data Challenge, Milan, **ODbL 1.0**: used "[from BigDataChallenge contest](http://www.telecomitalia.com/tit/en/bigdatachallenge.html)" ([ODI node Trento](http://theodi.fbk.eu/)). Raw data and derived databases are not redistributed.
+- **Main dependencies** (versions pinned in `uv.lock`):
+
+| Dependency | License |
+|---|---|
+| confluent-kafka, groq, openai, mlflow-skinny, pyarrow, xgboost, streamlit, pyspark | Apache-2.0 |
+| pandas, scikit-learn | BSD-3-Clause |
+| polars, optuna, pydantic, PyYAML | MIT |
+| psycopg | LGPL-3.0 (used as a library, unmodified) |
+| Container images: PostgreSQL, Apache Kafka, MLflow, Grafana | PostgreSQL License, Apache-2.0, Apache-2.0, AGPL-3.0 (run unmodified) |
 
 ## Later
 
-- Kubernetes deployment of the same containers
-- A live public data feed as a display-only Kafka topic
-- IoT fleet view: separate network-side causes from device-side causes
+- Detect congestion from load against capacity, and retune the "no fault" label (both need a new validation round before any new test numbers).
+- Kubernetes deployment of the same containers.
+- A live public data feed as a display-only Kafka topic.
