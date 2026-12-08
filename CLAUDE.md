@@ -5,7 +5,7 @@ Network Incident Agent watches a cellular network's telemetry, detects degrading
 
 Pipeline: Milan replay + fault injector → Kafka → Spark detector → correlator → XGBoost classifier → Postgres → Grafana, Streamlit console, ops agent (read-only tools); MLflow tracks, registers, and gates models. `docker compose up` starts it all. Details: `specs/00-overview.md`.
 
-**Status:** Milestones 1–5 done; Milestone 6 (final evaluation, demo, write-up) in progress. Current state and next step: `specs/HANDOFF.md` — **read first in every session, update last.** Don't claim a part works until it exists.
+**Status:** v1 done (Milestones 1–6, 2026-12-07); test-week numbers are final (Rule 7). Current state and next step: `specs/HANDOFF.md` — **read first in every session, update last.** Don't claim a part works until it exists.
 
 **Location:** `~/Projects/network_incident_agent`; never under `~/Desktop` or `~/Documents` (iCloud breaks `.venv` and Docker volumes).
 

@@ -20,6 +20,18 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-12-07 — Milestone 6 Step 5: v1 closed without a video in the repo
+
+**What was built:**
+- No code. A ~5 min demo script (what to show, in order) given to the user in chat. The user chose not to put a demo video or its link on GitHub for now.
+- Definition of done (`specs/00-overview.md`) and Milestone 6's Done when no longer list the video "in the repo", with the reason next to each; Step 5's Done when is the handoff marking v1 done. `CLAUDE.md` status: v1 done.
+
+**Tests run and results:** docs only; `make check`: 992 passed, 1 skipped, coverage 92.59%.
+
+**Decisions made:** DECISIONS 2026-12-07 (no demo video on GitHub; v1 closed without it).
+
+**Open items:** none for v1. A later video is its own change (P3 credit, L1 no logo).
+
 ## 2026-12-07 — Milestone 6 Step 4: README, write-up, screenshots, guardrail walk
 
 **What was built:**
