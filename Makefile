@@ -143,11 +143,11 @@ correlate: env-check  ## Start the streaming correlator (Kafka alarms -> Postgre
 correlate-stop: env-check  ## Stop the streaming correlator (its state is rebuilt from Postgres on start)
 	$(COMPOSE) --profile spark stop correlator
 
-console: env-check  ## Start the incident console on 127.0.0.1:8501 (console profile; stack running; operators from make console-user)
-	$(COMPOSE) --profile console up -d --build --wait console
+console: env-check  ## Start the incident console on 127.0.0.1:8501 and the agent worker (console profile; stack running; operators from make console-user)
+	$(COMPOSE) --profile console up -d --build --wait console agent-worker
 
-console-stop: env-check  ## Stop the incident console
-	$(COMPOSE) --profile console stop console
+console-stop: env-check  ## Stop the incident console and the agent worker
+	$(COMPOSE) --profile console stop console agent-worker
 
 console-user:  ## Print a CONSOLE_OPERATORS entry (ARGS="<name>"; prompts for the password); paste it into the env file
 	uv run python -m console.auth $(ARGS)

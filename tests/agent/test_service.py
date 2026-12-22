@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -10,6 +13,7 @@ from agent import service
 from agent.config import AgentDisabled, load_config
 from agent.provider import Breaker, ProviderError
 from agent.run import ANSWERED, FAILED, Question
+from common.db import Role
 from tests.agent.conftest import (
     AGENT_ON,
     INCIDENT,
@@ -95,3 +99,19 @@ def test_while_the_breaker_is_open_ask_refuses_before_any_query_or_call(
     assert "paused" in (service.disabled_reason(ON) or "")
     clock.sleep(300)
     assert service.disabled_reason(ON) is None  # the pause is over: one run may try again
+
+
+def test_enqueue_inserts_the_request_as_agent_writer(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    writer, roles = FakeWriter(), []
+
+    def from_env(role: Role) -> Any:
+        roles.append(role)
+        return SimpleNamespace(connect=lambda: nullcontext(writer))
+
+    monkeypatch.setattr(service.DbSettings, "from_env", from_env)
+    with caplog.at_level(logging.INFO, logger="agent.service"):
+        service.enqueue(QUESTION)
+    assert roles == [Role.AGENT_WRITER] and [t for t, _ in writer.inserted] == ["agent_requests"]
+    assert f"{INCIDENT}: agent request queued by ops.test" in caplog.text

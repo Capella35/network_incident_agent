@@ -32,8 +32,13 @@ CONSOLE_WRITES = {
         "incident_id", "actor", "action", "from_status", "to_status", "details",
     },
 }  # fmt: skip
-# The agent runner's only writes (infra/db/011_agent.sql): new runs and their steps.
-AGENT_WRITES = {("agent_runs", "INSERT"), ("agent_steps", "INSERT")}
+# The agent's only writes, all inserts: new runs and their steps (infra/db/011_agent.sql), queue
+# requests, their state events and the worker's heartbeats (012_agent_queue.sql).
+AGENT_TABLES = (
+    "agent_runs", "agent_steps", "agent_requests", "agent_request_events",
+    "agent_worker_heartbeats",
+)  # fmt: skip
+AGENT_WRITES = {(table, "INSERT") for table in AGENT_TABLES}
 READ_ONLY = {Role.READONLY.value, "public"}
 # The pipeline never takes a human decision (Rule 4): not these columns, not the audit trail.
 HUMAN_FIELDS = CONSOLE_WRITES[("incidents", "UPDATE")]
@@ -163,13 +168,14 @@ def _writes(node: ast.AST) -> bool:
     return False
 
 
-def writes_outside_actions(package: Path, write_path: str = WRITE_PATH) -> list[str]:
-    """Modules of `package` other than `write_path` (the console's `actions.py`) that hold a SQL
-    write or build an INSERT (`common.db.insert_into`): the first one per module, as
+def writes_outside_actions(package: Path, *write_paths: str) -> list[str]:
+    """Modules of `package` other than `write_paths` (default: the console's `actions.py`) that
+    hold a SQL write or build an INSERT (`common.db.insert_into`): the first one per module, as
     `file:line`."""
+    allowed = write_paths or (WRITE_PATH,)
     found = []
     for path in sorted(package.glob("*.py")):
-        if path.name == write_path:
+        if path.name in allowed:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
         hit = next((n for n in ast.walk(tree) if _writes(n)), None)

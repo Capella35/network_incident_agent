@@ -51,6 +51,18 @@ class CircuitBreaker(FrozenModel):
         return timedelta(minutes=self.pause_minutes)
 
 
+class Worker(FrozenModel):
+    """The agent worker's loop (`agent.worker`)."""
+
+    poll_seconds: PositiveFloat
+    heartbeat_seconds: PositiveFloat
+
+    @property
+    def stale_after(self) -> timedelta:
+        """No heartbeat for this long: the worker is down."""
+        return timedelta(seconds=3 * self.heartbeat_seconds)
+
+
 class Cache(FrozenModel):
     """How long a verified draft is reused instead of a new LLM run (`service.reusable`)."""
 
@@ -78,6 +90,7 @@ class AgentConfig(FrozenModel):
     caps: Caps
     rate_limit: RateLimit
     circuit_breaker: CircuitBreaker
+    worker: Worker
     cache: Cache
     tools: ToolLimits
 

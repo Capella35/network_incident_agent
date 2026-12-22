@@ -19,6 +19,7 @@ from collections.abc import Mapping
 from functools import cache
 from typing import Any
 
+from agent import queue
 from agent.config import AgentDisabled, llm_settings, load_config
 from agent.provider import Breaker, Llm, Provider, provider_for
 from agent.run import ANSWERED, Question, RunRecord, investigate, store
@@ -97,6 +98,13 @@ def reusable(conn: Any, question: Question, env: Mapping[str, str] | None = None
     log.info("%s: reused agent run %s for %s: no LLM call", *(question.incident_id, row[0]),
              question.operator)  # fmt: skip
     return row[0]
+
+
+def enqueue(question: Question) -> None:
+    """Queue `question` for the agent worker, over an `agent_writer` connection opened for it."""
+    with DbSettings.from_env(Role.AGENT_WRITER).connect() as writer:
+        queue.enqueue(writer, question)
+    log.info("%s: agent request queued by %s", question.incident_id, question.operator)
 
 
 def ask(
