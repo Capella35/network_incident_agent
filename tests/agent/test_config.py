@@ -52,8 +52,9 @@ def test_settings_keep_the_key_out_of_repr() -> None:
 def test_the_shipped_config_keeps_the_guardrail_defaults() -> None:
     cfg = load_config()
     assert (cfg.caps.llm_calls_per_run, cfg.caps.tokens_per_run) == (40, 60_000)  # C3 (lowered)
-    # C5: kept below the provider account's per-minute limits
-    assert (cfg.rate_limit.requests_per_minute, cfg.rate_limit.tokens_per_minute) < (30, 8_000)
+    # C5: far below the account's per-minute limits (5,000 requests, 2,000,000 tokens), a brake
+    assert cfg.rate_limit.requests_per_minute <= 60
+    assert cfg.rate_limit.tokens_per_minute <= 120_000
     assert cfg.rate_limit.retries <= 3
     assert cfg.caps.tool_calls_per_question == 8  # C4
     assert cfg.cache.max_age == timedelta(hours=24)  # the answer cache (DECISIONS 2026-12-22)

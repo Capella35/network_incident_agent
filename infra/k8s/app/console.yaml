@@ -20,7 +20,7 @@ spec:
       securityContext: { runAsNonRoot: true, runAsUser: 1000 }
       containers:
         - name: console
-          image: netops-console:workers-1
+          image: netops-console:workers-2
           imagePullPolicy: Never  # imported by `make k8s-up`, never pulled
           ports:
             - containerPort: 8501
