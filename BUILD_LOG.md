@@ -31,7 +31,9 @@ One entry per working session, newest at the top. Copy the template below.
 
 **Decisions made:** DECISIONS 2026-12-22 (the app tier on k3d).
 
-**Open items:** the user decides C5's limits against the account's real limits before Step 3 (autoscaling).
+- C5 raised to 60 requests / 120,000 tokens a minute after the user read the account's limits (DECISIONS 2026-12-22): a real question in the cluster then took 20 s (`answered`, 10 LLM calls).
+
+**Open items:** Step 3 (autoscaling).
 
 ## 2026-12-22 — Milestone 7 step 1: several agent workers
 

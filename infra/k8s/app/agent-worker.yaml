@@ -20,7 +20,7 @@ spec:
       terminationGracePeriodSeconds: 60  # finish the run in hand before stopping
       containers:
         - name: agent-worker
-          image: netops-console:workers-1
+          image: netops-console:workers-2
           imagePullPolicy: Never
           command: ["python", "-m", "agent.worker"]
           env:

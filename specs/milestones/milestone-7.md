@@ -69,7 +69,7 @@
   - **DNS:** `postgres` resolves because CoreDNS forwards to Docker's DNS on the Compose network (k3d's injected records hold only container names). The worker's first lookups failed until CoreDNS was ready (two restarts), so `k8s-up` waits for CoreDNS before the apps.
   - **No worker readiness probe:** it serves no traffic; its heartbeats already tell the console it is up.
   - **Pods:** run as non-root, with no API token and no capabilities.
-- **Found, for Step 3 (needs the user):** that run took **428 s**. With `AGENT_WORKERS=3` each worker's limiter allows 2,000 tokens a minute (6,000 / 3, C5), and one call with the prompt and tool results is larger, so the worker made one call a minute. More workers add no throughput under the same account limit: the limit in `agent.yaml` has to reflect the account's real limits first.
+- **Found, for Step 3 (needs the user):** that run took **428 s**. With `AGENT_WORKERS=3` each worker's limiter allows 2,000 tokens a minute (6,000 / 3, C5), and one call with the prompt and tool results is larger, so the worker made one call a minute. More workers add no throughput under the same account limit. **Resolved the same day:** the user read the account's limits (gpt-6-luna: 5,000 requests, 2,000,000 tokens a minute); C5 is now 60 requests and 120,000 tokens a minute (far below them, still a spending brake; 20 and 40,000 per worker with 3). The same question on another incident then took **20 s** (`answered`, 10 LLM calls, 8 tool calls). Console image `netops-console:workers-2`.
 
 ### Step 3 — Autoscaling the worker (~2 h)
 - KEDA from its pinned release manifest; a `ScaledObject` for the worker with the PostgreSQL trigger (the queued count, as `readonly`, its password from a Secret through a `TriggerAuthentication`): min 1, max 3, polling and cool-down set for a demo.
@@ -89,4 +89,4 @@
 
 ## Status
 
-Plan confirmed 2026-12-22. **Steps 0–2 done 2026-12-22.** Next: Step 3 (autoscaling), after the user decides the C5 rate limits (Step 2's finding).
+Plan confirmed 2026-12-22. **Steps 0–2 done 2026-12-22.** Next: Step 3 (autoscaling).

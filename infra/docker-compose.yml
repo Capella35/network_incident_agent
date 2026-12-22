@@ -316,7 +316,7 @@ services:
     build:
       context: ..
       dockerfile: infra/console/Dockerfile
-    image: netops-console:workers-1
+    image: netops-console:workers-2
     profiles: ["console"]
     depends_on:
       postgres:
@@ -367,7 +367,7 @@ services:
   # image, another entry point.
   agent-worker:
     <<: *base
-    image: netops-console:workers-1
+    image: netops-console:workers-2
     profiles: ["console"]
     entrypoint: ["python", "-m", "agent.worker"]
     depends_on:
