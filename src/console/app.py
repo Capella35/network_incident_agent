@@ -166,27 +166,35 @@ def _report(inc: dict[str, Any]) -> None:
         st.text(inc["reported_description"])  # plain text: no Markdown or HTML rendering
 
 
-def _ask(conn: Any, incident_id: str, operator: str) -> None:
-    """The Draft form: one capped agent run per click, only for a logged-in operator (C2)."""
+def _ask(conn: Any, incident_id: str, operator: str) -> Any | None:
+    """The Draft form: one capped agent run per click, only for a logged-in operator (C2). A
+    verified draft that already answers the question is shown instead of a new run, unless the
+    operator asks again; returns that draft's run ID, or None."""
     reason = service.disabled_reason()
     if reason is not None:
         st.info(f"No draft: {reason}.")
-        return
+        return None
     with st.form(f"ask-{incident_id}"):
-        question = st.text_input("Question", service.DRAFT_QUESTION)
+        text = st.text_input("Question", service.DRAFT_QUESTION)
+        question = Question(incident_id, text, operator)
+        again = st.checkbox("Ask again: a new LLM run, even if already answered")
         if not st.form_submit_button("Draft"):
-            return
+            return None
     try:
+        if not again and (reused := service.reusable(conn, question)) is not None:
+            st.info("Reused: already answered on this unchanged incident, so no new LLM call.")
+            return reused
         with st.spinner("The agent is investigating (rate-limited: this can take minutes)"):
-            service.ask(conn, Question(incident_id, question, operator))
+            service.ask(conn, question)
     except AgentDisabled as exc:
         st.info(f"No draft: {exc}.")
-        return
+        return None
     except psycopg.Error as exc:  # e.g. the agent writer's password: no detail on screen
         log.error("%s: agent run not stored: %s", incident_id, type(exc).__name__)
         st.error(f"Not stored: the database refused the run ({type(exc).__name__}).")
-        return
+        return None
     st.rerun()
+    return None  # pragma: no cover - st.rerun stops the script
 
 
 def _show_draft(conn: Any, run: dict[str, Any]) -> None:
@@ -235,8 +243,12 @@ def _draft(conn: Any, inc: dict[str, Any], operator: str) -> None:
         "A draft only: it never changes labels, the root or the status (guardrail A5); a human "
         "takes every action above."
     )
-    _ask(conn, inc["incident_id"], operator)
-    run = queries.latest_draft(conn, inc["incident_id"])
+    reused = _ask(conn, inc["incident_id"], operator)
+    run = (
+        queries.draft(conn, reused)
+        if reused is not None
+        else queries.latest_draft(conn, inc["incident_id"])
+    )
     if run is None:
         st.write("No draft yet.")
         return

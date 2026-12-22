@@ -40,6 +40,16 @@ class RateLimit(FrozenModel):
     max_wait_seconds: PositiveFloat  # a longer pause asked for (a daily limit): give up instead
 
 
+class Cache(FrozenModel):
+    """How long a verified draft is reused instead of a new LLM run (`service.reusable`)."""
+
+    max_age_hours: PositiveInt
+
+    @property
+    def max_age(self) -> timedelta:
+        return timedelta(hours=self.max_age_hours)
+
+
 class ToolLimits(FrozenModel):
     """Parameter bounds every tool enforces (A2)."""
 
@@ -56,6 +66,7 @@ class ToolLimits(FrozenModel):
 class AgentConfig(FrozenModel):
     caps: Caps
     rate_limit: RateLimit
+    cache: Cache
     tools: ToolLimits
 
 

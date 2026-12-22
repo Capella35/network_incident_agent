@@ -153,3 +153,12 @@ def test_a_console_draft_through_the_service_is_stored(
         env=env,
     )
     assert record.status == ANSWERED
+
+
+def test_the_reuse_lookup_runs_as_readonly() -> None:
+    """The answer cache's query on the real schema (`readonly` reads runs, incidents and the
+    audit); an unknown incident has no draft to reuse."""
+    env = {"AGENT_ENABLED": "true", "LLM_PROVIDER": "openai", "LLM_MODEL": "m",
+           "LLM_API_KEY": "fake-key"}  # fmt: skip
+    with settings_for(Role.READONLY).connect() as conn:
+        assert service.reusable(conn, Question("INC-none", "why?", "ops.test"), env=env) is None
