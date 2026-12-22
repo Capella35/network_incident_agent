@@ -2,9 +2,9 @@
 
 Ops agent (milestone 5; `specs/06-ops-agent.md`): investigates one incident with read-only tools and drafts a cited answer for a human. It never closes, escalates or re-routes (Rule 4): there is no such tool, and nothing here imports `console.actions` (`tests/test_import_boundaries.py`).
 
-- `config.py` + `agent.yaml`: caps (C3, C4), the limiter (C5), tool bounds (A2), the fallback model; `llm_settings` refuses unless `AGENT_ENABLED=true` and `LLM_API_KEY` is set (C2).
+- `config.py` + `agent.yaml`: caps (C3, C4), the limiter (C5), tool bounds (A2); `llm_settings` refuses unless `AGENT_ENABLED=true` and `LLM_API_KEY` is set (C2).
 - `prompt.py`: the system prompt with the ontology card generated from the domain YAML.
-- `provider.py`: the Groq provider and `Llm`, the call wrapper (caps, limiter, retries, one same-provider fallback).
+- `provider.py`: the OpenAI provider and `Llm`, the call wrapper (caps, limiter, retries).
 - `answer.py`: the §5 answer and its check in code (A4).
 - `run.py`: the loop (`investigate`) and `store` (as `agent_writer`).
 - `service.py`: `ask`, the console's entry: one capped run per operator request.

@@ -44,9 +44,7 @@ CHECK = {"fault_type": CELL_FAULT, "incident_id": INCIDENT}
 def run(script: list[Any], **db: Any) -> tuple[RunRecord, ScriptedProvider]:
     sc, _ = scope(world(**db))
     provider = ScriptedProvider(script)
-    llm = Llm(
-        provider, LlmSettings("groq", "model-a", None, "fake-key"), load_config(), FakeClock()
-    )  # type: ignore[arg-type]
+    llm = Llm(provider, LlmSettings("openai", "model-a", "fake-key"), load_config(), FakeClock())  # type: ignore[arg-type]
     record = investigate(sc, llm, Question(INCIDENT, "why?", "ops.test"), max_tool_calls=CAP)
     return record, provider
 
@@ -101,7 +99,7 @@ def test_retries_exhausted_fail_the_run_with_its_reason_and_no_draft() -> None:
     r, provider = run([Retryable("rate limited (429)")] * 4)
     assert (r.status, r.answer) == (FAILED, None)
     assert r.failure_reason == "gave up after 3 retries: rate limited (429)"
-    assert provider.models == ["model-a"] * 4  # no fallback configured, no other provider
+    assert provider.models == ["model-a"] * 4  # 1 call + 3 retries, no other model or provider
     assert [s.outcome for s in r.steps] == ["retry: rate limited (429)"] * 4  # traced
 
 

@@ -8,7 +8,7 @@ time until it answers:
   is verified (`answered`) or `unverified`;
 - at the C4 cap with no conclusion the answer is `unknown`, unverified, citing the
   `check_signature` results it did complete;
-- when the provider fails (retries and fallback used up) or a C3 cap is reached, the run is
+- when the provider fails (retries used up) or a C3 cap is reached, the run is
   `failed` with the reason: the incident shows "no draft yet".
 Every LLM call and tool call is a `Step` of the run's trace (C6). `store` inserts the run and its
 trace as `agent_writer` in one transaction; nothing here can change an incident (A5).

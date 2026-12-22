@@ -25,7 +25,7 @@
 | One-command demo | **Build `make demo`** (the v1 bar) | Drop the bar with a recorded reason | ~1 h: it chains targets that exist |
 | Agent test-week incidents | **The first 2 test days (2013-12-16, 12-17)**, streamed through detector, sink and correlator; chosen by rule before any test data is seen | First test day only | 3–5 faults a day: 2 days should give the 6–8 incidents the set needs |
 | Agent grader fix | **Fixed before the test set is frozen:** `change_before` counts only change events cited as before onset (2 false misses in run f039bfad) | Keep the validation grader | A new set version is the moment Rule 5 allows; the validation runs stay as recorded |
-| Agent model | `gpt-6-luna` on OpenAI (chosen by the validation eval, DECISIONS 2026-12-06), fallback off | — | One model measured (C7) |
+| Agent model | `gpt-6-luna` on OpenAI (chosen by the validation eval, DECISIONS 2026-12-06) | — | One model measured (C7) |
 
 ### Step 0 — Test-week data (the user, ~30 min) — *done 2026-12-06*
 - Download the 17 Milan daily files for 2013-12-16 → 2014-01-01 from Harvard Dataverse in the browser (the guestbook needs an email: never scripted, Rule 3), into `data/raw/`.

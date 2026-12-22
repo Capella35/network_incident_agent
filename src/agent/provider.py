@@ -1,17 +1,15 @@
 """The LLM behind the ops agent (milestone 5, step B; guardrails C3, C5, C6, P6).
 
-`Provider` is the swappable interface, implemented with each official SDK and native function
-calling (the SDK's own retries off: `Llm` owns them): `GroqProvider` (Chat Completions) and
-`OpenAIProvider` (the Responses API, which keeps reasoning on while the model calls tools; no
-response is stored at OpenAI: `store=False`). `LLM_PROVIDER` picks one per deployment; a run
-never switches provider (Rule 11). `Llm` wraps every call:
+`Provider` is the swappable interface, implemented with the official SDK and native function
+calling (the SDK's own retries off: `Llm` owns them): `OpenAIProvider` (the Responses API, which
+keeps reasoning on while the model calls tools; no response is stored at OpenAI: `store=False`).
+`LLM_PROVIDER` picks one per deployment; a run never switches provider (Rule 11). `Llm` wraps
+every call:
 - C3: per-run caps on calls and tokens; at a cap it refuses and says so (`CallFailed`);
 - C5: a client-side limiter (requests and tokens per minute, below the account's limits) and
   at most `retries` retries on a rate limit or an unavailable provider, backing off; then it
-  switches **once** to the fallback model on the **same provider**, if one is configured, with
-  the same messages (DECISIONS 2026-12-06), and after that fails it gives up: no other
-  provider, ever;
-- C6: one `Attempt` per call (model, outcome or retry/fallback reason, tokens), for the trace.
+  gives up: no other model or provider, ever;
+- C6: one `Attempt` per call (model, outcome or retry reason, tokens), for the trace.
 Nothing here logs or returns the key; a provider error is reported by its type and status only.
 """
 
@@ -24,7 +22,6 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
-import groq
 import openai
 
 from agent.config import AgentConfig, LlmSettings
@@ -66,55 +63,18 @@ class Provider(Protocol):
         ...
 
 
-def _retry_after(exc: groq.APIStatusError | openai.APIStatusError) -> float | None:
+def _retry_after(exc: openai.APIStatusError) -> float | None:
     try:
         return float(exc.response.headers.get("retry-after", ""))
     except ValueError:
         return None
 
 
-def _code(exc: groq.APIStatusError | openai.APIStatusError) -> str | None:
+def _code(exc: openai.APIStatusError) -> str | None:
     """The error code in the provider's error body (`{"error": {"code": ...}}`), if any."""
     body = exc.body
     error = body.get("error") if isinstance(body, dict) else None
     return error.get("code") if isinstance(error, dict) else None
-
-
-class GroqProvider:
-    def __init__(self, api_key: str, timeout_s: float = 60.0) -> None:
-        self._client = groq.Groq(api_key=api_key, max_retries=0, timeout=timeout_s)
-
-    def complete(self, model: str, messages: Messages, tools: Sequence[dict[str, Any]]) -> Reply:
-        try:
-            # Our messages and tools are the SDK's TypedDict shapes, built as plain dicts.
-            resp = self._client.chat.completions.create(  # type: ignore[call-overload]
-                model=model,
-                messages=list(messages),
-                tools=list(tools),
-                tool_choice="auto",
-            )
-        except groq.RateLimitError as exc:
-            raise Retryable("rate limited (429)", _retry_after(exc)) from None
-        except (groq.InternalServerError, groq.APIConnectionError) as exc:
-            raise Retryable(f"unavailable ({type(exc).__name__})") from None
-        except groq.BadRequestError as exc:
-            if _code(exc) == "tool_use_failed":  # the model wrote an unparsable tool call
-                raise Retryable("malformed tool call (400 tool_use_failed)") from None
-            raise ProviderError(f"{type(exc).__name__} ({exc.status_code})") from None
-        except groq.APIStatusError as exc:
-            raise ProviderError(f"{type(exc).__name__} ({exc.status_code})") from None
-        msg = resp.choices[0].message
-        calls = tuple(
-            ToolCall(c.id, c.function.name, c.function.arguments) for c in msg.tool_calls or ()
-        )
-        usage = resp.usage
-        return Reply(
-            text=msg.content,
-            reasoning=msg.reasoning,
-            tool_calls=calls,
-            tokens_in=usage.prompt_tokens if usage else 0,
-            tokens_out=usage.completion_tokens if usage else 0,
-        )
 
 
 def _responses_input(messages: Messages) -> tuple[str, list[dict[str, Any]]]:
@@ -192,9 +152,7 @@ class OpenAIProvider:
 
 def provider_for(settings: LlmSettings) -> Provider:
     """The provider `settings` name (`config.PROVIDERS`)."""
-    if settings.provider == "openai":
-        return OpenAIProvider(settings.api_key)
-    return GroqProvider(settings.api_key)
+    return OpenAIProvider(settings.api_key)
 
 
 @dataclass(frozen=True)
@@ -203,7 +161,7 @@ class Attempt:
 
     at: datetime
     model: str
-    outcome: str  # "ok", or why it was retried, switched or given up
+    outcome: str  # "ok", or why it was retried or given up
     tokens_in: int = 0
     tokens_out: int = 0
     reasoning: str | None = None
@@ -237,31 +195,21 @@ class Llm:
         clock: Clock | None = None,
     ) -> None:
         self._provider, self._cfg, self._clock = provider, cfg, clock or Clock()
-        self.provider_name = settings.provider
-        self._models = [m for m in (settings.model, settings.fallback_model) if m]
+        self.provider_name, self.model = settings.provider, settings.model
         self.calls = self.tokens_in = self.tokens_out = 0
         self._sent: deque[tuple[float, int]] = deque()  # (when, tokens) of the last minute
 
     def now(self) -> datetime:
         return self._clock.now()
 
-    @property
-    def model(self) -> str:
-        """The model calls go to now (the fallback's once switched)."""
-        return self._models[0]
-
     def complete(
         self, messages: Messages, tools: Sequence[dict[str, Any]]
     ) -> tuple[Reply, list[Attempt]]:
         attempts: list[Attempt] = []
-        while True:
-            reason = self._try_model(messages, tools, attempts)
-            if isinstance(reason, Reply):
-                return reason, attempts
-            if len(self._models) == 1:
-                raise CallFailed(reason, attempts)
-            gave_up = self._models.pop(0)
-            attempts.append(Attempt(self._clock.now(), self.model, f"fallback: {gave_up} {reason}"))
+        reply = self._try_model(messages, tools, attempts)
+        if isinstance(reply, str):
+            raise CallFailed(reply, attempts)
+        return reply, attempts
 
     def _try_model(
         self, messages: Messages, tools: Sequence[dict[str, Any]], attempts: list[Attempt]

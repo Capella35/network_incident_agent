@@ -206,7 +206,7 @@ class FakeWriter:
 # The agent switched on (guardrail C2), with a fake key.
 AGENT_ON = {
     "AGENT_ENABLED": "true",
-    "LLM_PROVIDER": "groq",
+    "LLM_PROVIDER": "openai",
     "LLM_MODEL": "m",
     "LLM_API_KEY": "fake-key",
 }

@@ -66,7 +66,7 @@ Set the model explicitly. Read-only exploration, summaries, and simple mechanica
 7. **Test weeks are touched once**, for the final numbers. Tuning uses validation weeks only.
 8. **Secrets live in `.env` only**, never committed. `.env.example` holds fake placeholders.
 9. **Be honest about synthetic parts.** Topology, derived KPIs, faults, and reports are synthetic or modeled, and are labeled that way everywhere.
-10. **Cost caps.** No open-ended billing on the LLM account: Groq's free tier with no payment method, or OpenAI prepaid credit with auto-recharge off (amended 2026-12-06, `DECISIONS.md`); agent off by default; hard per-run call/token cap and max tool calls per question; every LLM call logged. No cloud resources in v1.
+10. **Cost caps.** No open-ended billing on the LLM account: OpenAI prepaid credit with auto-recharge off (`DECISIONS.md` 2026-12-06); agent off by default; hard per-run call/token cap and max tool calls per question; every LLM call logged. No cloud resources in v1.
 11. **Only aggregated, synthetic, or modeled data goes to the LLM.** Never secrets, env values, file paths, or raw config.
 12. **Local services stay local.** All ports bound to `127.0.0.1`; no default passwords; secret scanning before every commit.
 13. **Agent tools are read-only and parameterized.** The model never writes SQL; free text (e.g., incident reports) is passed as data, not instructions; citations are verified in code.

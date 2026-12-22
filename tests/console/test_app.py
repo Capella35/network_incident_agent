@@ -315,7 +315,7 @@ def agent_on(monkeypatch: pytest.MonkeyPatch) -> list[Question]:
     """The agent switched on with `service.ask` replaced: records each question asked."""
     asked: list[Question] = []
     monkeypatch.setenv("AGENT_ENABLED", "true")
-    monkeypatch.setenv("LLM_PROVIDER", "groq")
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
     monkeypatch.setenv("LLM_MODEL", "m")
     monkeypatch.setenv("LLM_API_KEY", "fake-key")
     monkeypatch.setattr(service, "ask", lambda _conn, q: asked.append(q))

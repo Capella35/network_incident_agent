@@ -4,21 +4,14 @@
 # set. Values marked (default) are the guardrails' starting points.
 version: 1
 
-# Per provider (LLM_PROVIDER), same provider only, on a provider failure only (DECISIONS
-# 2026-12-06): Groq's is a model its limits page lists as free (the user's choice 2026-12-06).
-# OpenAI has none: its prepaid credit is the budget, and a second model would only spend it.
-fallback_models:
-  groq: openai/gpt-oss-20b
-
-# C3, lowered from the guardrail's default 200 / 200k on 2026-12-06 (DECISIONS): the account's
-# free tier gives 200K tokens a day for the model, so one run could spend the whole day.
+# C3, lowered from the guardrail's default 200 / 200k on 2026-12-06 (DECISIONS): one question
+# measures ~30-40k tokens with the prompt resent per call, so 60k leaves room for one run only.
 caps:
   llm_calls_per_run: 40
   tokens_per_run: 60000
   tool_calls_per_question: 8  # C4 (default)
 
-# C5: the client-side limiter, below the account's free-tier limits for openai/gpt-oss-120b
-# (the account's limits page, 2026-12-06: 30 requests/min, 1K/day, 8K tokens/min, 200K/day).
+# C5: the client-side limiter, kept below the provider account's per-minute limits.
 rate_limit:
   requests_per_minute: 20
   tokens_per_minute: 6000

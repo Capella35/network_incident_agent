@@ -60,7 +60,7 @@ Streamed results are checked against offline scoring of the same data: the detec
 | Correlation | Topology rules + signature-based root ranking | Explainable root cause, which a NOC needs to trust |
 | Classifier | XGBoost | Strong on tabular features; tuned with Optuna, gated in MLflow |
 | MLOps | MLflow | Tracking, model registry, promotion gate, rollback, final evaluation |
-| Agent LLM | Provider interface: OpenAI `gpt-6-luna` (prepaid credit) or Groq free tier | Swappable; no open-ended billing; off by default |
+| Agent LLM | Provider interface: OpenAI `gpt-6-luna` (prepaid credit) | Swappable; no open-ended billing; off by default |
 | UI | Streamlit + Grafana | Incident console with the agent; KPI, detection, correlation and health dashboards |
 | Deployment | Docker Compose | One command starts the stack; every port on `127.0.0.1` |
 
@@ -185,7 +185,7 @@ specs/  evals/  docs/   # specs and milestone plans; eval cases and results; com
 - **Small scale:** 144 grid squares, one aggregation layer, 73 test faults, and 6 test incidents for the agent (25 questions). The confidence intervals are wide.
 - **The data is from 2013–2014** and covers voice, SMS and internet activity, not modern 5G RAN counters.
 - **No real alarm feed, OSS or ticketing integration.** In a real engagement, the agent's tools would wrap the customer's APIs.
-- **Agent:** one model was measured (`gpt-6-luna`); Groq's free tier scored lower on validation, losing runs to rate limits. The agent's answers are drafts; a human decides.
+- **Agent:** one model was measured (`gpt-6-luna`). The agent's answers are drafts; a human decides.
 
 ## Licenses
 
@@ -195,7 +195,7 @@ specs/  evals/  docs/   # specs and milestone plans; eval cases and results; com
 
 | Dependency | License |
 |---|---|
-| confluent-kafka, groq, openai, mlflow-skinny, pyarrow, xgboost, streamlit, pyspark | Apache-2.0 |
+| confluent-kafka, openai, mlflow-skinny, pyarrow, xgboost, streamlit, pyspark | Apache-2.0 |
 | pandas, scikit-learn | BSD-3-Clause |
 | polars, optuna, pydantic, PyYAML | MIT |
 | psycopg | LGPL-3.0 (used as a library, unmodified) |

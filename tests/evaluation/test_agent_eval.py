@@ -18,7 +18,7 @@ from common.domain import load_domain
 from evaluation import agent_eval as ev
 from evaluation import agent_questions as aq
 from evaluation.agent_questions import Case
-from tests.agent.conftest import AGENT_ON, CHANGE, CORE, INCIDENT, T0, scope
+from tests.agent.conftest import CHANGE, CORE, INCIDENT, T0, scope
 from tests.fakes import FakeDbSettings
 
 DOMAIN = load_domain()
@@ -102,7 +102,7 @@ def test_one_investigation_per_incident_asks_all_its_questions() -> None:
 
 def record(status: str = ANSWERED, a: Answer | None = None, tokens: int = 10) -> RunRecord:
     return RunRecord(
-        uuid.uuid4(), INCIDENT, "q", EVAL_OPERATOR, "groq", "m", T0, T0, status,
+        uuid.uuid4(), INCIDENT, "q", EVAL_OPERATOR, "openai", "m", T0, T0, status,
         answer=None if a is None else a.model_dump(mode="json"),
         failure_reason="rate limited" if status == FAILED else None,
         llm_calls=2, tool_calls=1, tokens_in=tokens, tokens_out=tokens,
@@ -193,7 +193,7 @@ def test_a_test_week_set_needs_a_clean_commit_before_any_question(
     path = tmp_path / "test.jsonl"
     aq.write([replace(case(aq.TEAM), source=SOURCE | {"split": "test"})], path)
     monkeypatch.setattr(ev.ground_truth, "fingerprint", lambda *_: "fp")
-    monkeypatch.setattr(ev, "eval_settings", lambda: None)
+    monkeypatch.setattr(ev, "llm_settings", lambda _cfg: None)
     monkeypatch.setattr(ev, "provider_for", lambda _s: None)
     monkeypatch.setattr(ev.DbSettings, "from_env", lambda _r: FakeDbSettings(SimpleNamespace()))
     monkeypatch.setattr(ev, "_require_run", lambda *_a: None)
@@ -204,11 +204,6 @@ def test_a_test_week_set_needs_a_clean_commit_before_any_question(
 
 def test_main_reports_a_missing_case_set_as_one_line(tmp_path: Path) -> None:
     assert ev.main(["--cases", str(tmp_path / "none.jsonl")]) == 1
-
-
-def test_the_eval_runs_the_configured_model_without_fallback() -> None:
-    s = ev.eval_settings(AGENT_ON)
-    assert (s.model, s.fallback_model) == ("m", None)  # C7: one model is measured
 
 
 def test_every_incident_must_be_in_its_cases_run_before_any_call() -> None:

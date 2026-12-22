@@ -38,7 +38,7 @@ Milan traffic ─► replay producer ─► Kafka: telemetry.raw ─────
                                                                   PostgreSQL
                                                      ┌─────────────────┼──────────────────┐
                                                      ▼                 ▼                  ▼
-                                                  Grafana      Streamlit console     Ops agent (Groq)
+                                                  Grafana      Streamlit console     Ops agent (LLM)
                                                KPIs, health   approve / correct /   read-only tools,
                                                               close (human only)    cited answers
 

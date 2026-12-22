@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     question       text        NOT NULL,
     operator       text        NOT NULL,  -- the logged-in operator who asked (C2: a human asks)
     provider       text        NOT NULL,
-    model          text        NOT NULL,  -- the model that wrote the answer (the fallback's if it switched)
+    model          text        NOT NULL,  -- the model that wrote the answer
     started_at     timestamptz NOT NULL,
     finished_at    timestamptz NOT NULL CHECK (finished_at >= started_at),
     status         text        NOT NULL CHECK (status IN ('answered', 'unverified', 'failed')),
@@ -37,7 +37,7 @@ CREATE TABLE IF NOT EXISTS agent_steps (
     kind       text        NOT NULL CHECK (kind IN ('llm', 'tool')),
     at         timestamptz NOT NULL,
     model      text,       -- llm: the model called
-    outcome    text,       -- llm: ok, or the retry / fallback / failure reason
+    outcome    text,       -- llm: ok, or the retry / failure reason
     tokens_in  integer     CHECK (tokens_in >= 0),
     tokens_out integer     CHECK (tokens_out >= 0),
     reasoning  text,       -- llm: the model's text for this step

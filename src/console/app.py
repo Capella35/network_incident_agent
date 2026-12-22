@@ -177,7 +177,7 @@ def _ask(conn: Any, incident_id: str, operator: str) -> None:
         if not st.form_submit_button("Draft"):
             return
     try:
-        with st.spinner("The agent is investigating (free-tier limits: this can take minutes)"):
+        with st.spinner("The agent is investigating (rate-limited: this can take minutes)"):
             service.ask(conn, Question(incident_id, question, operator))
     except AgentDisabled as exc:
         st.info(f"No draft: {exc}.")

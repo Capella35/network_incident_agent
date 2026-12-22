@@ -21,7 +21,7 @@ from pydantic import Field, PositiveFloat, PositiveInt
 from common.domain.loader import FrozenModel, read_config
 
 CONFIG = Path(__file__).with_name("agent.yaml")
-PROVIDERS = frozenset({"groq", "openai"})  # the implementations `agent` has (`provider_for`)
+PROVIDERS = frozenset({"openai"})  # the implementations `agent` has (`provider_for`)
 
 
 class Caps(FrozenModel):
@@ -54,7 +54,6 @@ class ToolLimits(FrozenModel):
 
 
 class AgentConfig(FrozenModel):
-    fallback_models: dict[str, str]  # provider -> its fallback model (none if absent)
     caps: Caps
     rate_limit: RateLimit
     tools: ToolLimits
@@ -74,7 +73,6 @@ class AgentDisabled(RuntimeError):
 class LlmSettings:
     provider: str
     model: str
-    fallback_model: str | None
     api_key: str = field(repr=False)
 
 
@@ -93,4 +91,4 @@ def llm_settings(cfg: AgentConfig, env: Mapping[str, str] | None = None) -> LlmS
     provider = env.get("LLM_PROVIDER", "")
     if provider not in PROVIDERS:
         raise AgentDisabled(f"LLM_PROVIDER must be one of {sorted(PROVIDERS)}")
-    return LlmSettings(provider, model, cfg.fallback_models.get(provider), key)
+    return LlmSettings(provider, model, key)
