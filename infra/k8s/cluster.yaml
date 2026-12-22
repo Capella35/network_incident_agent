@@ -1,0 +1,33 @@
+# Milestone 7 (specs/milestones/milestone-7.md): the local k3d cluster for the app tier (the
+# console and the agent worker); the data services stay in Compose. It joins the Compose network,
+# so pods reach `postgres` and `mlflow` by their Compose names (CoreDNS forwards to Docker's DNS on
+# that network; k3d also writes the containers' own names at creation: `make k8s-up` recreates
+# the cluster). Ports on 127.0.0.1 only (S1); k3s pinned (S5). Traefik off: the
+# console is exposed by k3s's service load balancer, not an ingress (~300 MiB saved, Step 0).
+apiVersion: k3d.io/v1alpha5
+kind: Simple
+metadata:
+  name: netops
+servers: 1
+agents: 0
+image: rancher/k3s:v1.36.4-k3s1
+network: netops_default
+kubeAPI:
+  hostIP: "127.0.0.1"
+  hostPort: "6550"
+ports:
+  - port: 127.0.0.1:8502:8502  # the console Service (8501 stays free for `make console`)
+    nodeFilters:
+      - loadbalancer
+options:
+  k3d:
+    wait: true
+    timeout: "180s"
+  k3s:
+    extraArgs:
+      - arg: --disable=traefik
+        nodeFilters:
+          - server:*
+  kubeconfig:
+    updateDefaultKubeconfig: true
+    switchCurrentContext: false  # make targets name the context: the user's current one is kept

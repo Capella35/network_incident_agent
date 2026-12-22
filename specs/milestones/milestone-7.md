@@ -59,11 +59,17 @@
 - **Done when:** two Compose workers (`docker compose ... --scale agent-worker=2`) with requests queued never run the same request (an integration test with two claimants on one request); a stopped worker's request is failed by the next start while a live worker's run is not; `make check` and `make test-integration` pass.
 - **Results:** migration 013 (`worker_id` on the `running` event and on heartbeats); `queue.claim` (insert `ON CONFLICT DO NOTHING`; its row count says who won), `fail_stranded` per worker, `worker_status` counting live workers; each worker writes its first heartbeat before its first claim (else another worker's sweep could fail its run) and sweeps when idle, not only at start. `make console WORKERS=2`: two workers, two IDs, two heartbeats. Live: a request claimed by a worker that never beats was failed within 2 s, once, though both workers swept (the second insert ignored). Integration: the second claim on one request is refused under insert-only grants. Not run live: a live worker's run during a real LLM call (it costs); covered by the heartbeat condition and the unit tests. `make check` 1014 passed (93%); `make test-integration` 83 passed. The check left one request on the oldest incident, failed with "the agent worker stopped during the run" (question "Milestone 7 step 1 check: stranded sweep"; insert-only, kept).
 
-### Step 2 — The cluster and the app tier (~3 h)
+### Step 2 — The cluster and the app tier (~3 h) — *done 2026-12-22*
 - `infra/k8s/`: the k3d config (pinned k3s image, load balancer port `127.0.0.1:8502`, joins the Compose network), a namespace, Deployments for the console (2 replicas) and the worker (1), the console Service with `ClientIP` affinity, memory limits on every container, readiness probes (the console's health URL; the worker: a fresh heartbeat).
 - `make k8s-up` (cluster, image import with `k3d image import`, Secrets from the loaded env by name, apply), `make k8s-down`, `make k8s-status`. The Compose console and worker are stopped by `k8s-up` (one worker fleet at a time).
 - A CI test over the manifests (YAML only, no cluster): every image pinned, every container has a memory limit, no Secret value in a file, only `127.0.0.1` exposed.
 - **Done when:** `make k8s-up` serves the console from both replicas (each answers on the Service) on `127.0.0.1:8502` only; a Draft is queued and run by the worker in the cluster; `make k8s-down` leaves no cluster.
+- **Results:** `infra/k8s/cluster.yaml` (k3d config) and `infra/k8s/app/` (namespace, console Deployment + LoadBalancer Service, worker Deployment); `make k8s-up` / `k8s-status` / `k8s-down`; `tests/test_k8s_manifests.py` (7 tests, CI). Host ports: `127.0.0.1:8502` (console) and `127.0.0.1:6550` (API) only. Both console pods answer the health URL; with one deleted, the Service kept answering and a replacement was ready in seconds. One real question queued from a console pod was run by the cluster worker: `answered`, citations verified, 9 LLM calls, 7 tool calls. Memory, idle with all pods: node ~850 MiB + load balancer ~22 MiB (pods: console 44 + 44 MiB, worker 47 MiB). `make k8s-down` removes it all. Changes from the plan:
+  - **Image:** streamed into the node's containerd (`docker save --platform … | ctr images import -`), not `k3d image import`: no temporary file.
+  - **DNS:** `postgres` resolves because CoreDNS forwards to Docker's DNS on the Compose network (k3d's injected records hold only container names). The worker's first lookups failed until CoreDNS was ready (two restarts), so `k8s-up` waits for CoreDNS before the apps.
+  - **No worker readiness probe:** it serves no traffic; its heartbeats already tell the console it is up.
+  - **Pods:** run as non-root, with no API token and no capabilities.
+- **Found, for Step 3 (needs the user):** that run took **428 s**. With `AGENT_WORKERS=3` each worker's limiter allows 2,000 tokens a minute (6,000 / 3, C5), and one call with the prompt and tool results is larger, so the worker made one call a minute. More workers add no throughput under the same account limit: the limit in `agent.yaml` has to reflect the account's real limits first.
 
 ### Step 3 — Autoscaling the worker (~2 h)
 - KEDA from its pinned release manifest; a `ScaledObject` for the worker with the PostgreSQL trigger (the queued count, as `readonly`, its password from a Secret through a `TriggerAuthentication`): min 1, max 3, polling and cool-down set for a demo.
@@ -83,4 +89,4 @@
 
 ## Status
 
-Plan confirmed 2026-12-22. **Steps 0–1 done 2026-12-22.** Next: Step 2 (the cluster and the app tier).
+Plan confirmed 2026-12-22. **Steps 0–2 done 2026-12-22.** Next: Step 3 (autoscaling), after the user decides the C5 rate limits (Step 2's finding).
