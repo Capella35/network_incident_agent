@@ -3,6 +3,8 @@ means no provider settings, so no client and no call."""
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 
 from agent.config import AgentDisabled, llm_settings, load_config
@@ -46,3 +48,4 @@ def test_the_shipped_config_keeps_the_guardrail_defaults() -> None:
     assert (cfg.rate_limit.requests_per_minute, cfg.rate_limit.tokens_per_minute) < (30, 8_000)
     assert cfg.rate_limit.retries <= 3
     assert cfg.caps.tool_calls_per_question == 8  # C4
+    assert cfg.cache.max_age == timedelta(hours=24)  # the answer cache (DECISIONS 2026-12-22)

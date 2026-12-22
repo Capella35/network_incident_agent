@@ -319,6 +319,7 @@ def agent_on(monkeypatch: pytest.MonkeyPatch) -> list[Question]:
     monkeypatch.setenv("LLM_MODEL", "m")
     monkeypatch.setenv("LLM_API_KEY", "fake-key")
     monkeypatch.setattr(service, "ask", lambda _conn, q: asked.append(q))
+    monkeypatch.setattr(service, "reusable", lambda _conn, _q: None)
     return asked
 
 
@@ -331,6 +332,28 @@ def test_the_draft_button_asks_once_in_the_operators_name(
         (store.incident["incident_id"], "anna", service.DRAFT_QUESTION)
     ]
     assert store.written == [] and set(store.roles) == {Role.READONLY}  # A5: no incident write
+
+
+def test_an_answered_question_is_reused_without_a_new_run(
+    store: Store, agent_on: list[Question], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store.drafts = [_draft()]
+    monkeypatch.setattr(service, "reusable", lambda _conn, _q: "r1")
+    at = _logged_in()
+    _button(at, "Draft").click().run()
+    assert agent_on == []  # no LLM run
+    assert any(i.value.startswith("Reused: already answered") for i in at.info)
+    assert any(s.value.startswith("Draft, verified") for s in at.success)
+
+
+def test_ask_again_starts_a_new_run_even_when_one_is_reusable(
+    store: Store, agent_on: list[Question], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(service, "reusable", lambda _conn, _q: "r1")
+    at = _logged_in()
+    at.checkbox[0].check()
+    _button(at, "Draft").click().run()
+    assert len(agent_on) == 1
 
 
 def test_a_verified_draft_is_shown_as_a_draft_with_its_text_unrendered(store: Store) -> None:

@@ -4,8 +4,9 @@ C2, C6, A1, A5).
 `ask` runs one capped investigation of one incident, because a logged-in operator asked: the
 tools read over the page's `readonly` connection, and the finished run with its trace is stored
 by `run.store` over an `agent_writer` connection opened for it alone (insert-only: it cannot
-touch an incident). Every run is logged (C6). Nothing here, or anywhere in `agent`, reaches the
-console's actions (`tests/test_import_boundaries.py`).
+touch an incident). Every run is logged (C6). `reusable` finds a verified draft that already
+answers the question, so the console can show it without a new LLM call. Nothing here, or
+anywhere in `agent`, reaches the console's actions (`tests/test_import_boundaries.py`).
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from typing import Any
 
 from agent.config import AgentDisabled, llm_settings, load_config
 from agent.provider import Llm, Provider, provider_for
-from agent.run import Question, RunRecord, investigate, store
+from agent.run import ANSWERED, Question, RunRecord, investigate, store
 from agent.tools import Scope
 from common.db import DbSettings, Role
 
@@ -27,6 +28,14 @@ log = logging.getLogger("agent.service")
 EVAL_OPERATOR = "(agent eval)"
 DRAFT_QUESTION = "What is the most likely root cause of this incident, and which fault type?"
 _RUN_OF = "SELECT replay_run_id FROM incidents WHERE incident_id = %s"
+_REUSABLE = (
+    "SELECT r.run_id FROM agent_runs r JOIN incidents i USING (incident_id) "
+    "WHERE r.incident_id = %s AND r.question = %s AND r.provider = %s AND r.model = %s "
+    "AND r.operator <> %s AND r.status = %s AND i.settled AND r.started_at >= now() - %s "
+    "AND r.started_at > coalesce((SELECT max(a.at) FROM incident_audit a "
+    "WHERE a.incident_id = r.incident_id), '-infinity') "
+    "ORDER BY r.started_at DESC LIMIT 1"
+)
 
 
 def disabled_reason(env: Mapping[str, str] | None = None) -> str | None:
@@ -44,6 +53,26 @@ def run_of(conn: Any, incident_id: str) -> str:
     if row is None:
         raise LookupError(f"no incident {incident_id}")
     return str(row[0])
+
+
+def reusable(conn: Any, question: Question, env: Mapping[str, str] | None = None) -> Any | None:
+    """The ID of the latest verified draft that already answers `question`, or None: same
+    incident, question text, provider and model; asked by an operator (never an eval run, which
+    may have seen an injected report); the incident settled and no human action on it since; and
+    younger than `agent.yaml`'s cache age. A hit makes no LLM call; it is logged (C6). Raises
+    `AgentDisabled` as `llm_settings`."""
+    cfg = load_config()
+    settings = llm_settings(cfg, env)
+    params = (
+        question.incident_id, question.text, settings.provider, settings.model, EVAL_OPERATOR,
+        ANSWERED, cfg.cache.max_age,
+    )  # fmt: skip
+    row = conn.execute(_REUSABLE, params).fetchone()
+    if row is None:
+        return None
+    log.info("%s: reused agent run %s for %s: no LLM call", *(question.incident_id, row[0]),
+             question.operator)  # fmt: skip
+    return row[0]
 
 
 def ask(

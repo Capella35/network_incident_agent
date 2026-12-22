@@ -19,6 +19,12 @@ rate_limit:
   backoff_seconds: 2      # doubled per retry unless the provider says when to retry
   max_wait_seconds: 60    # a longer retry-after (a daily limit) gives up at once, never waits
 
+# Answer cache (DECISIONS 2026-12-22): the console reuses an operator's verified draft of the
+# same question, incident, provider and model instead of a new LLM run, while the incident is
+# settled, no human acted on it since, and the draft is younger than this. The eval never reuses.
+cache:
+  max_age_hours: 24
+
 tools:
   max_span_hours: 6       # A2: a time range's longest span (36 intervals)
   max_nodes: 5            # A2: node IDs per call

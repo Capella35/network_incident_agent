@@ -7,7 +7,7 @@ import logging
 import pytest
 
 from agent import service
-from agent.config import AgentDisabled
+from agent.config import AgentDisabled, load_config
 from agent.run import ANSWERED, Question
 from tests.agent.conftest import (
     AGENT_ON,
@@ -52,3 +52,24 @@ def test_ask_refuses_an_unknown_incident() -> None:
     _, db = scope({})
     with pytest.raises(LookupError, match="no incident"):
         service.ask(db, QUESTION, provider=ScriptedProvider([]), writer=FakeWriter(), env=ON)
+
+
+def test_reusable_finds_the_verified_draft_of_the_same_question_and_logs_it(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _, db = scope({"FROM agent_runs r": [{"run_id": "r1"}]})
+    with caplog.at_level(logging.INFO, logger="agent.service"):
+        assert service.reusable(db, QUESTION, env=ON) == "r1"
+    [(_, params)] = db.asked
+    assert params == (
+        INCIDENT, service.DRAFT_QUESTION, ON["LLM_PROVIDER"], ON["LLM_MODEL"],
+        service.EVAL_OPERATOR, ANSWERED, load_config().cache.max_age,
+    )  # fmt: skip
+    assert "reused agent run r1 for ops.test: no LLM call" in caplog.text  # C6
+
+
+def test_reusable_is_none_without_a_matching_draft_and_refuses_when_off() -> None:
+    _, db = scope({})
+    assert service.reusable(db, QUESTION, env=ON) is None
+    with pytest.raises(AgentDisabled):
+        service.reusable(db, QUESTION, env={})
