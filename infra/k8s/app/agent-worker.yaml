@@ -1,0 +1,41 @@
+# The agent worker (src/agent/worker.py): runs the queued questions. Several replicas share the
+# queue safely (Step 1); each one's limiter takes 1/AGENT_WORKERS of the LLM rate, set to the most
+# replicas the cluster may run (C5). No readiness probe: it serves no traffic; a crash ends the
+# process and Kubernetes restarts it, and its heartbeats tell the console it is up.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-worker
+  namespace: netops
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: agent-worker }
+  template:
+    metadata:
+      labels: { app: agent-worker }
+    spec:
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000 }
+      terminationGracePeriodSeconds: 60  # finish the run in hand before stopping
+      containers:
+        - name: agent-worker
+          image: netops-console:workers-1
+          imagePullPolicy: Never
+          command: ["python", "-m", "agent.worker"]
+          env:
+            - { name: AGENT_WORKERS, value: "3" }
+            - { name: POSTGRES_HOST, value: postgres }
+            - { name: POSTGRES_PORT, value: "5432" }
+            - { name: POLARS_MAX_THREADS, value: "1" }
+            - { name: OMP_NUM_THREADS, value: "1" }
+            - { name: OPENBLAS_NUM_THREADS, value: "1" }
+            - { name: MALLOC_ARENA_MAX, value: "2" }
+          envFrom:
+            - secretRef: { name: netops-env }
+          resources:  # R1: Compose's 256 MiB cap
+            requests: { memory: 128Mi }
+            limits: { memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }

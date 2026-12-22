@@ -3,7 +3,7 @@
 *Read this first at the start of every session; update it last.*
 
 ## Where things stand
-- **2026-12-22, Milestone 7 (Kubernetes, stretch): Steps 0–1 done.** Step 1 on `m7/step-1-workers`: several agent workers share the queue (insert-only claim, per-worker stranded check, rate split; `make console WORKERS=n`). Run `make db-migrate` (migration 013) before `make console`. Next: Step 2, the k3d cluster with the console (2 replicas) and the worker.
+- **2026-12-22, Milestone 7 (Kubernetes, stretch): Steps 0–2 done.** Step 2 on `m7/step-2-cluster`: `make k8s-up` runs the console (2 replicas, `127.0.0.1:8502`) and the agent worker on k3d, joined to the Compose network. **Open, the user:** C5's per-minute limits (6,000 tokens) split over 3 workers allow one call a minute (an answer took 428 s); set them from the OpenAI account's real limits before Step 3 (autoscaling).
 - **2026-12-22, system-design step 3 (branch `agent/request-queue`):** agent request queue and worker built (DECISIONS 2026-12-22); after merging, run `make db-migrate` (migration 012) and `make console` (starts the worker). Steps 1–3 of the system-design plan are done; load balancer and autoscaling stay a write-up item (Kubernetes, stretch M7).
 - **2026-12-22, system-design step 2 (branch `agent/circuit-breaker`):** circuit breaker built (DECISIONS 2026-12-22). PR #52 (answer cache) merged into `cleanup/demo-prep`; PR #51 carries both to `main`. Next: step 3, the agent request queue.
 - **2026-12-22, system-design step 1 (branch `agent/answer-cache`, stacked on `cleanup/demo-prep` / PR #51):** answer cache built (DECISIONS 2026-12-22), PR #52; `make test-integration` 80 passed. Next: step 2, the circuit breaker; then step 3, the agent request queue.

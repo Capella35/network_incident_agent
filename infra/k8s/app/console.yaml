@@ -1,0 +1,49 @@
+# The incident console (src/console/app.py), 2 replicas behind one Service. The same image and
+# settings as Compose's `console`; values from the env file arrive in the `netops-env` Secret
+# (`make k8s-up`, never in a file: Rule 8). Streamlit keeps a login in its websocket session, so
+# the Service pins a client to one replica (ClientIP); if that pod goes, the browser reconnects
+# to the other and asks for the login again.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: console
+  namespace: netops
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: console }
+  template:
+    metadata:
+      labels: { app: console }
+    spec:
+      automountServiceAccountToken: false  # the app never calls the Kubernetes API
+      securityContext: { runAsNonRoot: true, runAsUser: 1000 }
+      containers:
+        - name: console
+          image: netops-console:workers-1
+          imagePullPolicy: Never  # imported by `make k8s-up`, never pulled
+          ports:
+            - containerPort: 8501
+          env:
+            - { name: MLFLOW_TRACKING_URI, value: "http://mlflow:5000" }
+            - { name: MLFLOW_DISABLE_AGENT_HINT, value: "1" }
+            - { name: MLFLOW_HTTP_REQUEST_MAX_RETRIES, value: "1" }
+            - { name: MLFLOW_HTTP_REQUEST_TIMEOUT, value: "10" }
+            - { name: POSTGRES_HOST, value: postgres }
+            - { name: POSTGRES_PORT, value: "5432" }
+            - { name: POLARS_MAX_THREADS, value: "1" }
+            - { name: OMP_NUM_THREADS, value: "1" }
+            - { name: OPENBLAS_NUM_THREADS, value: "1" }
+            - { name: MALLOC_ARENA_MAX, value: "2" }
+          envFrom:
+            - secretRef: { name: netops-env }
+          readinessProbe:
+            httpGet: { path: /_stcore/health, port: 8501 }
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:  # R1: Compose's measured 512 MiB cap
+            requests: { memory: 256Mi }
+            limits: { memory: 512Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }

@@ -20,6 +20,19 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-12-22 — Milestone 7 step 2: the console and agent worker on k3d
+
+**What was built:** `infra/k8s/` (k3d cluster config; namespace, console Deployment with 2 replicas and a LoadBalancer Service on `127.0.0.1:8502`, worker Deployment); `make k8s-up` / `k8s-status` / `k8s-down`; `tests/test_k8s_manifests.py`.
+
+**Tests run and results:**
+- `make check`: 1021 passed, 1 skipped, coverage 93%.
+- Live: both console pods healthy; with one deleted, the Service kept answering. A real question run by the cluster worker: `answered`, 9 LLM calls, 7 tool calls, **428 s** (rate-limited: one call a minute; see the open item).
+- Memory, idle: node ~850 MiB (pods 44 + 44 + 47 MiB), load balancer ~22 MiB. Host ports: 127.0.0.1:8502 and 127.0.0.1:6550 only. `make k8s-down` leaves no cluster.
+
+**Decisions made:** DECISIONS 2026-12-22 (the app tier on k3d).
+
+**Open items:** the user decides C5's limits against the account's real limits before Step 3 (autoscaling).
+
 ## 2026-12-22 — Milestone 7 step 1: several agent workers
 
 **What was built:** migration 013 (`worker_id` on claims and heartbeats); `queue.claim` (insert-only, one winner), per-worker `fail_stranded`, `worker_status` counting live workers; the worker names itself, beats before its first claim, sweeps for stranded requests when idle; `AGENT_WORKERS` splits the LLM rate (C5); `make console WORKERS=n`. Console image `netops-console:workers-1`.
