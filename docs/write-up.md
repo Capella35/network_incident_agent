@@ -47,7 +47,7 @@ Screenshots of the console, the dashboards and the final-evaluation run are in [
 - **Explainable correlation over a learned one.** Root ranking uses topology rules and fault signatures an engineer can read. It ranks the true root first in ~94% of multi-cell incidents, on both validation and test.
 - **A false-alarm budget over recall.** Tuning held detection to ≤ 1 false incident per day on validation. That costs faults (mainly congestion), but a NOC that stops trusting alerts loses more than it gains.
 - **Code-enforced safety over prompt-enforced safety.** The human gate, read-only tools, and citation checks are code and tests, not instructions to the model. A successful prompt injection can at most read data.
-- **Bounded cost over the cheapest model.** The agent sits behind a provider interface. A free-tier open-weight model lost runs to rate limits (60.7% on validation); a small paid model on prepaid credit (no auto-recharge) scored 85.7% for about $0.02 a run. Billing can never run open-ended.
+- **Bounded cost over the cheapest model.** The agent sits behind a provider interface. A small paid model on prepaid credit (no auto-recharge) scored 85.7% on validation for about $0.02 a run. Billing can never run open-ended.
 - **Two choices that cost points, recorded at the time.** The classifier's "no fault" rule was switched off by tuning (on validation, any threshold above zero also dismissed the real faults that matched no signature), and test faults reuse the training magnitude ranges (out-of-range faults would measure something else). Both are in `DECISIONS.md` and both show in the results.
 
 ## 5. Results

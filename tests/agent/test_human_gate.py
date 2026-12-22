@@ -54,7 +54,7 @@ def _investigate(script: list[Any]) -> tuple[RunRecord, Any]:
     sc, db = scope(world())
     llm = Llm(
         ScriptedProvider(script),
-        LlmSettings("groq", "m", None, "fake-key"),
+        LlmSettings("openai", "m", "fake-key"),
         load_config(),
         FakeClock(),
     )  # type: ignore[arg-type]

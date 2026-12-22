@@ -21,7 +21,7 @@ from pydantic import Field, PositiveFloat, PositiveInt
 from common.domain.loader import FrozenModel, read_config
 
 CONFIG = Path(__file__).with_name("agent.yaml")
-PROVIDERS = frozenset({"groq", "openai"})  # the implementations `agent` has (`provider_for`)
+PROVIDERS = frozenset({"openai"})  # the implementations `agent` has (`provider_for`)
 
 
 class Caps(FrozenModel):
@@ -40,6 +40,27 @@ class RateLimit(FrozenModel):
     max_wait_seconds: PositiveFloat  # a longer pause asked for (a daily limit): give up instead
 
 
+class CircuitBreaker(FrozenModel):
+    """Pause the agent after provider failures in a row (`provider.Breaker`)."""
+
+    failures: PositiveInt
+    pause_minutes: PositiveInt
+
+    @property
+    def pause(self) -> timedelta:
+        return timedelta(minutes=self.pause_minutes)
+
+
+class Cache(FrozenModel):
+    """How long a verified draft is reused instead of a new LLM run (`service.reusable`)."""
+
+    max_age_hours: PositiveInt
+
+    @property
+    def max_age(self) -> timedelta:
+        return timedelta(hours=self.max_age_hours)
+
+
 class ToolLimits(FrozenModel):
     """Parameter bounds every tool enforces (A2)."""
 
@@ -54,9 +75,10 @@ class ToolLimits(FrozenModel):
 
 
 class AgentConfig(FrozenModel):
-    fallback_models: dict[str, str]  # provider -> its fallback model (none if absent)
     caps: Caps
     rate_limit: RateLimit
+    circuit_breaker: CircuitBreaker
+    cache: Cache
     tools: ToolLimits
 
 
@@ -74,7 +96,6 @@ class AgentDisabled(RuntimeError):
 class LlmSettings:
     provider: str
     model: str
-    fallback_model: str | None
     api_key: str = field(repr=False)
 
 
@@ -93,4 +114,4 @@ def llm_settings(cfg: AgentConfig, env: Mapping[str, str] | None = None) -> LlmS
     provider = env.get("LLM_PROVIDER", "")
     if provider not in PROVIDERS:
         raise AgentDisabled(f"LLM_PROVIDER must be one of {sorted(PROVIDERS)}")
-    return LlmSettings(provider, model, cfg.fallback_models.get(provider), key)
+    return LlmSettings(provider, model, key)

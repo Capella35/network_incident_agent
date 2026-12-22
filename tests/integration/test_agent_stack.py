@@ -33,7 +33,7 @@ REFUSED = psycopg.errors.InsufficientPrivilege
 _RUN = (
     "INSERT INTO agent_runs (run_id, incident_id, question, operator, provider, model, "
     "started_at, finished_at, status, answer, llm_calls, tool_calls, tokens_in, tokens_out) "
-    "VALUES (%s, 'INC-x', 'why?', 'ops.test', 'groq', 'm', now(), now(), 'answered', %s, "
+    "VALUES (%s, 'INC-x', 'why?', 'ops.test', 'openai', 'm', now(), now(), 'answered', %s, "
     "1, 0, 10, 5)"
 )
 
@@ -128,9 +128,7 @@ def test_a_scripted_investigation_on_a_stored_incident_is_stored_as_agent_writer
     provider = ScriptedProvider(
         [tool_reply("get_incident", incident_id=inc["incident_id"]), text_reply(answer)]
     )
-    llm = Llm(
-        provider, LlmSettings("groq", "scripted", None, "fake-key"), load_config(), FakeClock()
-    )
+    llm = Llm(provider, LlmSettings("openai", "scripted", "fake-key"), load_config(), FakeClock())
     record = investigate(
         scope, llm, Question(inc["incident_id"], "why?", "ops.test"), max_tool_calls=8
     )
@@ -145,7 +143,7 @@ def test_a_console_draft_through_the_service_is_stored(
     inserted by `agent_writer` under the table's constraints (rolled back with the fixture)."""
     scope, inc = investigation
     answer = json.dumps({"answer": "x", "fault_type": UNKNOWN, "citations": [inc["incident_id"]]})
-    env = {"AGENT_ENABLED": "true", "LLM_PROVIDER": "groq", "LLM_MODEL": "scripted",
+    env = {"AGENT_ENABLED": "true", "LLM_PROVIDER": "openai", "LLM_MODEL": "scripted",
            "LLM_API_KEY": "fake-key"}  # fmt: skip
     record = service.ask(
         scope.conn,
@@ -155,3 +153,12 @@ def test_a_console_draft_through_the_service_is_stored(
         env=env,
     )
     assert record.status == ANSWERED
+
+
+def test_the_reuse_lookup_runs_as_readonly() -> None:
+    """The answer cache's query on the real schema (`readonly` reads runs, incidents and the
+    audit); an unknown incident has no draft to reuse."""
+    env = {"AGENT_ENABLED": "true", "LLM_PROVIDER": "openai", "LLM_MODEL": "m",
+           "LLM_API_KEY": "fake-key"}  # fmt: skip
+    with settings_for(Role.READONLY).connect() as conn:
+        assert service.reusable(conn, Question("INC-none", "why?", "ops.test"), env=env) is None

@@ -99,11 +99,12 @@ def wide(frame: pl.DataFrame, column: str) -> pl.DataFrame:
     return frame.pivot(on="cell_id", index="interval_start", values=column).sort("interval_start")
 
 
-_DRAFT = (
+_RUN_FIELDS = (
     "SELECT run_id, operator, model, status, answer, check_errors, failure_reason, "
     "llm_calls, tool_calls, tokens_in, tokens_out, started_at FROM agent_runs "
-    "WHERE incident_id = %s AND operator <> %s ORDER BY started_at DESC LIMIT 1"
 )
+_DRAFT = _RUN_FIELDS + "WHERE incident_id = %s AND operator <> %s ORDER BY started_at DESC LIMIT 1"
+_RUN = _RUN_FIELDS + "WHERE run_id = %s"
 _TRACE = (
     "SELECT step, kind, model, outcome, tool, params, error, tokens_in, tokens_out, reasoning "
     "FROM agent_steps WHERE run_id = %s ORDER BY step"
@@ -115,6 +116,11 @@ def latest_draft(conn: Any, incident_id: str) -> dict[str, Any] | None:
     left out: one may have seen an injected report (`evaluation.agent_eval`)."""
     rows = dict_rows(conn, _DRAFT, (incident_id, EVAL_OPERATOR))
     return rows[0] if rows else None
+
+
+def draft(conn: Any, run_id: Any) -> dict[str, Any]:
+    """One agent run, as `latest_draft` shows it (a reused draft: `agent.service.reusable`)."""
+    return dict_rows(conn, _RUN, (run_id,))[0]
 
 
 def trace(conn: Any, run_id: Any) -> list[dict[str, Any]]:

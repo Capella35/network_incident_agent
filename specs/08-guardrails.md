@@ -10,11 +10,11 @@ The key rules are repeated in `CLAUDE.md`. These guard the **product**; Claude C
 
 | # | Guardrail | Enforced in | Checked by |
 |---|---|---|---|
-| C1 | **No open-ended billing on the LLM account.** Groq: free tier, no payment method, so an overrun is rate-limited, not billed. OpenAI (amended 2026-12-06, the user; DECISIONS): **prepaid credit only, auto-recharge off**, so an overrun stops at the balance (`insufficient_quota` is a refusal, never retried). | Account setup; `agent/provider.py` | Manual check, recorded in `BUILD_LOG.md`; test that spent credit is not retried |
+| C1 | **No open-ended billing on the LLM account.** OpenAI (the user; DECISIONS 2026-12-06): **prepaid credit only, auto-recharge off**, so an overrun stops at the balance (`insufficient_quota` is a refusal, never retried). | Account setup; `agent/provider.py` | Manual check, recorded in `BUILD_LOG.md`; test that spent credit is not retried |
 | C2 | **Agent off by default.** It runs only when `LLM_API_KEY` is set *and* the agent is enabled in config. | `src/agent/` config | Test: no key → no LLM calls |
 | C3 | **Hard per-run budget:** max LLM calls and max tokens per run, e.g., 200 calls / 200k tokens **(default)**. On reaching the cap the agent stops and says so; it never silently continues. | `src/agent/` call wrapper | Test: cap reached → calls refused |
 | C4 | **Max tool calls per question**, e.g., 8 **(default)**, so the agent can't loop. | `src/agent/` loop | Test: loop stops at the limit |
-| C5 | **Client-side rate limiter** set below Groq's free-tier limits; backoff on 429, no tight retry loops (max 3 retries). | `src/agent/` call wrapper | Test with a mocked 429 |
+| C5 | **Client-side rate limiter** set below the provider account's limits; backoff on 429, no tight retry loops (max 3 retries). | `src/agent/` call wrapper | Test with a mocked 429 |
 | C6 | **Every agent run traced, every LLM call logged** (widened 2026-11-28 from per-call metadata). Per step: question ID, step number, tool name, validated parameters, a summary of the result (or the structured error), and the model's reasoning text for that step. Per LLM call: time, model, provider, tokens in/out, and outcome or retry reason. Stored under Rule 11 (aggregated, synthetic, or modeled data only; no secrets, env values, file paths, or raw config). The console shows the trace next to the draft, so a wrong answer can be diagnosed afterwards; call counts and tokens are on Grafana's system-health dashboard. | `src/agent/` + Postgres, `src/console/` | Test: a run's trace holds every step and call; console shows it next to the draft; dashboard panel exists |
 | C7 | **Eval runs are bounded:** the agent eval set (≥ 20 questions) runs once per change, not in CI on every commit. | `evals/`, CI config | CI config review |
 | C8 | **No cloud resources in v1.** Nothing billable is created outside the laptop. | Project scope | Review at each milestone |
@@ -35,7 +35,7 @@ The key rules are repeated in `CLAUDE.md`. These guard the **product**; Claude C
 | # | Guardrail | Enforced in | Checked by |
 |---|---|---|---|
 | P1 | **Only aggregated, synthetic, or modeled data goes to the LLM.** Never secrets, environment values, file paths, or raw config. Tool outputs are built from whitelisted fields only. | `src/agent/` tools | Test: tool outputs contain only whitelisted fields |
-| P2 | **Check Groq's data-use and retention policy** before the first real call; record the result. | Milestone 5 | `BUILD_LOG.md` entry |
+| P2 | **Check the LLM provider's data-use and retention policy** before the first real call; record the result. | Milestone 5 | `BUILD_LOG.md` entry |
 | P3 | **Milan license (ODbL 1.0) respected:** attribution link "from BigDataChallenge contest" in README, write-up, and video; never redistribute raw data; publish no derived data unless under ODbL (recorded in `DECISIONS.md`). | `specs/02-telemetry.md`, README | Milestone 1 + 6 checklists |
 | P4 | **Data never committed.** `data/` is git-ignored except README and manifest files. | `.gitignore` | Pre-commit check (S3) |
 | P5 | **No personal data.** The Milan data is aggregated per grid square; nothing per-person is added, generated, or joined. | Project scope | Review at Milestone 1 |

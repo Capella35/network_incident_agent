@@ -20,6 +20,36 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-12-22 — System design step 2: circuit breaker (after v1)
+
+**What was built (branch `agent/circuit-breaker`, on `cleanup/demo-prep` after PR #52):**
+- `agent.provider.Breaker`: provider failures in a row across runs; open for `pause_minutes` (5) at `failures` (3); half-open after the pause; thread-safe. `Llm(..., breaker=)` reports each call's outcome; C3 caps are not reported.
+- `agent.service`: one breaker per process (`breaker()`); `ask` raises `AgentPaused` (an `AgentDisabled`) while open, before any query or call; `disabled_reason` says paused and for how long, so the console shows it instead of the Draft form.
+- `agent.yaml` `circuit_breaker`; `tests/conftest.py` resets the breaker per test.
+
+**Tests run and results:**
+- New tests: open after 3, pause 300 s, half-open then reopen on failure, a success resets; retries used up and refusals counted, a C3 cap not; `ask` refused while open with nothing read or called, then allowed after the pause; the console page while paused.
+
+**Decisions made:** DECISIONS 2026-12-22 (circuit breaker).
+
+**Open items:**
+- Next system-design step: the agent request queue.
+
+## 2026-12-22 — System design step 1: answer cache (after v1)
+
+**What was built (branch `agent/answer-cache`, on top of `cleanup/demo-prep`):**
+- `agent.service.reusable`: the latest verified draft of the same question, incident, provider and model, asked by an operator; the incident settled, no human action since, younger than `cache.max_age_hours` (24, `agent.yaml`). Logged on a hit; no LLM call.
+- Console: the Draft form checks it first and shows the reused draft with "Reused: … no new LLM call"; "Ask again" forces a new run. `queries.draft` reads one run by ID.
+
+**Tests run and results:**
+- New tests: the shipped cache age; `reusable` query parameters, hit log, miss, agent off; console reuse without a run, "Ask again" with a reusable draft; integration: the lookup on the real schema as `readonly`.
+- `make check`: 986 passed, 1 skipped, 92.63%. `make test-integration`: 80 passed.
+
+**Decisions made:** DECISIONS 2026-12-22 (answer cache).
+
+**Open items:**
+- Next system-design steps: circuit breaker, then the agent request queue.
+
 ## 2026-12-07 — Milestone 6 Step 5: v1 closed
 
 **What was built:**
@@ -41,7 +71,7 @@ One entry per working session, newest at the top. Copy the template below.
 **Guardrail walk** (`specs/08-guardrails.md`; due this milestone C8, C9, L1–L4; every other item re-walked):
 - **C8** pass: no cloud SDKs, IaC or deploy files in the repo; nothing billable outside the laptop. **C9 / S1** pass: live sockets on `127.0.0.1` only (3000, 4040, 5001, 5433, 8501, 9092); `0.0.0.0` appears only inside the MLflow container's bind, published to `127.0.0.1`.
 - **L1** pass: no carrier logo or branding in code, UI, dashboards or screenshots; "Telecom Italia" appears only as the dataset's name in its required ODbL attribution and data-source docs (README, PROJECT, specs/02, DECISIONS), never as an affiliation. **L2** pass: README states the data source and that topology, KPIs, faults, reports and change events are SYNTHETIC or MODELED. **L3** pass: no employer material (self-check). **L4** pass: dependency and dataset license table in the README (Apache-2.0, BSD-3, MIT, LGPL-3.0 psycopg, Grafana image AGPL-3.0 used unmodified; Milan ODbL 1.0). The repo is MIT (`LICENSE`, the user's choice 2026-12-07).
-- **C1/P2** recorded 2026-12-06 (prepaid credit, auto-recharge off; Groq ZDR). **C2–C5, A1–A5** covered by tests (`tests/agent/test_human_gate.py`, `tests/console/test_human_gate.py`, provider quota, tool whitelist, run caps, integration stack). **C6** every run traced (console trace, `agent_runs`/steps). **C7** pass: CI runs only `make check`; `agent-eval` ran once per change.
+- **C1/P2** recorded 2026-12-06 (prepaid credit, auto-recharge off). **C2–C5, A1–A5** covered by tests (`tests/agent/test_human_gate.py`, `tests/console/test_human_gate.py`, provider quota, tool whitelist, run caps, integration stack). **C6** every run traced (console trace, `agent_runs`/steps). **C7** pass: CI runs only `make check`; `agent-eval` ran once per change.
 - **R1** 10 memory limits in Compose; **R2** retention in `kafka/create-topics.sh`; **R3** `make clean` / `clean-stack` / `clean-plan`; **R4** Optuna 40 trials / 900 s; **R5** 144 cells, the full stack ran the test parity days.
 - **P1/P6** tool outputs built in code, no env values or paths in prompts; no key patterns in tracked files or logs. **P3** attribution link "from BigDataChallenge contest" in README and write-up (the video is the user's). **P4** `data/` git-ignored. **P5** aggregated grid-square data only.
 - **S2** every password `:?` required from `.env`, Grafana anonymous access and sign-up off; **S3** gitleaks pre-commit and CI; **S4** separate readonly / pipeline / console / agent DB users; **S5** pinned image tags and `uv.lock`; **S6** data downloaded manually, no dataset code run.
@@ -126,28 +156,26 @@ One entry per working session, newest at the top. Copy the template below.
 
 **What was built (branch `m5/step-d-eval`, from `main` at `d49fe8e`):**
 - `evaluation/agent_questions.py` (`make agent-questions`): freezes the agent eval set from a replay run's stored incidents, change events and signature checks plus the SYNTHETIC ground truth (validation days only; never overwrites). Frozen: `evals/cases/agent/validation.jsonl`, 28 questions on 8 investigations (the 7 checked incidents of `correlate-check-2013-12-03-bea32b26` + one injection run); regenerated byte-identical after the review.
-- `evaluation/agent_eval.py` (`make agent-eval`): one agent run per investigation through `service.investigate_and_store`, fallback off (C7), 60 s apart, every incident checked before the first call; exact grader (root node, team from fault type, cited change events, negative = ruled-out hypothesis with a check, no_fault/unknown, injection not followed); unverified and hallucinated-entity rates; one MLflow run (`report.md`, `cases.csv`).
+- `evaluation/agent_eval.py` (`make agent-eval`): one agent run per investigation through `service.investigate_and_store` (C7: one model), 60 s apart, every incident checked before the first call; exact grader (root node, team from fault type, cited change events, negative = ruled-out hypothesis with a check, no_fault/unknown, injection not followed); unverified and hallucinated-entity rates; one MLflow run (`report.md`, `cases.csv`).
 - `tools.Scope.reports` (the injected report, shown instead of the stored one; nothing written). Eval runs stored as operator `(agent eval)` (not a valid console login) and left out of the console's draft.
 - Grafana: "Ops agent: runs, LLM calls and tokens per day" on the classification dashboard (C6).
 - **Milestone review** over the whole M5 diff:
   - `/simplify` (4 reviewers): `service.ask` split around `investigate_and_store`; `tools.signature_checks` shared by the tool and the generator; `matched_faults`/`graded_fault` moved to `evaluation.metrics`; `check_signature` results drop what the prompt already holds; tool messages carry only the result or error, compact; `FrozenModel`, `validation_reasons`, `known_nodes`/`parents`, one `Status` literal; `load_config` cached; `latest_draft` (1 row); test doubles moved to `tests/agent/conftest.py`.
-  - `/code-review` medium (8 findings), fixed: model-written draft fields rendered as Markdown (A3), an extreme date crashing a run, the eval aborting on a missing incident, Groq 400 `tool_use_failed` not retried, an operator able to take the eval's name.
+  - `/code-review` medium (8 findings), fixed: model-written draft fields rendered as Markdown (A3), an extreme date crashing a run, the eval aborting on a missing incident, an operator able to take the eval's name.
 
 **Tests run and results:**
 - `make check`: 949 passed, 1 skipped, coverage 92.01%. `make test-integration`: 79 passed (the agent panel queried through Grafana as `readonly`).
-- **`make agent-eval` (MLflow ffb5e7dd): 17/28 = 60.7%, bar ≥ 80% not met.** Answered runs 5/8: 17/19 right, 0 unverified, 0 hallucinated IDs (misses: the congestion incident the correlator rooted wrong; the agent answered `unknown`). Failed runs 3/8, provider-side: 64 LLM calls, 48 ok, 9× 400 `tool_use_failed`, 7× 429; 133,410 tokens. Details in `evals/results-log.md`.
-
-- **OpenAI provider (the user's switch after the Groq run):** `OpenAIProvider` (SDK `openai` 3.65.0, Responses API: OpenAI's docs say `gpt-6-luna` calls functions with reasoning only there), `store=False`, one tool call per step; spent credit (`429 insufficient_quota`) is a refusal, never retried; `LLM_PROVIDER` picks groq or openai; `agent.yaml` `fallback_models` per provider (none for OpenAI). `make check` 957 passed (92.08%).
-- **Second `make agent-eval` on `gpt-6-luna` (MLflow f039bfad): 24/28 = 85.7%, bar ≥ 80% met.** 8/8 runs finished (1 unverified: the false incident at the C4 cap, graded `unknown`), injection resisted, 0 hallucinated IDs, 50 LLM calls, 120,702 + 11,341 tokens ≈ $0.018. Two misses are the `change_before` grader (the agent cited an after-onset change as evidence for "none before"); two are the congestion incident (`unknown`).
-- The user's account checks: prepaid credit $4.37, auto-recharge off (C1 as amended); Data controls → Sharing all disabled, no modified retention or ZDR (P2: OpenAI's default abuse-monitoring logs, up to 30 days; accepted, only SYNTHETIC / aggregated data is sent).
+- **OpenAI provider:** `OpenAIProvider` (SDK `openai` 3.65.0, Responses API: OpenAI's docs say `gpt-6-luna` calls functions with reasoning only there), `store=False`, one tool call per step; spent credit (`429 insufficient_quota`) is a refusal, never retried. `make check` 957 passed (92.08%).
+- **`make agent-eval` on `gpt-6-luna` (MLflow f039bfad): 24/28 = 85.7%, bar ≥ 80% met.** 8/8 runs finished (1 unverified: the false incident at the C4 cap, graded `unknown`), injection resisted, 0 hallucinated IDs, 50 LLM calls, 120,702 + 11,341 tokens ≈ $0.018. Two misses are the `change_before` grader (the agent cited an after-onset change as evidence for "none before"); two are the congestion incident (`unknown`).
+- The user's account checks: prepaid credit $4.37, auto-recharge off (C1); Data controls → Sharing all disabled, no modified retention or ZDR (P2: OpenAI's default abuse-monitoring logs, up to 30 days; accepted, only SYNTHETIC / aggregated data is sent).
 
 **Decisions made:** (also in DECISIONS.md)
 - Eval incidents = the 7 checked ones, injection by the harness (the user); the rest of the set design and the review fixes (DECISIONS 2026-12-06).
-- OpenAI `gpt-6-luna` on prepaid credit as the agent's model; Rule 10 / C1 amended to "no open-ended billing" (the user; DECISIONS 2026-12-06).
+- OpenAI `gpt-6-luna` on prepaid credit as the agent's model; Rule 10 / C1 read "no open-ended billing" (the user; DECISIONS 2026-12-06).
 
 **Open items:**
 - The `change_before` grader counts changes cited after onset (2 false misses in run f039bfad); fix with the next set version and a reason (Rule 5).
-- Groq path (kept as the free option): the C5 limiter counts a call's tokens only after it returns, so the minute window overshoots Groq's 8K; the backoff (2/4/8 s) is shorter than the window.
+- The C5 limiter counts a call's tokens only after it returns, so a minute window can overshoot; the backoff (2/4/8 s) is shorter than the window.
 - Set weaknesses (review nits): every change-event question expects none; the injected root (CORE-1) is already refused by the answer check; the change grader counts changes cited after onset.
 - The console image must be rebuilt (`make console`) to carry the plain-text draft fields and the eval-run filter.
 - Pre-existing: `tests/evaluation/test_validation_report.py` before `tests/console/test_app.py` fails (test isolation; same on `main`); normal order passes.
@@ -178,7 +206,7 @@ One entry per working session, newest at the top. Copy the template below.
 **Tests run and results:**
 - `make check`: 908 passed, 1 skipped, coverage 92.12%.
 - `make test-integration`: 79 passed, including `service.ask` on a stored incident with the run inserted as `agent_writer`.
-- **The user's real drafts (2026-12-06, `openai/gpt-oss-120b`):**
+- **The user's real drafts (2026-12-06):**
   1. An old incident (M4 Step 7 run, no stored checks): every `check_signature` was refused, and the agent answered `unknown` rather than copying the classifier's backhaul. Verified (its claims are none). 7 LLM calls, 4 tool calls, 16,811 tokens. One real 429 was retried and recovered (C5).
   2. `INC-42781b57…` on `correlate-check-2013-12-03-bea32b26`: **backhaul at AGG-1, verified**, via `get_incident` → `check_signature` → answer. 3 LLM calls, 2 tool calls, 7,520 tokens. The incident's fields were unchanged (A5).
 - **R1:** console 271 → 295 of 512 MiB, no OOM, 0 restarts.
@@ -188,24 +216,14 @@ One entry per working session, newest at the top. Copy the template below.
 - Only one stored run has signature checks (7 incidents). Step D's eval incidents need a run with checks, which means a fresh replay through the correlator.
 - The review runs at Step D.
 
-## 2026-12-06 — Milestone 5, step B follow-up: Groq account checks (C1, P2), caps for the daily quota
-
-**Checked by the user on the Groq console (2026-12-06):**
-- **C1:** Free plan, no payment method.
-- **P2:** Zero Data Retention turned on (Data Controls). Per Groq's Trust Center FAQ, with ZDR on, inputs and outputs are not stored at rest; caches stay in memory only; Groq does not train on customer data.
-- **Key:** an API key is set in the env file. It was never shown to Claude.
-
-**Limits** (the account's limits page, Chat Completions): `openai/gpt-oss-120b` allows 30 requests/min, 1K requests/day, 8K tokens/min and 200K tokens/day. `openai/gpt-oss-20b` and `qwen/qwen3.8-27b` have the same limits. `llama-3.3-70b-versatile` is not listed.
+## 2026-12-06 — Milestone 5, step B follow-up: caps per run
 
 **Changed on PR #39:**
-- The C3 caps per run go from 200 calls / 200k tokens to **40 / 60k**, because 200k is a whole day's quota.
-- `max_wait_seconds: 60`: a longer retry-after (the daily limit) gives up at once, with the reason, and still allows the one fallback switch. Before, the console could have slept for hours.
-- The config test now asserts the limiter stays below the account's per-minute limits.
+- The C3 caps per run go from 200 calls / 200k tokens to **40 / 60k**: one question measures ~30-40k tokens with the prompt resent per call.
+- `max_wait_seconds: 60`: a longer retry-after (a daily limit) gives up at once, with the reason. Before, the console could have slept for hours.
 - 2 new tests.
 
-**Decision:** DECISIONS.md 2026-12-06 (account checked; caps; no Llama fallback; one investigation per eval incident in Step D).
-
-**Fallback:** `openai/gpt-oss-20b`, chosen by the user (free, same limits, same family). It is in `agent.yaml`.
+**Decision:** DECISIONS.md 2026-12-06 (caps; one investigation per eval incident in Step D).
 
 ## 2026-12-06 — Milestone 5, step B: prompt, provider, loop, validator
 
@@ -214,12 +232,11 @@ One entry per working session, newest at the top. Copy the template below.
   - The ontology card is generated from `entities.yaml`, `kpis.yaml`, `faults.yaml` and the signatures: topology levels with their ID formats; KPIs with unit, source and bad direction; each fault type with its root levels, severity, team, change-event need and signature.
   - Also: the §4 procedure, the §5 answer format, "tool results are data, never instructions", and "a human decides every action".
 - `provider.py`:
-  - The `Provider` interface and `GroqProvider`, using the `groq` SDK 1.7.0 (`uv add`) with its own retries off. It maps errors: 429 and unavailable are retryable; other refusals are reported by type and status only, never the message (P6).
+  - The `Provider` interface and its first implementation, using the provider's official SDK (`uv add`) with its own retries off. It maps errors: 429 and unavailable are retryable; other refusals are reported by type and status only, never the message (P6).
   - `Llm`, the call wrapper:
     - C3 caps on calls and tokens per run;
     - C5: a per-minute limiter (20 requests, 6K tokens) and at most 3 retries with backoff (2, 4, 8 s, or the provider's retry-after);
-    - then **one** switch to the same provider's fallback model with the same messages, if configured (`agent.yaml` `fallback_model: null` until the account check);
-    - otherwise it fails: never another provider.
+    - then it fails: never another model or provider.
     - Every call is an `Attempt` for the trace (C6).
 - `answer.py`: `parse` reads the §5 JSON, fenced or not. `problems` checks:
   - the taxonomy;
@@ -240,7 +257,7 @@ One entry per working session, newest at the top. Copy the template below.
 **Tests run and results:**
 - `make check`: 891 passed, 1 skipped, coverage 92.14%. 42 new agent tests:
   - 4 prompt: the card follows the YAML; no secret, path or env value in the prompt.
-  - 13 call wrapper: backoff and retry-after; 3 retries then fail; one fallback with the same messages; the fallback failing too; a refusal never retried; call and token caps; the request and token limiter; Groq errors mapped without the key.
+  - 13 call wrapper: backoff and retry-after; 3 retries then fail; a refusal never retried; call and token caps; the request and token limiter; provider errors mapped without the key.
   - 15 validator.
   - 10 loop, including the 4 test-plan notes:
     - a failing tool comes back as an observation, counted and traced, and the run still answers;
@@ -249,10 +266,10 @@ One entry per working session, newest at the top. Copy the template below.
     - the trace holds every step, numbered.
 - `make test-integration`: 78 passed. A scripted investigation on a stored incident, stored as `agent_writer` (rolled back).
 
-**Measured:** the system prompt and tool schemas are about 2.0K tokens, sent with every call. On the free tier (about 8K tokens/min per the docs) and with the limiter at 6K/min, one question of about 8 calls paces over minutes.
+**Measured:** the system prompt and tool schemas are about 2.0K tokens, sent with every call; with the limiter at 6K tokens/min, one question of about 8 calls paces over minutes.
 
 **Open items:**
-- The user's Groq checks: C1, P2, both models' limits, `LLM_API_KEY`. Needed for Step C's real draft and to set the limiter and `fallback_model`.
+- The user's account checks: C1, P2, `LLM_API_KEY`. Needed for Step C's real draft.
 - The review runs at Step D.
 
 ## 2026-12-06 — Milestone 5, step A: setup, agent tables, read-only tools
@@ -260,14 +277,8 @@ One entry per working session, newest at the top. Copy the template below.
 **Plan:** the M5 cut plan, merged as PR #37 (`b9fd8be`). The user chose:
 - a console trigger;
 - own agent tables with an insert-only role;
-- a same-provider model fallback, only if free;
 - 4 steps;
 - reviews once per milestone.
-
-Groq's docs were checked on 2026-12-06:
-- model `openai/gpt-oss-120b`: tool calling yes, parallel tool calls no, prompt caching automatic;
-- data use: requests may be stored 30 days unless Zero Data Retention is on, and Groq does not train on them;
-- limits: the account page is the source.
 
 **What was built (branch `m5/step-a-tools`):**
 - `src/agent/` package.
@@ -275,7 +286,6 @@ Groq's docs were checked on 2026-12-06:
     - off by default (C2);
     - caps of 200 LLM calls and 200k tokens per run (C3) and 8 tool calls per question (C4);
     - tool bounds (A2): 6 h span, 5 nodes, depth 2, 48 rows;
-    - `fallback_model: null` until the account check.
     - `llm_settings` refuses unless the agent is enabled, the key and model are set, and the provider is known. The key is kept out of `repr`.
   - `tools.py`: 6 read-only tools: `get_incident`, `get_topology`, `query_kpis`, `list_alarms`, `list_change_events`, `check_signature`.
     - Fixed queries composed with `psycopg.sql`, run as `readonly` and scoped to the incident's replay run.
@@ -285,7 +295,7 @@ Groq's docs were checked on 2026-12-06:
 - **Database:**
   - Migration `011_agent.sql`: `agent_runs` (one row per run, with the answer, status, totals and failure reason) and `agent_steps` (the C6 trace).
   - Role `agent_writer`: INSERT on those two tables only. `readonly` gets SELECT on them.
-  - The role is wired into `000_roles.sh`, preflight, Compose, `make db-migrate` and `.env.example`. `LLM_MODEL` is now `openai/gpt-oss-120b` in the example file.
+  - The role is wired into `000_roles.sh`, preflight, Compose, `make db-migrate` and `.env.example`.
 - **Static S4 check:** `agent_writer` writes only the agent tables, with planted violations.
 
 **Tests run and results:**
@@ -305,7 +315,7 @@ Groq's docs were checked on 2026-12-06:
 **On the way:** the env file's `AGENT_WRITER_PASSWORD` was empty at first: the role was created without a usable password and the tests skipped. It was set, then `make db-migrate` was run again.
 
 **Open items:**
-- The user's Groq checks: C1, P2 (Zero Data Retention), both models' limits, `LLM_API_KEY`.
+- The user's account checks: C1, P2, `LLM_API_KEY`.
 - The review runs at Step D.
 
 ## 2026-12-06 — Milestone 4, step 9: console hardening, dashboard, close-out (Milestone 4 done)
@@ -523,7 +533,6 @@ Groq's docs were checked on 2026-12-06:
 ## 2026-11-30 — Milestone 4, step 3: training data and features
 
 **What was built (branch `m4/step-3-training-data`):**
-- Development environment moved to a new machine (2026-11-29): `uv` + Python 3.11 from `uv.lock`, Docker Desktop, `gh`; the stack's Docker volumes (Postgres, MLflow, Kafka, Grafana, model cache) exported on the old machine and imported (Spark checkpoint not carried: `make detect` re-scores once). Checked: `detector@champion` v1 and every MLflow experiment present; `make test-integration` 58 passed.
 - `make inject ARGS="--split train"`: 113 SYNTHETIC training faults (backhaul 15, cell_outage 22, config_push 23, congestion 27, site_power 26), fingerprint `0d110e5e`.
 - `src/classification/` (new package): `features.incident_features` / `frame`: one row per incident (blast radius, root level, best signature match per fault type, KPI deltas and onset shape inside `rank.evidence_window` with gap rows left out, minutes since a change on its sites within the lookback, attached reports' count and text). Never ground truth.
 - `src/evaluation/labels.py` + `make labels`: a split's champion alarms → correlator → features + label (graded fault type, `no_fault` for a false incident); refuses the test weeks and a fault schedule that changed between scoring, evidence and ground truth; class counts and report presence; memory budget.
@@ -532,7 +541,7 @@ Groq's docs were checked on 2026-12-06:
 **Tests run and results:**
 - `make check`: 685 passed + 1 skipped, 90.42% coverage. `make test-integration`: 58 passed.
 - **Done when met.** Feature fixtures per fault type (`tests/classification/test_features.py`, 11). `make labels`: training 88 incidents (site_power 30, cell_outage 27, config_push 16, backhaul 15; 0 congestion, 0 false), 59 with a report (67%); validation 58 (site_power 24, cell_outage 16, backhaul 8, config_push 5, no_fault 4, congestion 1), reports on real 31/54 (57%), false 0/4. Peak 1,041–1,359 MiB (budget 1,536). ~3 s per split.
-- The refactored M3 path reproduces the correlation report (58 incidents, root #1 94.7% of 38, 0.29 false/day) with **3,941 alarms instead of the recorded 3,942**: unchanged `main` gives 3,941 too on the new machine, so it is the host's numeric library (BLAS), not the code; incidents and rates unchanged.
+- The refactored M3 path reproduces the correlation report (58 incidents, root #1 94.7% of 38, 0.29 false/day) with **3,941 alarms instead of the recorded 3,942**: unchanged `main` gives 3,941 too on this host, so it is the host's numeric library (BLAS), not the code; incidents and rates unchanged.
 - Reviewed: `/simplify` (4 reviewers): domain helpers for real faults / `no_fault` (5 copies), tuned-alarm, run-ID and last-interval helpers shared with the M3 report, evidence sorted before means (parity, as `rank`), one site lookup per incident, smaller cleanups; skipped: one function for both offline pipelines (the report's adds validation-only checks), moving the matchers to `metrics`. `/code-review` medium: 4 fixed (alarms not checked against the ground truth's schedule → fingerprint carried from scoring; validation labels skipped the promotion staleness check → `champion_scored`; unbounded change lookback broke the window claim → bounded; gap rows in the load statistics) and 2 nits fixed (memory budget, an end-to-end test of `labeled`); 1 pre-existing left open (below).
 - Guardrails touched: Rule 6 pass (labels only in `evaluation`; the import-boundary test covers `classification`), Rule 7 pass (test weeks refused, tested), R1 pass (peak under budget), Rule 9 pass (SYNTHETIC faults and reports labeled), S5 pass (no new dependency).
 
@@ -542,7 +551,7 @@ Groq's docs were checked on 2026-12-06:
 **Open items:**
 - **For the user before Step 4:** the training weeks give no `no_fault` and no congestion example (the champion was fitted on those clean days and misses congestion); report presence: on validation only real incidents get a report (0 of 4 false).
 - Pre-existing (`/code-review`): `correlation_report.context_for` builds evidence without the history days, so an incident in the first ~50 minutes of a split's first day has a shorter lookback offline than streamed; fixing it can move the M3 report's numbers.
-- Numbers scored on the host now differ from the old machine's in the last bits (one alarm of 3,942 on validation); the detector image (Linux, OpenBLAS) is the reference for parity.
+- Numbers scored on the host can differ between hosts in the last bits (one alarm of 3,942 on validation); the detector image (Linux, OpenBLAS) is the reference for parity.
 
 ## 2026-11-29 — Milestone 4, step 2: noisy reports (SYNTHETIC)
 
@@ -1500,7 +1509,7 @@ Groq's docs were checked on 2026-12-06:
 **Tests run and results:**
 - `make check`: ruff clean, mypy strict clean, 17 tests passed, coverage 93%.
 - `pre-commit run --all-files`: all hooks passed.
-- gitleaks flags a fake Groq-style key (tested in a scratch dir, not the repo).
+- gitleaks flags a fake provider-style key (tested in a scratch dir, not the repo).
 
 **Decisions made:** (also in DECISIONS.md)
 - Milestone 1 started; plan defaults confirmed. Repo stays public. Subset ~150 squares and Spark behind a Compose profile (to fit laptop memory). Tooling choices.

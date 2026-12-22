@@ -4,7 +4,7 @@
 
 ## Detailed plan
 
-TODO: written just before this milestone starts (per `PROJECT.md`).
+Not started (stretch, after v1). The plan is written just before this milestone starts (per `PROJECT.md`).
 
 ## Status
 

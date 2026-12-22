@@ -8,7 +8,7 @@ Each investigation of a frozen set (`agent_questions`; default the validation se
 incident's replay run, is one agent run through the console's own core
 (`agent.service.investigate_and_store`: same tools, prompt, caps, answer check and storage), asked
 by `service.EVAL_OPERATOR` (the console never shows these runs as drafts) on the configured model
-with the **fallback off** (C7: one model is measured). Runs are `PAUSE_S` apart, so one run's per-
+(C7: one model is measured). Runs are `PAUSE_S` apart, so one run's per-
 minute tokens are spent before the next starts (each run has its own limiter, C5). Never in CI: it
 calls the LLM (C7). Refused if the ground truth changed since the set was frozen; a test-week set
 only with `--final-eval` (Rule 7, exit 2).
@@ -34,7 +34,7 @@ import sys
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -43,7 +43,7 @@ import psycopg
 
 from agent import service
 from agent.answer import Answer
-from agent.config import AgentDisabled, LlmSettings, llm_settings, load_config
+from agent.config import AgentDisabled, llm_settings, load_config
 from agent.prompt import UNKNOWN
 from agent.provider import Llm, provider_for
 from agent.run import FAILED, UNVERIFIED, Question, RunRecord
@@ -334,11 +334,6 @@ def _require_run(conn: Any, todo: Sequence[Investigation]) -> None:
             )
 
 
-def eval_settings(env: Mapping[str, str] | None = None) -> LlmSettings:
-    """The configured model with no fallback (C7). Raises `AgentDisabled` as `llm_settings`."""
-    return replace(llm_settings(load_config(), env), fallback_model=None)
-
-
 def evaluate(
     cases_path: Path, data_dir: Path, *, final_eval: bool = False, rerun: str | None = None
 ) -> str:
@@ -347,7 +342,8 @@ def evaluate(
     a clean commit), or a database error."""
     cases = aq.read(cases_path)
     split = _frozen(cases, data_dir, final_eval=final_eval)
-    cfg, settings = load_config(), eval_settings()
+    cfg = load_config()
+    settings = llm_settings(cfg)
     provider = provider_for(settings)
     todo = investigations(cases)
     with (
@@ -371,8 +367,7 @@ def evaluate(
             digest = hashlib.sha256(cases_path.read_bytes()).hexdigest()[:8]
             runs = ", ".join(dict.fromkeys(inv.run for inv in todo))
             provenance = {"Split": str(split), "Case set": f"{cases_path} ({digest})",
-                          "Replay runs": runs, "Model": model, "Fallback": "off (C7)",
-                          "Code": code}  # fmt: skip
+                          "Replay runs": runs, "Model": model, "Code": code}  # fmt: skip
             md = render(s, provenance)
             mlflow.set_tags({"synthetic_faults": "yes", "model": model, "case_set": digest,
                              "replay_run": runs})  # fmt: skip

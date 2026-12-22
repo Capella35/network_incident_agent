@@ -16,7 +16,7 @@ Correct root node ranked **#1 in ≥ 80%** of multi-cell incidents (`00-overview
 
 ## Incident record
 
-The record every later stage reads and adds to (classifier: labels; agent: draft; console: human decisions). Fields marked **TODO** were inferred. Milestone 3 stores the correlator's fields in Postgres `incidents` / `incident_alarms` (`infra/db/005_incidents.sql`): `incident_id`, `opened_at`, alarm membership, `affected_cells`, `root_node_id`, `root_node_level`, `root_candidates`, `detector_model_version`, plus `replay_run_id`, `updated_at`, `settled`, `constraint_violations` and `correlator_version`. Labels, report text, evidence, the agent draft and the human fields come with their milestones.
+The record every later stage reads and adds to (classifier: labels; agent: draft; console: human decisions). Fields marked **inferred** were inferred. Milestone 3 stores the correlator's fields in Postgres `incidents` / `incident_alarms` (`infra/db/005_incidents.sql`): `incident_id`, `opened_at`, alarm membership, `affected_cells`, `root_node_id`, `root_node_level`, `root_candidates`, `detector_model_version`, plus `replay_run_id`, `updated_at`, `settled`, `constraint_violations` and `correlator_version`. Labels, report text, evidence, the agent draft and the human fields come with their milestones.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -30,7 +30,7 @@ The record every later stage reads and adds to (classifier: labels; agent: draft
 | `fault_category` | enum | `cell_outage` / `site_power` / `backhaul` / `congestion` / `config_push` / `no_fault` |
 | `severity` | enum | `minor` / `major` / `critical` |
 | `owning_team` | enum | `RAN` / `Field Ops` / `Transport` / `RAN Capacity` / `Core/Config` |
-| `classifier_confidence` | float | TODO (inferred): XGBoost probability of the predicted category |
+| `classifier_confidence` | float | Inferred: XGBoost probability of the predicted category |
 | `reported_description` | string | Noisy human-style report |
 | `evidence` | list[ref] | Telemetry windows / charts attached as evidence |
 | `agent_draft` | string | Ops agent's root-cause draft with citations (optional) |

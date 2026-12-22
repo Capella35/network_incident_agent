@@ -4,27 +4,33 @@
 # set. Values marked (default) are the guardrails' starting points.
 version: 1
 
-# Per provider (LLM_PROVIDER), same provider only, on a provider failure only (DECISIONS
-# 2026-12-06): Groq's is a model its limits page lists as free (the user's choice 2026-12-06).
-# OpenAI has none: its prepaid credit is the budget, and a second model would only spend it.
-fallback_models:
-  groq: openai/gpt-oss-20b
-
-# C3, lowered from the guardrail's default 200 / 200k on 2026-12-06 (DECISIONS): the account's
-# free tier gives 200K tokens a day for the model, so one run could spend the whole day.
+# C3, lowered from the guardrail's default 200 / 200k on 2026-12-06 (DECISIONS): one question
+# measures ~30-40k tokens with the prompt resent per call, so 60k leaves room for one run only.
 caps:
   llm_calls_per_run: 40
   tokens_per_run: 60000
   tool_calls_per_question: 8  # C4 (default)
 
-# C5: the client-side limiter, below the account's free-tier limits for openai/gpt-oss-120b
-# (the account's limits page, 2026-12-06: 30 requests/min, 1K/day, 8K tokens/min, 200K/day).
+# C5: the client-side limiter, kept below the provider account's per-minute limits.
 rate_limit:
   requests_per_minute: 20
   tokens_per_minute: 6000
   retries: 3              # on a rate limit or an unavailable provider, at most 3 (C5)
   backoff_seconds: 2      # doubled per retry unless the provider says when to retry
   max_wait_seconds: 60    # a longer retry-after (a daily limit) gives up at once, never waits
+
+# Circuit breaker (DECISIONS 2026-12-22): after this many provider failures in a row (retries
+# used up, or a refusal such as spent credit; never a C3 cap), the console's agent pauses this
+# long, then lets one run through to try again. The agent eval does not use it (C7).
+circuit_breaker:
+  failures: 3
+  pause_minutes: 5
+
+# Answer cache (DECISIONS 2026-12-22): the console reuses an operator's verified draft of the
+# same question, incident, provider and model instead of a new LLM run, while the incident is
+# settled, no human acted on it since, and the draft is younger than this. The eval never reuses.
+cache:
+  max_age_hours: 24
 
 tools:
   max_span_hours: 6       # A2: a time range's longest span (36 intervals)
