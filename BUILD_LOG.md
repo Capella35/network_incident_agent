@@ -20,6 +20,26 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-12-22 — System design step 3: agent request queue and worker (after v1)
+
+**What was built (branch `agent/request-queue`, from `main` after #51 and #53):**
+- Migration `012_agent_queue.sql`: `agent_requests`, `agent_request_events` (a request's states, one row each), `agent_worker_heartbeats`; `agent_writer` INSERT only, `readonly` SELECT.
+- `agent.queue`: enqueue, next request (most severe incident first, then oldest), an incident's open request (queued with how many ahead, or running), state events, stranded requests failed, heartbeats, worker status.
+- `agent.worker` (`python -m agent.worker`): one request at a time through `service.ask`; nothing taken while the agent is off or the breaker is open; a heartbeat thread with the breaker's pause; stops cleanly on SIGTERM.
+- `service.enqueue`; the console queues instead of running, shows the open request or why no draft (agent off, worker not running, paused), Refresh button.
+- Compose `agent-worker` (console image, 256 MiB, `console` profile); `make console` / `console-stop` start and stop it with the console.
+
+**Tests run and results:**
+- New unit tests: the queue (inserts, order params, open request, stranded, heartbeats, status), the worker (done, failed with reason and no database detail, nothing taken while off or paused, empty queue, the loop), `service.enqueue`, the console (worker down, paused, queued, running, refused request); the static write test now covers `queue.py`.
+- Integration: `agent_writer` queues insert-only (refused on read, update, delete; a state twice refused); the queue reads on the real schema as `readonly`; the severity order in Postgres.
+- `make console` on the stack: worker healthy, heartbeat written, **61 MiB of 256** idle (console 54 MiB); `make console-stop`: "stopped after 0 requests", exit 0.
+
+**Decisions made:** DECISIONS 2026-12-22 (agent request queue and worker).
+
+**Open items:**
+- Not run: a real queued question end to end with the LLM (costs a few cents; the user's call).
+- Not built: several workers, automatic page refresh, heartbeat pruning.
+
 ## 2026-12-22 — System design step 2: circuit breaker (after v1)
 
 **What was built (branch `agent/circuit-breaker`, on `cleanup/demo-prep` after PR #52):**

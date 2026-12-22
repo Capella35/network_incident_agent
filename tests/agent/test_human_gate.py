@@ -12,6 +12,7 @@ nothing in `agent` holds a write but `run.store`, which inserts agent runs and s
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 from typing import Any
 
@@ -32,7 +33,7 @@ from tests.agent.conftest import (
     tool_reply,
     world,
 )
-from tests.console.test_human_gate import _WRITE, writes_outside_actions
+from tests.console.test_human_gate import _WRITE, AGENT_TABLES, writes_outside_actions
 
 CLOSED = "closed"
 WINDOW = {"start": "2013-12-03T08:00:00+00:00", "end": "2013-12-03T09:00:00+00:00"}
@@ -88,15 +89,25 @@ def test_an_action_in_the_answer_is_refused_by_the_format() -> None:
     }  # fmt: skip
 
 
-def test_only_run_store_writes_and_only_agent_tables() -> None:
+def test_only_run_store_and_the_queue_write_and_only_agent_tables() -> None:
+    """Rule 4: the agent's only writes are inserts into its own tables: a run and its steps
+    (`run.store`), queue requests, their state events and heartbeats (`queue`)."""
     package = Path(agent.__file__).parent
-    assert writes_outside_actions(package, "run.py") == []
-    tree = ast.parse((package / "run.py").read_text(encoding="utf-8"))
-    tables = {
-        node.args[0].value
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and getattr(node.func, "id", None) == "insert_into"
-        and isinstance(node.args[0], ast.Constant)
+    assert writes_outside_actions(package, "run.py", "queue.py") == []
+    inserted = {}
+    for module in ("run.py", "queue.py"):
+        tree = ast.parse((package / module).read_text(encoding="utf-8"))
+        inserted[module] = {
+            node.args[0].value
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and getattr(node.func, "id", None) == "insert_into"
+            and isinstance(node.args[0], ast.Constant)
+        }
+        source = (package / module).read_text(encoding="utf-8")
+        assert re.search(r"\b(UPDATE|DELETE|TRUNCATE)\b", source) is None  # inserts only
+    assert inserted == {
+        "run.py": {"agent_runs", "agent_steps"},
+        "queue.py": {"agent_requests", "agent_request_events", "agent_worker_heartbeats"},
     }
-    assert tables == {"agent_runs", "agent_steps"}
+    assert set().union(*inserted.values()) == set(AGENT_TABLES)

@@ -26,8 +26,8 @@ import pandas as pd
 import psycopg
 import streamlit as st
 
-from agent import service
-from agent.config import AgentDisabled
+from agent import queue, service
+from agent.config import AgentDisabled, load_config
 from agent.run import Question
 from common.db import DbSettings, Role
 from common.domain import load_domain
@@ -166,13 +166,45 @@ def _report(inc: dict[str, Any]) -> None:
         st.text(inc["reported_description"])  # plain text: no Markdown or HTML rendering
 
 
-def _ask(conn: Any, incident_id: str, operator: str) -> Any | None:
-    """The Draft form: one capped agent run per click, only for a logged-in operator (C2). A
-    verified draft that already answers the question is shown instead of a new run, unless the
-    operator asks again; returns that draft's run ID, or None."""
+def _not_ready(conn: Any) -> str | None:
+    """Why no question can be queued now (the agent off, the worker down or paused), or None."""
     reason = service.disabled_reason()
     if reason is not None:
+        return reason
+    cfg = load_config()
+    worker = queue.worker_status(conn, cfg.worker.stale_after)
+    if not worker.alive:
+        return "the agent worker is not running (`make console` starts it)"
+    if worker.paused_minutes:
+        return (
+            f"the ops agent is paused: the LLM provider failed {cfg.circuit_breaker.failures} "
+            f"times in a row; next try in {worker.paused_minutes} min"
+        )
+    return None
+
+
+def _show_pending(conn: Any, incident_id: str) -> bool:
+    """The incident's open request, if any: queued or running. Whether there is one."""
+    request = queue.pending(conn, incident_id)
+    if request is None:
+        return False
+    if request.running_since is not None:
+        st.info(f"The agent is investigating (since {request.running_since:%H:%M}).")
+    else:
+        st.info(f"Queued: {request.ahead} request(s) ahead of this one.")
+    st.button("Refresh", key=f"refresh-{incident_id}")  # a click reruns the page
+    return True
+
+
+def _ask(conn: Any, incident_id: str, operator: str) -> Any | None:
+    """The Draft form, only for a logged-in operator (C2): the question is queued for the agent
+    worker, one open request per incident. A verified draft that already answers it is shown
+    instead, unless the operator asks again; returns that draft's run ID, or None."""
+    pending = _show_pending(conn, incident_id)
+    reason = _not_ready(conn)
+    if reason is not None:
         st.info(f"No draft: {reason}.")
+    if pending or reason is not None:
         return None
     with st.form(f"ask-{incident_id}"):
         text = st.text_input("Question", service.DRAFT_QUESTION)
@@ -184,14 +216,13 @@ def _ask(conn: Any, incident_id: str, operator: str) -> Any | None:
         if not again and (reused := service.reusable(conn, question)) is not None:
             st.info("Reused: already answered on this unchanged incident, so no new LLM call.")
             return reused
-        with st.spinner("The agent is investigating (rate-limited: this can take minutes)"):
-            service.ask(conn, question)
+        service.enqueue(question)
     except AgentDisabled as exc:
         st.info(f"No draft: {exc}.")
         return None
     except psycopg.Error as exc:  # e.g. the agent writer's password: no detail on screen
-        log.error("%s: agent run not stored: %s", incident_id, type(exc).__name__)
-        st.error(f"Not stored: the database refused the run ({type(exc).__name__}).")
+        log.error("%s: agent request not queued: %s", incident_id, type(exc).__name__)
+        st.error(f"Not queued: the database refused the request ({type(exc).__name__}).")
         return None
     st.rerun()
     return None  # pragma: no cover - st.rerun stops the script

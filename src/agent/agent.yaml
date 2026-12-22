@@ -26,6 +26,12 @@ circuit_breaker:
   failures: 3
   pause_minutes: 5
 
+# The agent worker (DECISIONS 2026-12-22): it takes queued requests one at a time, checking for
+# one every poll; a heartbeat says it is up (stale after 3 heartbeats: the console says it is down).
+worker:
+  poll_seconds: 2
+  heartbeat_seconds: 30
+
 # Answer cache (DECISIONS 2026-12-22): the console reuses an operator's verified draft of the
 # same question, incident, provider and model instead of a new LLM run, while the incident is
 # settled, no human acted on it since, and the draft is younger than this. The eval never reuses.

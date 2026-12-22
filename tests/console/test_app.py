@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -14,8 +15,7 @@ import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 import console.app
-from agent import service
-from agent.config import load_config
+from agent import queue, service
 from agent.run import Question
 from common import telemetry
 from common.db import DbSettings, Role
@@ -313,18 +313,20 @@ def test_with_the_agent_off_the_page_says_so_and_offers_no_draft(store: Store) -
 
 @pytest.fixture
 def agent_on(monkeypatch: pytest.MonkeyPatch) -> list[Question]:
-    """The agent switched on with `service.ask` replaced: records each question asked."""
+    """The agent switched on, its worker up and idle, `service.enqueue` replaced: records each
+    question queued."""
     asked: list[Question] = []
     monkeypatch.setenv("AGENT_ENABLED", "true")
     monkeypatch.setenv("LLM_PROVIDER", "openai")
     monkeypatch.setenv("LLM_MODEL", "m")
     monkeypatch.setenv("LLM_API_KEY", "fake-key")
-    monkeypatch.setattr(service, "ask", lambda _conn, q: asked.append(q))
+    monkeypatch.setattr(service, "enqueue", asked.append)
     monkeypatch.setattr(service, "reusable", lambda _conn, _q: None)
+    monkeypatch.setattr(queue, "worker_status", lambda _conn, _stale: queue.WorkerStatus(True, 0))
     return asked
 
 
-def test_the_draft_button_asks_once_in_the_operators_name(
+def test_the_draft_button_queues_once_in_the_operators_name(
     store: Store, agent_on: list[Question]
 ) -> None:
     at = _logged_in()
@@ -333,6 +335,20 @@ def test_the_draft_button_asks_once_in_the_operators_name(
         (store.incident["incident_id"], "anna", service.DRAFT_QUESTION)
     ]
     assert store.written == [] and set(store.roles) == {Role.READONLY}  # A5: no incident write
+
+
+def test_a_request_the_database_refuses_is_one_line_on_screen(
+    store: Store, agent_on: list[Question], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(_question: Question) -> None:
+        raise psycopg.OperationalError("password authentication failed for agent_writer")
+
+    monkeypatch.setattr(service, "enqueue", refuse)
+    at = _logged_in()
+    _button(at, "Draft").click().run()
+    assert [e.value for e in at.error] == [
+        "Not queued: the database refused the request (OperationalError)."
+    ]
 
 
 def test_an_answered_question_is_reused_without_a_new_run(
@@ -347,14 +363,44 @@ def test_an_answered_question_is_reused_without_a_new_run(
     assert any(s.value.startswith("Draft, verified") for s in at.success)
 
 
-def test_while_the_breaker_is_open_the_page_says_paused_and_offers_no_draft(
-    store: Store, agent_on: list[Question]
+@pytest.mark.parametrize(
+    ("status", "says"),
+    [
+        (queue.WorkerStatus(alive=False, paused_minutes=0), "the agent worker is not running"),
+        (queue.WorkerStatus(alive=True, paused_minutes=4),
+         "the ops agent is paused: the LLM provider failed 3 times in a row; next try in 4 min"),
+    ],
+)  # fmt: skip
+def test_with_the_worker_down_or_paused_the_page_says_so_and_offers_no_draft(
+    store: Store,
+    agent_on: list[Question],
+    monkeypatch: pytest.MonkeyPatch,
+    status: queue.WorkerStatus,
+    says: str,
 ) -> None:
-    for _ in range(load_config().circuit_breaker.failures):
-        service.breaker().record(ok=False)
+    monkeypatch.setattr(queue, "worker_status", lambda _conn, _stale: status)
     at = _logged_in()
-    assert any("the ops agent is paused" in i.value for i in at.info)
+    assert any(says in i.value for i in at.info)
     assert "Draft" not in [b.label for b in at.button] and agent_on == []
+
+
+@pytest.mark.parametrize(
+    ("running_since", "says"),
+    [(None, "Queued: 2 request(s) ahead of this one."),
+     (datetime(2026, 12, 22, 9, 30), "The agent is investigating (since 09:30).")],
+)  # fmt: skip
+def test_an_open_request_is_shown_instead_of_the_form(
+    store: Store,
+    agent_on: list[Question],
+    monkeypatch: pytest.MonkeyPatch,
+    running_since: datetime | None,
+    says: str,
+) -> None:
+    request = queue.Pending(uuid.uuid4(), "why?", running_since, ahead=2)
+    monkeypatch.setattr(queue, "pending", lambda _conn, _incident: request)
+    at = _logged_in()
+    assert says in [i.value for i in at.info]
+    assert "Refresh" in [b.label for b in at.button] and "Draft" not in [b.label for b in at.button]
 
 
 def test_ask_again_starts_a_new_run_even_when_one_is_reusable(

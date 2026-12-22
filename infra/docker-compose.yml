@@ -316,7 +316,7 @@ services:
     build:
       context: ..
       dockerfile: infra/console/Dockerfile
-    image: netops-console:m5-step-d
+    image: netops-console:design-3
     profiles: ["console"]
     depends_on:
       postgres:
@@ -361,6 +361,35 @@ services:
         # the process peaked at 392 MiB RSS (268 MiB heap: loading the detector package for its
         # fitted reference) and hit the 384 MiB limit 475 times (reclaim, no OOM kill).
         limits: { memory: 512m }
+
+  # The ops agent worker (system-design step 3; DECISIONS 2026-12-22): runs the questions the
+  # console queues, one at a time, as `readonly` + `agent_writer` (insert-only). The console's
+  # image, another entry point.
+  agent-worker:
+    <<: *base
+    image: netops-console:design-3
+    profiles: ["console"]
+    entrypoint: ["python", "-m", "agent.worker"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:-netops}
+      READONLY_PASSWORD: ${READONLY_PASSWORD:?set READONLY_PASSWORD in .env}
+      AGENT_WRITER_PASSWORD: ${AGENT_WRITER_PASSWORD:?set AGENT_WRITER_PASSWORD in .env}
+      AGENT_ENABLED: ${AGENT_ENABLED:-false}
+      LLM_PROVIDER: ${LLM_PROVIDER:-openai}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      POLARS_MAX_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      MALLOC_ARENA_MAX: "2"
+    deploy:
+      resources:
+        limits: { memory: 256m }  # R1: measured peak recorded in BUILD_LOG
 
   # Milestone 2 step 9 (make detect-check): the parity check, one-off, in the detector image, so
   # the offline side runs the same code and libraries as the job. Reads data/ (read-only: the
