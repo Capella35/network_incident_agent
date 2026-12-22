@@ -20,6 +20,21 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-12-22 — Milestone 7 (stretch): plan and Step 0
+
+**What was built:** the Milestone 7 plan (`specs/milestones/milestone-7.md`, confirmed by the user). No code.
+
+**Tests run and results (Step 0):**
+- The user raised Docker Desktop's memory limit and installed k3d (v5.9.0; k3s `v1.36.4-k3s1`).
+- A throwaway k3d cluster on `netops_default`: pods resolve `postgres` and get "accepting connections" from `pg_isready`.
+- Idle cluster memory: ~850 MiB with k3s defaults; ~555 MiB with Traefik disabled.
+- Found: `k3d image import` of a Docker Desktop image imports nothing; a single-platform `docker save` file works. Compose DNS records are injected at cluster creation only.
+- The cluster and the image file were deleted.
+
+**Decisions made:** DECISIONS 2026-12-22 (Milestone 7 plan).
+
+**Open items:** Step 1 (several workers, safely, in Compose).
+
 ## 2026-12-22 — System design step 3: agent request queue and worker (after v1)
 
 **What was built (branch `agent/request-queue`, from `main` after #51 and #53):**
