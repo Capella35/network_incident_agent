@@ -1,5 +1,6 @@
-"""The agent worker (system-design step 3): one queued request at a time through `service.ask`,
-its state recorded; nothing taken while the agent is off or its circuit breaker is open."""
+"""The agent worker (system-design step 3; several workers, Milestone 7 step 1): a worker claims a
+queued request before running it through `service.ask`, so two workers never run the same one;
+nothing is taken while the agent is off or its circuit breaker is open."""
 
 from __future__ import annotations
 
@@ -15,12 +16,14 @@ from agent.run import Question
 from tests.agent.conftest import AGENT_ON, INCIDENT, FakeWriter, scope
 
 REQUEST = queue.Request(uuid.uuid4(), Question(INCIDENT, "why?", "ops.test"))
+OTHER = queue.Request(uuid.uuid4(), Question("INC-other", "why?", "ops.test"))
 RUN_ID = uuid.uuid4()
 
 
 @pytest.fixture
 def agent_on(monkeypatch: pytest.MonkeyPatch) -> list[Question]:
-    """The agent on, one request queued, `service.ask` replaced: records each question run."""
+    """The agent on, `REQUEST` then `OTHER` queued (as a worker reads them: still listed after a
+    claim it has not seen), `service.ask` replaced: records each question run."""
     for key, value in AGENT_ON.items():
         monkeypatch.setenv(key, value)
     asked: list[Question] = []
@@ -30,7 +33,7 @@ def agent_on(monkeypatch: pytest.MonkeyPatch) -> list[Question]:
         return type("Run", (), {"run_id": RUN_ID})()
 
     monkeypatch.setattr(service, "ask", ask)
-    monkeypatch.setattr(queue, "next_request", lambda _conn: REQUEST)
+    monkeypatch.setattr(queue, "queued", lambda _conn: [REQUEST, OTHER])
     return asked
 
 
@@ -38,15 +41,29 @@ def _states(writer: FakeWriter) -> list[tuple[Any, ...]]:
     return [tuple(values) for table, values in writer.inserted if table == "agent_request_events"]
 
 
-def test_a_queued_request_runs_and_is_marked_running_then_done(agent_on: list[Question]) -> None:
-    _, db = scope({})
+def test_a_claimed_request_runs_and_is_recorded_done(agent_on: list[Question]) -> None:
     writer = FakeWriter()
-    assert worker.serve_one(db, writer) is True
+    assert worker.serve_one(scope({})[1], writer, "w1") is True
     assert agent_on == [REQUEST.question]
     assert _states(writer) == [
-        (REQUEST.request_id, "running", None, None),
-        (REQUEST.request_id, "done", RUN_ID, None),
+        (REQUEST.request_id, "running", "w1", None, None),
+        (REQUEST.request_id, "done", None, RUN_ID, None),
     ]
+
+
+def test_two_workers_never_run_the_same_request(agent_on: list[Question]) -> None:
+    """Both read the same queue; the second loses the claim on the first request and takes the
+    next one."""
+    shared = FakeWriter()  # one database
+    assert worker.serve_one(scope({})[1], shared, "w1") is True
+    assert worker.serve_one(scope({})[1], shared, "w2") is True
+    assert agent_on == [REQUEST.question, OTHER.question]
+    running = [s for s in _states(shared) if s[1] == "running"]
+    assert running == [
+        (REQUEST.request_id, "running", "w1", None, None),
+        (OTHER.request_id, "running", "w2", None, None),
+    ]
+    assert worker.serve_one(scope({})[1], shared, "w3") is False  # both claimed: nothing left
 
 
 @pytest.mark.parametrize(
@@ -65,8 +82,8 @@ def test_a_request_that_cannot_run_is_failed_with_the_reason(
 
     monkeypatch.setattr(service, "ask", ask)
     writer = FakeWriter()
-    assert worker.serve_one(scope({})[1], writer) is True
-    assert _states(writer)[-1] == (REQUEST.request_id, "failed", None, reason)
+    assert worker.serve_one(scope({})[1], writer, "w1") is True
+    assert _states(writer)[-1] == (REQUEST.request_id, "failed", None, None, reason)
     assert "password" not in str(_states(writer))  # no database detail kept
 
 
@@ -75,29 +92,37 @@ def test_nothing_is_taken_while_the_agent_is_off_or_paused(
 ) -> None:
     writer = FakeWriter()
     monkeypatch.setenv("AGENT_ENABLED", "false")
-    assert worker.serve_one(scope({})[1], writer) is False
+    assert worker.serve_one(scope({})[1], writer, "w1") is False
     monkeypatch.setenv("AGENT_ENABLED", "true")
     for _ in range(load_config().circuit_breaker.failures):
         service.breaker().record(ok=False)
     assert worker.paused_until() is not None
-    assert worker.serve_one(scope({})[1], writer) is False
-    assert writer.inserted == [] and agent_on == []  # the request stays queued
+    assert worker.serve_one(scope({})[1], writer, "w1") is False
+    assert writer.inserted == [] and agent_on == []  # the requests stay queued
 
 
 def test_an_empty_queue_takes_nothing(
     agent_on: list[Question], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(queue, "next_request", lambda _conn: None)
-    assert worker.serve_one(scope({})[1], FakeWriter()) is False
+    monkeypatch.setattr(queue, "queued", lambda _conn: [])
+    assert worker.serve_one(scope({})[1], FakeWriter(), "w1") is False
     assert worker.paused_until() is None  # the breaker is closed
 
 
-def test_the_loop_runs_requests_and_waits_when_idle_until_stopped(
+def test_the_loop_runs_requests_and_fails_stranded_ones_when_idle_until_stopped(
     agent_on: list[Question], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     taken = iter([True, False, True])
-    monkeypatch.setattr(worker, "serve_one", lambda _conn, _writer: next(taken))
+    monkeypatch.setattr(worker, "serve_one", lambda _conn, _writer, _id: next(taken))
+    sweeps: list[Any] = []
+    monkeypatch.setattr(queue, "fail_stranded", lambda _c, _w, stale: sweeps.append(stale))
     checks = iter([False, False, False, True])
     waits: list[float] = []
-    assert worker.serve(None, None, lambda: next(checks), waits.append) == 2
-    assert waits == [load_config().worker.poll_seconds]
+    assert worker.serve(None, None, "w1", lambda: next(checks), waits.append) == 2
+    cfg = load_config().worker
+    assert waits == [cfg.poll_seconds] and sweeps == [cfg.stale_after]
+
+
+def test_each_worker_gets_its_own_name() -> None:
+    first, second = worker.new_worker_id(), worker.new_worker_id()
+    assert first != second and first.rsplit("-", 1)[0] == second.rsplit("-", 1)[0]  # same host

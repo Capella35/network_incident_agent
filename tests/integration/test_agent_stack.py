@@ -168,17 +168,25 @@ def test_the_reuse_lookup_runs_as_readonly() -> None:
 def test_the_agent_writer_queues_requests_insert_only(
     agent_writer: psycopg.Connection[Any],
 ) -> None:
-    """Step 3: a request, its state event and a heartbeat are inserted; nothing in the queue is
-    read, updated or deleted by `agent_writer` (S4)."""
+    """Step 3 and Milestone 7: a request, its claim and a heartbeat are inserted; of two workers
+    claiming one request only the first wins (`ON CONFLICT DO NOTHING` needs no grant beyond
+    INSERT); nothing in the queue is read, updated or deleted by `agent_writer` (S4)."""
     question = Question(incident_id(), "why?", "ops.test")
     request_id = queue.enqueue(agent_writer, question)
-    queue.record(agent_writer, request_id, queue.RUNNING)
-    queue.heartbeat(agent_writer, None)
+    assert queue.claim(agent_writer, request_id, "worker-a") is True
+    assert queue.claim(agent_writer, request_id, "worker-b") is False
+    queue.heartbeat(agent_writer, "worker-a", None)
     _refused(agent_writer, "SELECT * FROM agent_requests")
     _refused(agent_writer, "UPDATE agent_requests SET question = 'x'")
     _refused(agent_writer, "DELETE FROM agent_request_events")
-    with pytest.raises(psycopg.errors.UniqueViolation), agent_writer.transaction():
-        queue.record(agent_writer, request_id, queue.RUNNING)  # a state is recorded once
+
+
+def test_the_stranded_sweep_runs_on_the_real_schema(agent_writer: psycopg.Connection[Any]) -> None:
+    """Milestone 7: the per-worker stranded query runs as `readonly` and its failures insert as
+    `agent_writer` (rolled back: the shared database keeps no test row; the behavior with two
+    live workers is checked in Compose, BUILD_LOG 2026-12-22)."""
+    with settings_for(Role.READONLY).connect() as conn:
+        assert queue.fail_stranded(conn, agent_writer, timedelta(seconds=90)) >= 0
 
 
 def test_the_queue_reads_run_as_readonly_in_severity_order() -> None:
@@ -187,7 +195,7 @@ def test_the_queue_reads_run_as_readonly_in_severity_order() -> None:
     with settings_for(Role.READONLY).connect() as conn:
         assert queue.pending(conn, "INC-none") is None
         assert isinstance(queue.worker_status(conn, timedelta(seconds=90)), queue.WorkerStatus)
-        queue.next_request(conn)  # whatever is queued: the query runs
+        queue.queued(conn)  # whatever is queued: the query runs
         rows = conn.execute(
             "SELECT s FROM unnest(ARRAY['minor', NULL, 'critical', 'major']) AS s "
             "ORDER BY array_position(%s::text[], s) DESC NULLS LAST",

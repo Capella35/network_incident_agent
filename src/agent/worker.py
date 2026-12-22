@@ -2,21 +2,25 @@
 
     python -m agent.worker        # the `agent-worker` service; `make console` starts it
 
-One request at a time, so the per-run limiter (C5) and caps (C3) are also the whole agent's,
-and the process's circuit breaker (`service.breaker`) sees every run. While the agent is off or
-the breaker is open it takes nothing: requests wait queued. Each run goes through `service.ask`
-(the same tools, prompt, caps, answer check and storage as before), its request marked running,
-then done with the run (a failed run included: the run says why) or failed when no run could be
-made. At start, a request a stopped worker left running is failed, never run twice. A separate
+One request at a time per worker; several workers can share the queue (Milestone 7), each
+named by `worker_id` and taking a request only by `queue.claim`, which one worker wins. Each
+worker's limiter gets its share of the account's rate (`AGENT_WORKERS`, C5), and its circuit
+breaker (`service.breaker`) sees its own runs. While the agent is off or the breaker is open it
+takes nothing: requests wait queued. Each run goes through `service.ask` (the same tools,
+prompt, caps, answer check and storage as before), then is recorded done with the run (a failed
+run included: the run says why) or failed when no run could be made. A request whose worker
+stopped beating is failed, never run twice: at start and whenever the queue is idle. A separate
 thread writes a heartbeat every `heartbeat_seconds`, also during a long run, with the breaker's
-pause, so the console can tell an idle worker from a stopped or paused one.
+pause, so the console can tell idle workers from stopped or paused ones.
 """
 
 from __future__ import annotations
 
 import logging
+import socket
 import sys
 import threading
+import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -31,16 +35,20 @@ from common.db import DbConfigError, DbSettings, Role
 log = logging.getLogger("agent.worker")
 
 
-def serve_one(conn: Any, writer: Any) -> bool:
-    """Run the next queued request if the agent may run now; whether one was taken. `conn` is
-    `readonly`, `writer` is `agent_writer`."""
-    reason = service.disabled_reason()
-    if reason is not None:
+def new_worker_id() -> str:
+    """This process's name in the queue: its host (a container or pod) and a random suffix."""
+    return f"{socket.gethostname()}-{uuid.uuid4().hex[:8]}"
+
+
+def serve_one(conn: Any, writer: Any, worker_id: str) -> bool:
+    """Claim and run the first queued request another worker has not claimed, if the agent may
+    run now; whether one was taken. `conn` is `readonly`, `writer` is `agent_writer`."""
+    if service.disabled_reason() is not None:
         return False
-    request = queue.next_request(conn)
+    claims = (r for r in queue.queued(conn) if queue.claim(writer, r.request_id, worker_id))
+    request = next(claims, None)  # stops at the first claim won
     if request is None:
         return False
-    queue.record(writer, request.request_id, queue.RUNNING)
     try:
         run = service.ask(conn, request.question, writer=writer)
     except (AgentDisabled, LookupError) as exc:
@@ -59,26 +67,30 @@ def paused_until() -> datetime | None:
     return datetime.now(UTC) + timedelta(seconds=wait) if wait > 0 else None
 
 
-def beat_until(writer_settings: DbSettings, stopped: threading.Event, every_s: float) -> None:
-    """Write a heartbeat now and every `every_s` until `stopped` (its own connection)."""
+def beat_until(
+    writer_settings: DbSettings, worker_id: str, stopped: threading.Event, every_s: float
+) -> None:
+    """Write `worker_id`'s heartbeat every `every_s` until `stopped` (its own connection; the
+    first beat is written before the worker claims anything, by `main`)."""
     with writer_settings.connect() as writer:
         writer.autocommit = True
-        while True:
-            queue.heartbeat(writer, paused_until())
-            if stopped.wait(every_s):
-                return
+        while not stopped.wait(every_s):
+            queue.heartbeat(writer, worker_id, paused_until())
 
 
-def serve(conn: Any, writer: Any, stop: Callable[[], bool], wait: Callable[[float], Any]) -> int:
-    """Run requests until `stop()`; `wait(s)` pauses when there is nothing to run. How many
-    requests were taken."""
-    poll = load_config().worker.poll_seconds
+def serve(
+    conn: Any, writer: Any, worker_id: str, stop: Callable[[], bool], wait: Callable[[float], Any]
+) -> int:
+    """Run requests until `stop()`; when there is nothing to run, fail stranded requests and
+    `wait(s)`. How many requests were taken."""
+    cfg = load_config().worker
     taken = 0
     while not stop():
-        if serve_one(conn, writer):
+        if serve_one(conn, writer, worker_id):
             taken += 1
         else:
-            wait(poll)
+            queue.fail_stranded(conn, writer, cfg.stale_after)
+            wait(cfg.poll_seconds)
     return taken
 
 
@@ -92,17 +104,19 @@ def main(argv: list[str] | None = None) -> int:
         log.error("%s", exc)
         return 1
     stop = process.stop_on_signals(log)
-    stopped = threading.Event()
+    stopped, worker_id, cfg = threading.Event(), new_worker_id(), load_config().worker
     beats = threading.Thread(
         target=beat_until,
-        args=(writer_settings, stopped, load_config().worker.heartbeat_seconds),
+        args=(writer_settings, worker_id, stopped, cfg.heartbeat_seconds),
         daemon=True,
     )
     with reader_settings.connect() as conn, writer_settings.connect() as writer:
         conn.autocommit = writer.autocommit = True  # every read sees the latest requests
-        log.info("failed %d requests left running", queue.fail_stranded(conn, writer))
+        stranded = queue.fail_stranded(conn, writer, cfg.stale_after)
+        log.info("worker %s: failed %d requests left running", worker_id, stranded)
+        queue.heartbeat(writer, worker_id, paused_until())  # alive before its first claim
         beats.start()
-        taken = serve(conn, writer, stop, stopped.wait)
+        taken = serve(conn, writer, worker_id, stop, stopped.wait)
     stopped.set()
     beats.join()
     log.info("stopped after %d requests", taken)

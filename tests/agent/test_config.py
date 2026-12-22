@@ -35,6 +35,14 @@ def test_no_key_model_or_provider_means_no_settings(missing: str, reason: str) -
         llm_settings(load_config(), {k: v for k, v in ENV.items() if k != missing})
 
 
+def test_workers_default_to_one_and_must_be_a_whole_number() -> None:
+    assert llm_settings(load_config(), ENV).workers == 1
+    assert llm_settings(load_config(), {**ENV, "AGENT_WORKERS": "3"}).workers == 3
+    for bad in ("0", "-1", "two", "1.5"):
+        with pytest.raises(AgentDisabled, match="AGENT_WORKERS"):
+            llm_settings(load_config(), {**ENV, "AGENT_WORKERS": bad})
+
+
 def test_settings_keep_the_key_out_of_repr() -> None:
     got = llm_settings(load_config(), ENV)
     assert (got.provider, got.model) == ("openai", "model-a")

@@ -316,7 +316,7 @@ services:
     build:
       context: ..
       dockerfile: infra/console/Dockerfile
-    image: netops-console:design-3
+    image: netops-console:workers-1
     profiles: ["console"]
     depends_on:
       postgres:
@@ -367,7 +367,7 @@ services:
   # image, another entry point.
   agent-worker:
     <<: *base
-    image: netops-console:design-3
+    image: netops-console:workers-1
     profiles: ["console"]
     entrypoint: ["python", "-m", "agent.worker"]
     depends_on:
@@ -383,6 +383,9 @@ services:
       LLM_PROVIDER: ${LLM_PROVIDER:-openai}
       LLM_MODEL: ${LLM_MODEL:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
+      # Milestone 7: with `--scale agent-worker=N` set AGENT_WORKERS=N, so each worker's limiter
+      # takes 1/N of the account's rate (C5)
+      AGENT_WORKERS: ${AGENT_WORKERS:-1}
       POLARS_MAX_THREADS: "1"
       OMP_NUM_THREADS: "1"
       OPENBLAS_NUM_THREADS: "1"

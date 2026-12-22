@@ -119,6 +119,17 @@ def test_the_limiter_waits_when_the_minutes_tokens_are_spent() -> None:
     assert clock.pauses == [60.0]
 
 
+def test_with_several_workers_each_takes_its_share_of_the_rate() -> None:
+    """C5 with Milestone 7's workers: 3 workers on a 6-requests-a-minute account get 2 each."""
+    provider, clock = ScriptedProvider([text_reply("a", tokens=10)] * 3), FakeClock()
+    three = LlmSettings("openai", PRIMARY, "fake-key", workers=3)
+    config = cfg(requests_per_minute=6, tokens_per_minute=10_000)
+    wrapper = Llm(provider, three, config, clock)  # type: ignore[arg-type]
+    for _ in range(3):
+        wrapper.complete([], [])
+    assert clock.pauses == [60.0]  # the third request is over this worker's 2 a minute
+
+
 def test_a_long_retry_after_gives_up_at_once_instead_of_waiting() -> None:
     wrapper, provider, clock = llm([Retryable("rate limited (429)", retry_after=3600.0)])
     with pytest.raises(CallFailed, match="asks to wait 3600 s"):

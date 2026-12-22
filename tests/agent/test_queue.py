@@ -1,5 +1,6 @@
-"""The agent's request queue (system-design step 3): insert-only writes, severity order, an
-incident's open request, stranded requests and the worker's status."""
+"""The agent's request queue (system-design step 3; several workers, Milestone 7 step 1):
+insert-only writes, severity order, one claim per request, an incident's open request, stranded
+requests per worker and the workers' status."""
 
 from __future__ import annotations
 
@@ -23,17 +24,31 @@ def test_enqueue_inserts_one_request_and_returns_its_id() -> None:
     ]  # fmt: skip
 
 
-def test_the_next_request_is_the_first_in_severity_order() -> None:
+def test_queued_requests_come_in_severity_order() -> None:
     rows = [
         {"request_id": A, "incident_id": INCIDENT, "question": "q", "operator": "anna"},
         {"request_id": B, "incident_id": "INC-other", "question": "q", "operator": "ben"},
     ]
     _, db = scope({"FROM agent_requests r JOIN incidents": rows})
-    assert queue.next_request(db) == queue.Request(A, Question(INCIDENT, "q", "anna"))
+    assert queue.queued(db) == [
+        queue.Request(A, Question(INCIDENT, "q", "anna")),
+        queue.Request(B, Question("INC-other", "q", "ben")),
+    ]
     [(_, params)] = db.asked
     assert params == ([s.value for s in Severity],)  # lowest first: served from the most severe
     _, empty = scope({})
-    assert queue.next_request(empty) is None
+    assert queue.queued(empty) == []
+
+
+def test_only_one_worker_wins_a_claim() -> None:
+    writer = FakeWriter()
+    assert queue.claim(writer, A, "w1") is True
+    assert queue.claim(writer, A, "w2") is False  # the key lets one `running` event in
+    assert queue.claim(writer, B, "w2") is True
+    assert writer.inserted == [
+        ("agent_request_events", (A, "running", "w1", None, None)),
+        ("agent_request_events", (B, "running", "w2", None, None)),
+    ]
 
 
 def test_an_incidents_open_request_says_how_many_are_ahead_or_that_it_runs() -> None:
@@ -55,36 +70,39 @@ def test_an_incidents_open_request_says_how_many_are_ahead_or_that_it_runs() -> 
     assert queue.pending(none, INCIDENT) is None
 
 
-def test_each_state_is_one_insert() -> None:
+def test_each_end_is_one_insert_and_a_repeat_is_ignored() -> None:
     writer = FakeWriter()
-    queue.record(writer, A, queue.RUNNING)
     queue.record(writer, A, queue.DONE, run_id=B)
     queue.record(writer, B, queue.FAILED, reason="no incident")
+    queue.record(writer, B, queue.FAILED, reason="again")  # two workers failing one request
     assert writer.inserted == [
-        ("agent_request_events", (A, "running", None, None)),
-        ("agent_request_events", (A, "done", B, None)),
-        ("agent_request_events", (B, "failed", None, "no incident")),
+        ("agent_request_events", (A, "done", None, B, None)),
+        ("agent_request_events", (B, "failed", None, None, "no incident")),
     ]
 
 
-def test_requests_left_running_are_failed_never_run_again() -> None:
-    _, db = scope({"JOIN agent_request_events e": [{"request_id": A}]})
-    writer = FakeWriter()
-    assert queue.fail_stranded(db, writer) == 1
-    assert writer.inserted == [
-        ("agent_request_events", (A, "failed", None, "the agent worker stopped during the run")),
-    ]
-
-
-def test_the_worker_status_comes_from_its_latest_heartbeat() -> None:
-    writer = FakeWriter()
-    queue.heartbeat(writer, None)
-    assert writer.inserted == [("agent_worker_heartbeats", (None,))]
+def test_requests_whose_worker_stopped_are_failed_never_run_again() -> None:
     stale = timedelta(seconds=90)
-    _, db = scope({"FROM agent_worker_heartbeats": [{"alive": True, "paused_minutes": 4}]})
-    assert queue.worker_status(db, stale) == queue.WorkerStatus(alive=True, paused_minutes=4)
+    _, db = scope({"FROM agent_request_events e WHERE e.state = 'running'": [{"request_id": A}]})
+    writer = FakeWriter()
+    assert queue.fail_stranded(db, writer, stale) == 1
+    assert writer.inserted == [
+        ("agent_request_events",
+         (A, "failed", None, None, "the agent worker stopped during the run")),
+    ]  # fmt: skip
+    [(query, params)] = db.asked
+    assert params == (stale,) and "h.worker_id = e.worker_id" in query  # its own worker only
+
+
+def test_the_workers_status_comes_from_their_latest_heartbeats() -> None:
+    writer = FakeWriter()
+    queue.heartbeat(writer, "w1", None)
+    assert writer.inserted == [("agent_worker_heartbeats", ("w1", None))]
+    stale = timedelta(seconds=90)
+    _, db = scope({"FROM agent_worker_heartbeats": [{"alive": 2, "paused_minutes": 4}]})
+    assert queue.worker_status(db, stale) == queue.WorkerStatus(alive=2, paused_minutes=4)
     assert db.asked[0][1] == (stale,)
-    _, closed = scope({"FROM agent_worker_heartbeats": [{"alive": True, "paused_minutes": -3}]})
+    _, closed = scope({"FROM agent_worker_heartbeats": [{"alive": 1, "paused_minutes": -3}]})
     assert queue.worker_status(closed, stale).paused_minutes == 0  # paused in the past
-    _, never = scope({})
-    assert queue.worker_status(never, stale) == queue.WorkerStatus(alive=False, paused_minutes=0)
+    _, none = scope({"FROM agent_worker_heartbeats": [{"alive": 0, "paused_minutes": None}]})
+    assert queue.worker_status(none, stale) == queue.WorkerStatus(alive=0, paused_minutes=0)

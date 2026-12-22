@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 from agent.config import ToolLimits
@@ -189,7 +190,9 @@ def world(**over: Any) -> Answers:
 
 
 class FakeWriter:
-    """An `agent_writer` connection: records each insert (table, values)."""
+    """An `agent_writer` connection: records each insert (table, values). Like the table's key,
+    it drops a second `agent_request_events` row for the same (request, state): its rowcount is
+    then 0, as `ON CONFLICT DO NOTHING` gives."""
 
     def __init__(self) -> None:
         self.inserted: list[tuple[str, list[Any]]] = []
@@ -199,8 +202,14 @@ class FakeWriter:
         self.transactions += 1
         return nullcontext()
 
-    def execute(self, query: Any, params: list[Any]) -> None:
-        self.inserted.append((query.as_string().split('"')[1], params))
+    def execute(self, query: Any, params: list[Any]) -> Any:
+        table = query.as_string().split('"')[1]
+        duplicate = table == "agent_request_events" and any(
+            t == table and v[:2] == params[:2] for t, v in self.inserted
+        )
+        if not duplicate:
+            self.inserted.append((table, params))
+        return SimpleNamespace(rowcount=0 if duplicate else 1)
 
 
 # The agent switched on (guardrail C2), with a fake key.

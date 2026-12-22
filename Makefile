@@ -143,8 +143,9 @@ correlate: env-check  ## Start the streaming correlator (Kafka alarms -> Postgre
 correlate-stop: env-check  ## Stop the streaming correlator (its state is rebuilt from Postgres on start)
 	$(COMPOSE) --profile spark stop correlator
 
-console: env-check  ## Start the incident console on 127.0.0.1:8501 and the agent worker (console profile; stack running; operators from make console-user)
-	$(COMPOSE) --profile console up -d --build --wait console agent-worker
+WORKERS ?= 1
+console: env-check  ## Start the incident console on 127.0.0.1:8501 and the agent worker(s) (console profile; stack running; operators from make console-user; WORKERS=<n> runs n workers, each with 1/n of the LLM rate)
+	AGENT_WORKERS=$(WORKERS) $(COMPOSE) --profile console up -d --build --wait --scale agent-worker=$(WORKERS) console agent-worker
 
 console-stop: env-check  ## Stop the incident console and the agent worker
 	$(COMPOSE) --profile console stop console agent-worker
