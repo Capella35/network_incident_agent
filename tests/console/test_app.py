@@ -322,7 +322,7 @@ def agent_on(monkeypatch: pytest.MonkeyPatch) -> list[Question]:
     monkeypatch.setenv("LLM_API_KEY", "fake-key")
     monkeypatch.setattr(service, "enqueue", asked.append)
     monkeypatch.setattr(service, "reusable", lambda _conn, _q: None)
-    monkeypatch.setattr(queue, "worker_status", lambda _conn, _stale: queue.WorkerStatus(True, 0))
+    monkeypatch.setattr(queue, "worker_status", lambda _conn, _stale: queue.WorkerStatus(1, 0))
     return asked
 
 
@@ -366,8 +366,8 @@ def test_an_answered_question_is_reused_without_a_new_run(
 @pytest.mark.parametrize(
     ("status", "says"),
     [
-        (queue.WorkerStatus(alive=False, paused_minutes=0), "the agent worker is not running"),
-        (queue.WorkerStatus(alive=True, paused_minutes=4),
+        (queue.WorkerStatus(alive=0, paused_minutes=0), "the agent worker is not running"),
+        (queue.WorkerStatus(alive=1, paused_minutes=4),
          "the ops agent is paused: the LLM provider failed 3 times in a row; next try in 4 min"),
     ],
 )  # fmt: skip

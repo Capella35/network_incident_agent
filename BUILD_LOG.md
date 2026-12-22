@@ -20,6 +20,19 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-12-22 — Milestone 7 step 1: several agent workers
+
+**What was built:** migration 013 (`worker_id` on claims and heartbeats); `queue.claim` (insert-only, one winner), per-worker `fail_stranded`, `worker_status` counting live workers; the worker names itself, beats before its first claim, sweeps for stranded requests when idle; `AGENT_WORKERS` splits the LLM rate (C5); `make console WORKERS=n`. Console image `netops-console:workers-1`.
+
+**Tests run and results:**
+- `make check`: 1014 passed, 1 skipped, coverage 93%. `make test-integration`: 83 passed (the second claim on one request refused under insert-only grants; the stranded query runs as `readonly`).
+- Live, `make console WORKERS=2`: two workers with their own IDs and heartbeats. A request claimed by a worker that never beats was failed within 2 s, once, though both workers swept.
+- Not run live: a live worker's run during a real LLM call (costs money).
+
+**Decisions made:** DECISIONS 2026-12-22 (several agent workers).
+
+**Open items:** Step 2 (the cluster and the app tier).
+
 ## 2026-12-22 — Milestone 7 (stretch): plan and Step 0
 
 **What was built:** the Milestone 7 plan (`specs/milestones/milestone-7.md`, confirmed by the user). No code.
