@@ -13,6 +13,7 @@ import pytest
 
 from agent.config import AgentConfig, LlmSettings, load_config
 from agent.provider import (
+    Breaker,
     CallFailed,
     Llm,
     OpenAIProvider,
@@ -123,6 +124,53 @@ def test_a_long_retry_after_gives_up_at_once_instead_of_waiting() -> None:
     with pytest.raises(CallFailed, match="asks to wait 3600 s"):
         wrapper.complete([], [])
     assert clock.pauses == [] and provider.models == [PRIMARY]
+
+
+# --- Circuit breaker (DECISIONS 2026-12-22) -------------------------------------------------
+
+BREAKER = load_config().circuit_breaker  # 3 failures, 5 min
+
+
+def test_the_breaker_opens_after_failures_in_a_row_and_lets_one_run_through_after_the_pause() -> (
+    None
+):
+    clock = FakeClock()
+    breaker = Breaker(BREAKER, clock)  # type: ignore[arg-type]
+    breaker.record(ok=False)
+    breaker.record(ok=False)
+    assert breaker.paused_for() == 0  # 2 of 3
+    breaker.record(ok=False)
+    assert breaker.paused_for() == 300
+    clock.sleep(300)
+    assert breaker.paused_for() == 0  # one run may try again
+    breaker.record(ok=False)
+    assert breaker.paused_for() == 300  # it failed: open again at once
+    clock.sleep(300)
+    breaker.record(ok=True)
+    breaker.record(ok=False)
+    assert breaker.paused_for() == 0  # a success starts the count again
+
+
+def test_the_wrapper_tells_the_breaker_provider_failures_but_not_caps() -> None:
+    def run(script: list[Any], config: AgentConfig | None = None) -> Breaker:
+        clock = FakeClock()
+        breaker = Breaker(BREAKER.model_copy(update={"failures": 1}), clock)  # type: ignore[arg-type]
+        llm = Llm(ScriptedProvider(script), settings(), config or cfg(), clock, breaker=breaker)  # type: ignore[arg-type]
+        with pytest.raises(CallFailed):
+            llm.complete([], [])
+        return breaker
+
+    assert run([RATE_LIMITED] * 4).paused_for() > 0  # retries used up
+    assert run([ProviderError("AuthenticationError (401)")]).paused_for() > 0  # a refusal
+    base = load_config()
+    capped = base.model_copy(update={"caps": base.caps.model_copy(update={"llm_calls_per_run": 1})})
+    clock = FakeClock()
+    breaker = Breaker(BREAKER.model_copy(update={"failures": 1}), clock)  # type: ignore[arg-type]
+    llm = Llm(ScriptedProvider([text_reply("a")]), settings(), capped, clock, breaker=breaker)  # type: ignore[arg-type]
+    llm.complete([], [])
+    with pytest.raises(CallFailed, match="call cap"):
+        llm.complete([], [])
+    assert breaker.paused_for() == 0  # a C3 cap is the budget working, not the provider failing
 
 
 # --- OpenAI (Responses API) -----------------------------------------------------------------

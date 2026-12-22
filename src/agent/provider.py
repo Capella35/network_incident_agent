@@ -10,11 +10,15 @@ every call:
   at most `retries` retries on a rate limit or an unavailable provider, backing off; then it
   gives up: no other model or provider, ever;
 - C6: one `Attempt` per call (model, outcome or retry reason, tokens), for the trace.
+`Breaker` is the circuit breaker shared by the console's runs (DECISIONS 2026-12-22): `Llm`
+tells it each call's outcome; after `failures` provider failures in a row it pauses the agent for
+`pause_minutes`, then lets one run through to try again. A C3 cap is not a provider failure.
 Nothing here logs or returns the key; a provider error is reported by its type and status only.
 """
 
 from __future__ import annotations
 
+import threading
 import time
 from collections import deque
 from collections.abc import Callable, Sequence
@@ -24,7 +28,7 @@ from typing import Any, Protocol
 
 import openai
 
-from agent.config import AgentConfig, LlmSettings
+from agent.config import AgentConfig, CircuitBreaker, LlmSettings
 
 Messages = Sequence[dict[str, Any]]
 
@@ -184,6 +188,32 @@ class Clock:
     now: Callable[[], datetime] = field(default=lambda: datetime.now(UTC))
 
 
+class Breaker:
+    """Provider failures in a row, across runs; open (paused) after `cfg.failures` of them for
+    `cfg.pause_minutes`. After the pause one run goes through: a success closes it, a failure
+    opens it again at once. Thread-safe (the console serves each session in its own thread)."""
+
+    def __init__(self, cfg: CircuitBreaker, clock: Clock | None = None) -> None:
+        self._cfg, self._clock = cfg, clock or Clock()
+        self._lock = threading.Lock()
+        self._failures = 0
+        self._open_until = float("-inf")
+
+    def paused_for(self) -> float:
+        """Seconds until the agent may call the provider again (0: it may now)."""
+        with self._lock:
+            return max(0.0, self._open_until - self._clock.monotonic())
+
+    def record(self, *, ok: bool) -> None:
+        with self._lock:
+            if ok:
+                self._failures = 0
+                return
+            self._failures += 1
+            if self._failures >= self._cfg.failures:
+                self._open_until = self._clock.monotonic() + self._cfg.pause.total_seconds()
+
+
 class Llm:
     """Every LLM call of one run (one investigation)."""
 
@@ -193,8 +223,11 @@ class Llm:
         settings: LlmSettings,
         cfg: AgentConfig,
         clock: Clock | None = None,
+        *,
+        breaker: Breaker | None = None,
     ) -> None:
         self._provider, self._cfg, self._clock = provider, cfg, clock or Clock()
+        self._breaker = breaker
         self.provider_name, self.model = settings.provider, settings.model
         self.calls = self.tokens_in = self.tokens_out = 0
         self._sent: deque[tuple[float, int]] = deque()  # (when, tokens) of the last minute
@@ -208,8 +241,14 @@ class Llm:
         attempts: list[Attempt] = []
         reply = self._try_model(messages, tools, attempts)
         if isinstance(reply, str):
+            self._tell_breaker(ok=False)
             raise CallFailed(reply, attempts)
+        self._tell_breaker(ok=True)
         return reply, attempts
+
+    def _tell_breaker(self, *, ok: bool) -> None:
+        if self._breaker is not None:
+            self._breaker.record(ok=ok)
 
     def _try_model(
         self, messages: Messages, tools: Sequence[dict[str, Any]], attempts: list[Attempt]
@@ -236,6 +275,7 @@ class Llm:
                 continue
             except ProviderError as exc:
                 attempts.append(Attempt(self._clock.now(), self.model, f"failed: {exc}"))
+                self._tell_breaker(ok=False)
                 raise CallFailed(f"the provider refused: {exc}", attempts) from None
             self._account(reply)
             attempts.append(

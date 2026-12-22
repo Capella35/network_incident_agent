@@ -15,6 +15,7 @@ from streamlit.testing.v1 import AppTest
 
 import console.app
 from agent import service
+from agent.config import load_config
 from agent.run import Question
 from common import telemetry
 from common.db import DbSettings, Role
@@ -344,6 +345,16 @@ def test_an_answered_question_is_reused_without_a_new_run(
     assert agent_on == []  # no LLM run
     assert any(i.value.startswith("Reused: already answered") for i in at.info)
     assert any(s.value.startswith("Draft, verified") for s in at.success)
+
+
+def test_while_the_breaker_is_open_the_page_says_paused_and_offers_no_draft(
+    store: Store, agent_on: list[Question]
+) -> None:
+    for _ in range(load_config().circuit_breaker.failures):
+        service.breaker().record(ok=False)
+    at = _logged_in()
+    assert any("the ops agent is paused" in i.value for i in at.info)
+    assert "Draft" not in [b.label for b in at.button] and agent_on == []
 
 
 def test_ask_again_starts_a_new_run_even_when_one_is_reusable(

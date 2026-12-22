@@ -5,18 +5,22 @@ C2, C6, A1, A5).
 tools read over the page's `readonly` connection, and the finished run with its trace is stored
 by `run.store` over an `agent_writer` connection opened for it alone (insert-only: it cannot
 touch an incident). Every run is logged (C6). `reusable` finds a verified draft that already
-answers the question, so the console can show it without a new LLM call. Nothing here, or
+answers the question, so the console can show it without a new LLM call. One `Breaker` per
+process pauses the console's runs after provider failures in a row: while it is open, `ask`
+refuses before any call (`AgentPaused`). Nothing here, or
 anywhere in `agent`, reaches the console's actions (`tests/test_import_boundaries.py`).
 """
 
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Mapping
+from functools import cache
 from typing import Any
 
 from agent.config import AgentDisabled, llm_settings, load_config
-from agent.provider import Llm, Provider, provider_for
+from agent.provider import Breaker, Llm, Provider, provider_for
 from agent.run import ANSWERED, Question, RunRecord, investigate, store
 from agent.tools import Scope
 from common.db import DbSettings, Role
@@ -38,10 +42,30 @@ _REUSABLE = (
 )
 
 
+class AgentPaused(AgentDisabled):
+    """The circuit breaker is open: the provider failed too often in a row; try again later."""
+
+
+@cache
+def breaker() -> Breaker:
+    """The console process's circuit breaker, shared by every session's runs."""
+    return Breaker(load_config().circuit_breaker)
+
+
+def _require_closed() -> None:
+    if (wait := breaker().paused_for()) > 0:
+        failures = load_config().circuit_breaker.failures
+        raise AgentPaused(
+            f"the ops agent is paused: the LLM provider failed {failures} times in a row; "
+            f"next try in {math.ceil(wait / 60)} min"
+        )
+
+
 def disabled_reason(env: Mapping[str, str] | None = None) -> str | None:
     """Why the agent cannot run now (shown instead of the Draft button), or None."""
     try:
         llm_settings(load_config(), env)
+        _require_closed()
     except AgentDisabled as exc:
         return str(exc)
     return None
@@ -85,12 +109,14 @@ def ask(
 ) -> RunRecord:
     """Investigate `question` over `conn` (`readonly`) and store the run (as `agent_writer`, or
     over `writer` if given). `provider` replaces the configured one (tests). Raises
-    `AgentDisabled` if the agent is off, `LookupError` for an unknown incident, and a database
-    error if the run cannot be stored."""
+    `AgentDisabled` if the agent is off (`AgentPaused` while the circuit breaker is open: no
+    call), `LookupError` for an unknown incident, and a database error if the run cannot be
+    stored."""
     cfg = load_config()
     settings = llm_settings(cfg, env)
+    _require_closed()
     scope = Scope(conn, run_of(conn, question.incident_id), cfg.tools)
-    llm = Llm(provider or provider_for(settings), settings, cfg)
+    llm = Llm(provider or provider_for(settings), settings, cfg, breaker=breaker())
     if writer is not None:
         return investigate_and_store(scope, llm, question, writer)
     with DbSettings.from_env(Role.AGENT_WRITER).connect() as own:

@@ -40,6 +40,17 @@ class RateLimit(FrozenModel):
     max_wait_seconds: PositiveFloat  # a longer pause asked for (a daily limit): give up instead
 
 
+class CircuitBreaker(FrozenModel):
+    """Pause the agent after provider failures in a row (`provider.Breaker`)."""
+
+    failures: PositiveInt
+    pause_minutes: PositiveInt
+
+    @property
+    def pause(self) -> timedelta:
+        return timedelta(minutes=self.pause_minutes)
+
+
 class Cache(FrozenModel):
     """How long a verified draft is reused instead of a new LLM run (`service.reusable`)."""
 
@@ -66,6 +77,7 @@ class ToolLimits(FrozenModel):
 class AgentConfig(FrozenModel):
     caps: Caps
     rate_limit: RateLimit
+    circuit_breaker: CircuitBreaker
     cache: Cache
     tools: ToolLimits
 
