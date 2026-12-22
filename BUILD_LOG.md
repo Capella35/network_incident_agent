@@ -27,12 +27,12 @@ One entry per working session, newest at the top. Copy the template below.
 - Console: the Draft form checks it first and shows the reused draft with "Reused: … no new LLM call"; "Ask again" forces a new run. `queries.draft` reads one run by ID.
 
 **Tests run and results:**
-- New tests: the shipped cache age; `reusable` query parameters, hit log, miss, agent off; console reuse without a run, "Ask again" with a reusable draft; integration: the lookup on the real schema as `readonly` (not run: Docker was down).
+- New tests: the shipped cache age; `reusable` query parameters, hit log, miss, agent off; console reuse without a run, "Ask again" with a reusable draft; integration: the lookup on the real schema as `readonly`.
+- `make check`: 986 passed, 1 skipped, 92.63%. `make test-integration`: 80 passed.
 
 **Decisions made:** DECISIONS 2026-12-22 (answer cache).
 
 **Open items:**
-- Run `make test-integration` with the stack up.
 - Next system-design steps: circuit breaker, then the agent request queue.
 
 ## 2026-12-07 — Milestone 6 Step 5: v1 closed
