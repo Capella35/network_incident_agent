@@ -20,6 +20,21 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-12-22 — System design step 2: circuit breaker (after v1)
+
+**What was built (branch `agent/circuit-breaker`, on `cleanup/demo-prep` after PR #52):**
+- `agent.provider.Breaker`: provider failures in a row across runs; open for `pause_minutes` (5) at `failures` (3); half-open after the pause; thread-safe. `Llm(..., breaker=)` reports each call's outcome; C3 caps are not reported.
+- `agent.service`: one breaker per process (`breaker()`); `ask` raises `AgentPaused` (an `AgentDisabled`) while open, before any query or call; `disabled_reason` says paused and for how long, so the console shows it instead of the Draft form.
+- `agent.yaml` `circuit_breaker`; `tests/conftest.py` resets the breaker per test.
+
+**Tests run and results:**
+- New tests: open after 3, pause 300 s, half-open then reopen on failure, a success resets; retries used up and refusals counted, a C3 cap not; `ask` refused while open with nothing read or called, then allowed after the pause; the console page while paused.
+
+**Decisions made:** DECISIONS 2026-12-22 (circuit breaker).
+
+**Open items:**
+- Next system-design step: the agent request queue.
+
 ## 2026-12-22 — System design step 1: answer cache (after v1)
 
 **What was built (branch `agent/answer-cache`, on top of `cleanup/demo-prep`):**

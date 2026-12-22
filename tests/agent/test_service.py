@@ -8,11 +8,13 @@ import pytest
 
 from agent import service
 from agent.config import AgentDisabled, load_config
-from agent.run import ANSWERED, Question
+from agent.provider import Breaker, ProviderError
+from agent.run import ANSWERED, FAILED, Question
 from tests.agent.conftest import (
     AGENT_ON,
     INCIDENT,
     RUN,
+    FakeClock,
     FakeWriter,
     ScriptedProvider,
     answer_text,
@@ -73,3 +75,23 @@ def test_reusable_is_none_without_a_matching_draft_and_refuses_when_off() -> Non
     assert service.reusable(db, QUESTION, env=ON) is None
     with pytest.raises(AgentDisabled):
         service.reusable(db, QUESTION, env={})
+
+
+def test_while_the_breaker_is_open_ask_refuses_before_any_query_or_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = FakeClock()
+    shared = Breaker(load_config().circuit_breaker, clock)  # type: ignore[arg-type]
+    monkeypatch.setattr(service, "breaker", lambda: shared)
+    _, db = scope(world(**{"SELECT replay_run_id": [{"replay_run_id": RUN}]}))
+    for _ in range(3):  # three refusals in a row (no retries, so no real backoff)
+        record = service.ask(db, QUESTION, provider=ScriptedProvider([ProviderError("x (401)")]),
+                             writer=FakeWriter(), env=ON)  # fmt: skip
+        assert record.status == FAILED
+    asked, provider = len(db.asked), ScriptedProvider([])
+    with pytest.raises(service.AgentPaused, match="failed 3 times in a row; next try in 5 min"):
+        service.ask(db, QUESTION, provider=provider, writer=FakeWriter(), env=ON)
+    assert len(db.asked) == asked and provider.models == []  # nothing read, nothing called
+    assert "paused" in (service.disabled_reason(ON) or "")
+    clock.sleep(300)
+    assert service.disabled_reason(ON) is None  # the pause is over: one run may try again

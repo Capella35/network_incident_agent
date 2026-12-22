@@ -3,6 +3,7 @@
 *Read this first at the start of every session; update it last.*
 
 ## Where things stand
+- **2026-12-22, system-design step 2 (branch `agent/circuit-breaker`):** circuit breaker built (DECISIONS 2026-12-22). PR #52 (answer cache) merged into `cleanup/demo-prep`; PR #51 carries both to `main`. Next: step 3, the agent request queue.
 - **2026-12-22, system-design step 1 (branch `agent/answer-cache`, stacked on `cleanup/demo-prep` / PR #51):** answer cache built (DECISIONS 2026-12-22), PR #52; `make test-integration` 80 passed. Next: step 2, the circuit breaker; then step 3, the agent request queue.
 - **2026-12-22, demo prep (branch `cleanup/demo-prep`):** the agent is OpenAI-only (the other provider, its SDK and the same-provider model fallback removed; DECISIONS 2026-12-22); docs trimmed of that provider and of development-machine notes; `prompts/` removed; TODO placeholders reworded. No measured number changed.
 - **Start here next session (saved 2026-12-07): v1 is done.** Milestones 1–6 done; Step 4 = PR #48 (`8c45b63`), Step 5 closed by the user's decision (DECISIONS 2026-12-07); repo license MIT. **Test weeks scored once and final** (`evals/results-log.md` → "Milestone 6 test weeks"; final-eval run 427c9f77: detected 61/73 (83.6%, not met), delay 1 (met), 1.59 false/day (not met), root #1 94.0% (met), mislabels 35.4% (not met); agent 92.0% (met, run cd7938d7)). **No rerun or tuning on the test weeks (Rule 7).** Anything further (stretch milestones 7–9, the open items below) is a new piece of work the user starts.
