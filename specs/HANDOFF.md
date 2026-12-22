@@ -3,7 +3,7 @@
 *Read this first at the start of every session; update it last.*
 
 ## Where things stand
-- **2026-12-22, Milestone 7 (Kubernetes, stretch) planned** on `m7/plan`: draft plan in `specs/milestones/milestone-7.md`, waiting for the user to confirm its decisions. Next: Step 0 (the user raises Docker Desktop's memory and installs k3d; Claude checks pod → Postgres and measures the idle cluster). PR #55 merged: run `make db-migrate` (migration 012) before `make console`.
+- **2026-12-22, Milestone 7 (Kubernetes, stretch): plan confirmed, Step 0 done** on `m7/plan` (PR #56): pods on a k3d cluster joined to `netops_default` reach `postgres`; idle cluster ~555 MiB with Traefik off. Next: Step 1, several workers made safe in Compose (migration 013). PR #55 merged: run `make db-migrate` (migration 012) before `make console`.
 - **2026-12-22, system-design step 3 (branch `agent/request-queue`):** agent request queue and worker built (DECISIONS 2026-12-22); after merging, run `make db-migrate` (migration 012) and `make console` (starts the worker). Steps 1–3 of the system-design plan are done; load balancer and autoscaling stay a write-up item (Kubernetes, stretch M7).
 - **2026-12-22, system-design step 2 (branch `agent/circuit-breaker`):** circuit breaker built (DECISIONS 2026-12-22). PR #52 (answer cache) merged into `cleanup/demo-prep`; PR #51 carries both to `main`. Next: step 3, the agent request queue.
 - **2026-12-22, system-design step 1 (branch `agent/answer-cache`, stacked on `cleanup/demo-prep` / PR #51):** answer cache built (DECISIONS 2026-12-22), PR #52; `make test-integration` 80 passed. Next: step 2, the circuit breaker; then step 3, the agent request queue.

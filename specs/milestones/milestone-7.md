@@ -10,7 +10,7 @@
 
 ## Detailed plan
 
-*Status: **draft for the user to confirm**, written 2026-12-22. ~11–13 h of build plus the user's setup (Step 0).* One commit per step. `/simplify` and `/code-review` medium run once, in Step 4, over the milestone diff.
+*Status: **confirmed by the user 2026-12-22** (the decisions below as proposed). ~11–13 h of build plus the user's setup (Step 0).* One commit per step. `/simplify` and `/code-review` medium run once, in Step 4, over the milestone diff.
 
 ### Facts checked before the plan (2026-12-22)
 - Tools on the machine: `kubectl` (client v1.36, from Docker Desktop); **no** `k3d`, `kind` or `helm`.
@@ -23,7 +23,7 @@
 - Streamlit keeps the login in its websocket session: several console replicas need **session affinity**, or a reconnect to another replica asks for the login again.
 - Scale to zero conflicts with the console: with no worker there is no heartbeat, so the console says "worker not running" and offers no Draft. The minimum stays at **1 worker**.
 
-### Decisions (proposed; the user confirms)
+### Decisions (confirmed by the user, 2026-12-22)
 | Item | Proposed | Alternative | Why |
 |---|---|---|---|
 | Cluster tool | **k3d** (k3s in Docker), version pinned, created from a config file in `infra/k8s/` by `make k8s-up` | Docker Desktop's built-in Kubernetes; kind | Light (k3s), a built-in load balancer and metrics-server, ports mapped to `127.0.0.1`, reproducible from a file (Docker Desktop's cluster is switched on by hand in its GUI) |
@@ -37,19 +37,20 @@
 ### Memory budget (R1; measured in Step 0 and Step 4)
 | Part | Budget |
 |---|---|
-| k3s server + load balancer | ~0.6 GB (measured in Step 0) |
+| k3s server + load balancer (Traefik off) | ~0.55 GB (measured in Step 0) |
 | KEDA operator + metrics server | ~0.3 GB |
 | Console 2 × 512 MiB | 1.0 GB |
 | Worker 1–3 × 256 MiB | 0.25–0.75 GB |
 | Compose core services (unchanged) | ~3.0 GB |
 | Spark detector + correlator (only while detecting) | ~2.0 GB |
-| **Total, worst case (Compose console and worker stopped)** | **~7.7 GB** |
+| **Total, worst case (Compose console and worker stopped)** | **~7.6 GB** |
 | A replay check during the demo (`make demo`), if run at the same time | +1.0 GB |
 
-### Step 0 — Setup and connectivity check (the user ~15 min; Claude ~1 h)
+### Step 0 — Setup and connectivity check (the user ~15 min; Claude ~1 h) — *done 2026-12-22*
 - **The user:** raise Docker Desktop's memory limit (Settings → Resources) to fit the budget; install k3d with Homebrew (`brew install k3d`; the version is recorded).
 - **Claude:** create a throwaway k3d cluster on the Compose network; from a pod, connect to Postgres as `readonly`; measure the idle cluster's memory; delete the cluster. Record the numbers and the chosen DB route.
 - **Done when:** a pod reached Postgres, the idle cluster's memory is measured, and the cluster is gone.
+- **Results:** k3d v5.9.0, k3s `rancher/k3s:v1.36.4-k3s1`; Docker Desktop's limit raised by the user. A throwaway cluster on `netops_default` (API on `127.0.0.1:6550`): pods resolve **`postgres`** (and `netops-postgres-1`) through the records k3d injects into CoreDNS, and `pg_isready` answers "accepting connections": the planned route works, no new published port. Idle memory: **~850 MiB** with k3s defaults, **~555 MiB with Traefik disabled** (server ~528 MiB, load balancer ~21 MiB; CoreDNS, metrics-server, local-path left on): Traefik is off in Step 2 (the console is exposed by the k3d load balancer, not an ingress). Two findings for Step 2: (1) `k3d image import` of a Docker Desktop image silently imports nothing (multi-platform export with absent layers); `docker save --platform linux/arm64` to a file, then importing the file, works; (2) k3d writes the Compose members' DNS records at cluster creation, so a recreated Postgres container (new IP) needs `k3d cluster start`/recreate to refresh them: `make k8s-up` recreates the cluster. The test cluster and image file were deleted.
 
 ### Step 1 — Several workers, safely (in Compose) (~3–4 h)
 - Migration 013: `worker_id` on `agent_request_events` (the `running` event) and `agent_worker_heartbeats`; still insert-only.
@@ -75,10 +76,10 @@
 
 ### Known risks
 - **Memory:** if Docker Desktop's limit is not raised, the cluster and the Compose stack cannot run together; Step 0 stops there.
-- **Docker network join:** if pods cannot resolve `postgres` on the Compose network, the fallback is the host's `127.0.0.1:5433`, which needs a host-gateway route from the cluster (checked in Step 0).
+- **Docker network join:** works (Step 0); the injected DNS records are refreshed only when the cluster is (re)created or started, so `make k8s-up` recreates it.
 - **Streamlit behind a load balancer:** websockets through the k3d load balancer (Traefik) need affinity; a reconnect to the other replica asks for the login again (documented, not a defect).
 - **KEDA version and k3s version** must match (KEDA's support table); both pinned together.
 
 ## Status
 
-Draft plan written 2026-12-22; waiting for the user's confirmation of the decisions above.
+Plan confirmed 2026-12-22. **Step 0 done 2026-12-22.** Next: Step 1 (several workers, safely, in Compose).
