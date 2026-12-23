@@ -5,7 +5,7 @@ Network Incident Agent watches a cellular network's telemetry, detects degrading
 
 Pipeline: Milan replay + fault injector → Kafka → Spark detector → correlator → XGBoost classifier → Postgres → Grafana, Streamlit console, ops agent (read-only tools); MLflow tracks, registers, and gates models. `docker compose up` starts it all. Details: `specs/00-overview.md`.
 
-**Status:** v1 done (Milestones 1–6, 2026-12-07); test-week numbers are final (Rule 7). Current state and next step: `specs/HANDOFF.md` — **read first in every session, update last.** Don't claim a part works until it exists.
+**Status:** v1 done (Milestones 1–6, 2026-12-07); test-week numbers are final (Rule 7). Current state and next step: `specs/HANDOFF.md` (local only, like the other working notes below) — **read first in every session, update last.** Don't claim a part works until it exists.
 
 **Location:** `~/Projects/network_incident_agent`; never under `~/Desktop` or `~/Documents` (iCloud breaks `.venv` and Docker volumes).
 
@@ -79,9 +79,10 @@ Full list with enforcement points and per-milestone checklist: `specs/08-guardra
 | File | What it holds |
 |---|---|
 | `specs/HANDOFF.md` | Current state and next step (read first, update last) |
-| `specs/` | What done means, read in order: `00-overview` (pipeline, Definition of done) … `09-evals`; `milestones/` (each step's "Done when"). Read the spec for the part you build. |
+| `specs/` | What done means, read in order: `00-overview` (pipeline, Definition of done) … `09-evals`. Read the spec for the part you build. |
 | `docs/commands.md` · `docs/reuse.md` | Every `make` target with cautions · shared helpers to reuse |
-| `PROJECT.md` · `README.md` · `DECISIONS.md` · `BUILD_LOG.md` | Charter · technical design · decisions · session journal (milestone history) |
+| `PROJECT.md` · `README.md` | Charter · technical design |
+| `DECISIONS.md` · `BUILD_LOG.md` · `specs/HANDOFF.md` · `specs/milestones/` | **Local working notes, git-ignored, never committed** (since 2026-12-23): decisions · session journal · current state · each step's "Done when" |
 | `evals/` | `cases/` (recorded cases) and `results-log.md` (measured numbers); plan in `specs/09-evals.md` |
 | `.claude/` | Config for *building* the repo: `hooks/guard.py` (blocks `.env`, writes under `data/`/`uv.lock`/`.git`, force-push, `--no-verify`, email over network, non-local `docker -p`), `skills/`, `agents/eval-failure-reviewer` (read-only). **Only the user edits `settings.json` and `hooks/`.** |
 | `src/` · `infra/` · `tests/` · `data/` | Code per component · Compose/Grafana/DB schema · tests (incl. the human-gate test) · downloaded data (git-ignored) + manifest |

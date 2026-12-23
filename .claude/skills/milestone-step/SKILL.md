@@ -8,6 +8,8 @@ description: Build one step of the current milestone end to end — read specs/H
 One step of `specs/milestones/milestone-N.md`, from handoff to pull request. The step is done only when its **Done when** line is met and verified, not when the code is written.
 
 ## 1. Orient (read before touching anything)
+*The working notes (`specs/HANDOFF.md`, `specs/milestones/`, `DECISIONS.md`, `BUILD_LOG.md`) are local only since 2026-12-23: git-ignored, never committed or pushed, read and updated here as before. If one is missing after a `git pull` or a branch switch, restore it from the owner's notes backup before going on; never recreate it from memory.*
+
 1. `specs/HANDOFF.md`: current state, **Next step**, **Blocked on**. If it is blocked, stop and tell the user.
 2. The current milestone file: the step's bullets, its **Done when**, the **Guardrails due this milestone**, and **Out of scope**.
 3. Only the docs the step names (e.g., `specs/02-telemetry.md`, `specs/01-domain-model.md`, `specs/09-evals.md`). Don't read the whole repo.

@@ -11,10 +11,12 @@ import json
 import uuid
 from collections.abc import Iterator
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import psycopg
 import pytest
+import yaml
 from psycopg.types.json import Jsonb
 
 from agent import queue, service
@@ -202,3 +204,14 @@ def test_the_queue_reads_run_as_readonly_in_severity_order() -> None:
             ([s.value for s in Severity],),
         ).fetchall()
     assert [r[0] for r in rows] == ["critical", "major", "minor", None]
+
+
+def test_the_autoscaler_query_counts_the_queue_as_readonly() -> None:
+    """Milestone 7 step 3: KEDA's query (`infra/k8s/app/agent-worker-scaler.yaml`) runs as
+    `readonly` on the real schema and counts at least every queued request (it adds the running)."""
+    path = Path(__file__).resolve().parents[2] / "infra/k8s/app/agent-worker-scaler.yaml"
+    [scaler] = [d for d in yaml.safe_load_all(path.read_text()) if d["kind"] == "ScaledObject"]
+    [trigger] = scaler["spec"]["triggers"]
+    with settings_for(Role.READONLY).connect() as conn:
+        [(count,)] = conn.execute(trigger["metadata"]["query"]).fetchall()
+        assert int(count) >= len(queue.queued(conn))
