@@ -35,3 +35,9 @@ Thumbs.db
 .idea/
 .vscode/
 *.swp
+
+# Working notes: kept on the owner's machine only, never published (2026-12-23)
+DECISIONS.md
+BUILD_LOG.md
+specs/HANDOFF.md
+specs/milestones/
