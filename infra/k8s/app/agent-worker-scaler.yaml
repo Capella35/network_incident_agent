@@ -1,0 +1,37 @@
+# Milestone 7, step 3: KEDA scales the agent worker on the queue. Its PostgreSQL scaler counts
+# the requests not yet finished (queued or running, on an incident that exists: the ones a worker
+# will take or is running) as `readonly`; about 2 per worker, 1 to 3 workers. Running requests
+# count so a scale-down does not stop a worker mid-run. The minimum is 1: with no worker there
+# is no heartbeat and the console offers no Draft. The maximum is the worker's AGENT_WORKERS,
+# so 3 workers together stay within the account's rate (C5). It logs in through the `queue-reader`
+# TriggerAuthentication (agent-worker-scaler-auth.yaml); the Compose network has no TLS.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: agent-worker
+  namespace: netops
+spec:
+  scaleTargetRef:
+    name: agent-worker
+  minReplicaCount: 1
+  maxReplicaCount: 3
+  pollingInterval: 5  # seconds: a demo sees the scale-up within a few seconds of the queue
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: 30  # Kubernetes waits 300 s by default: too long to watch
+  triggers:
+    - type: postgresql
+      authenticationRef:
+        name: queue-reader
+      metadata:
+        host: postgres
+        port: "5432"
+        userName: readonly
+        sslmode: disable
+        targetQueryValue: "2"
+        query: >-
+          SELECT count(*) FROM agent_requests r JOIN incidents i USING (incident_id)
+          WHERE NOT EXISTS (SELECT 1 FROM agent_request_events e
+          WHERE e.request_id = r.request_id AND e.state IN ('done', 'failed'))

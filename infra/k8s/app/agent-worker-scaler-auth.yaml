@@ -1,0 +1,11 @@
+# How KEDA logs in to read the queue for agent-worker-scaler.yaml: as `readonly`, its password and
+# the database name from the `netops-env` Secret that `make k8s-up` creates (never in a file: Rule 8).
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: queue-reader
+  namespace: netops
+spec:
+  secretTargetRef:
+    - { parameter: password, name: netops-env, key: READONLY_PASSWORD }
+    - { parameter: dbName, name: netops-env, key: POSTGRES_DB }

@@ -159,10 +159,16 @@ console-stop: env-check  ## Stop the incident console and the agent worker
 K8S := kubectl --context k3d-netops
 K8S_NODE := k3d-netops-server-0
 CONSOLE_IMAGE := $(shell awk '/image: netops-console:/ {print $$2; exit}' infra/docker-compose.yml)
+# KEDA (Step 3) from its pinned release manifest, checked against its SHA-256 before it is applied
+# (S5). The core manifest leaves out the admission webhooks (one pod fewer, R1); server-side apply,
+# as KEDA's docs say: its CRDs are too large for the last-applied annotation.
+KEDA_VERSION := 2.21.2
+KEDA_SHA256 := b012c7786cf7800800de03aacd4b76615ca8c3bd08e12ba7d0f52040982ae57c
+KEDA_URL := https://github.com/kedacore/keda/releases/download/v$(KEDA_VERSION)/keda-$(KEDA_VERSION)-core.yaml
 K8S_ENV := POSTGRES_DB READONLY_PASSWORD CONSOLE_WRITER_PASSWORD AGENT_WRITER_PASSWORD \
 	CONSOLE_OPERATORS AGENT_ENABLED LLM_PROVIDER LLM_MODEL LLM_API_KEY
 
-k8s-up: env-check  ## Recreate the k3d cluster with the console on 127.0.0.1:8502 (2 replicas) and the agent worker; stops the Compose console and worker (stack running; needs k3d)
+k8s-up: env-check  ## Recreate the k3d cluster with the console on 127.0.0.1:8502 (2 replicas) and the agent worker (1-3, KEDA on the queue); stops the Compose console and worker (stack running; needs k3d)
 	$(COMPOSE) --profile console build console
 	$(COMPOSE) --profile console stop console agent-worker
 	k3d cluster delete netops
@@ -170,6 +176,10 @@ k8s-up: env-check  ## Recreate the k3d cluster with the console on 127.0.0.1:850
 	docker save --platform linux/$$(docker version -f '{{.Server.Arch}}') $(CONSOLE_IMAGE) \
 	  | docker exec -i $(K8S_NODE) ctr -n k8s.io images import -
 	$(K8S) -n kube-system rollout status deploy/coredns --timeout=120s  # else the apps' first lookups fail
+	@keda=$$(mktemp) && trap 'rm -f "$$keda"' EXIT && curl -fsSL -o "$$keda" $(KEDA_URL) \
+	  && echo "$(KEDA_SHA256)  $$keda" | shasum -a 256 -c - \
+	  && $(K8S) apply --server-side -f "$$keda"
+	$(K8S) -n keda rollout status deploy/keda-operator deploy/keda-metrics-apiserver --timeout=180s
 	$(K8S) apply -f infra/k8s/app/namespace.yaml
 	@$(LOAD_ENV) : "$${READONLY_PASSWORD:?}" "$${CONSOLE_WRITER_PASSWORD:?}" "$${AGENT_WRITER_PASSWORD:?}"; \
 	POSTGRES_DB=$${POSTGRES_DB:-netops} AGENT_ENABLED=$${AGENT_ENABLED:-false} LLM_PROVIDER=$${LLM_PROVIDER:-openai}; \
@@ -181,9 +191,9 @@ k8s-up: env-check  ## Recreate the k3d cluster with the console on 127.0.0.1:850
 k8s-down:  ## Delete the k3d cluster (the Compose stack is untouched)
 	k3d cluster delete netops
 
-k8s-status:  ## The cluster's pods, the console Service and their memory use
-	$(K8S) -n netops get pods,svc -o wide
-	@$(K8S) -n netops top pods || echo "(memory figures appear about a minute after k8s-up)"
+k8s-status:  ## The cluster's pods, the console Service, the worker's autoscaler and their memory use
+	$(K8S) -n netops get pods,svc,scaledobject,hpa -o wide
+	@$(K8S) top pods -A || echo "(memory figures appear about a minute after k8s-up)"
 
 console-user:  ## Print a CONSOLE_OPERATORS entry (ARGS="<name>"; prompts for the password); paste it into the env file
 	uv run python -m console.auth $(ARGS)

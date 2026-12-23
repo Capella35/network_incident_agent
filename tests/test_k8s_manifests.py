@@ -85,3 +85,40 @@ def test_the_console_service_pins_a_client_to_one_replica() -> None:
         d for d in _docs() if d["kind"] == "Deployment" and d["metadata"]["name"] == "console"
     ]
     assert console["spec"]["replicas"] == 2
+
+
+def _one(kind: str, name: str) -> dict[str, Any]:
+    [doc] = [d for d in _docs() if d["kind"] == kind and d["metadata"]["name"] == name]
+    return doc
+
+
+def test_keda_scales_the_worker_from_1_to_its_rate_share() -> None:
+    """Step 3: at least one worker (the console needs a heartbeat to offer a Draft), at most the
+    AGENT_WORKERS each worker's limiter divides the account's rate by (C5); KEDA owns the count."""
+    scaler = _one("ScaledObject", "agent-worker")["spec"]
+    worker = _one("Deployment", "agent-worker")
+    [container] = worker["spec"]["template"]["spec"]["containers"]
+    workers = {e["name"]: e["value"] for e in container["env"]}["AGENT_WORKERS"]
+    assert scaler["scaleTargetRef"]["name"] == "agent-worker"
+    assert scaler["minReplicaCount"] == 1
+    assert scaler["maxReplicaCount"] == int(workers)
+    assert "replicas" not in worker["spec"]  # a re-apply would undo a scale-up
+
+
+def test_the_scaler_reads_the_queue_as_readonly_with_its_password_from_the_secret() -> None:
+    [trigger] = _one("ScaledObject", "agent-worker")["spec"]["triggers"]
+    assert trigger["type"] == "postgresql"
+    assert trigger["metadata"]["userName"] == "readonly"
+    assert trigger["metadata"]["query"].startswith("SELECT count(*) FROM agent_requests")
+    assert "password" not in trigger["metadata"]
+    auth = _one("TriggerAuthentication", trigger["authenticationRef"]["name"])
+    refs = {r["parameter"]: r for r in auth["spec"]["secretTargetRef"]}
+    assert refs["password"]["name"] == "netops-env"
+    assert refs["password"]["key"] == "READONLY_PASSWORD"
+
+
+def test_keda_is_installed_from_a_pinned_release_checked_by_its_digest() -> None:
+    make = (K8S.parents[1] / "Makefile").read_text()
+    assert re.search(r"^KEDA_VERSION := \d+\.\d+\.\d+$", make, re.MULTILINE)
+    assert re.search(r"^KEDA_SHA256 := [0-9a-f]{64}$", make, re.MULTILINE)
+    assert "shasum -a 256 -c" in make

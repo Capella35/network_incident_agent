@@ -1,14 +1,15 @@
 # The agent worker (src/agent/worker.py): runs the queued questions. Several replicas share the
 # queue safely (Step 1); each one's limiter takes 1/AGENT_WORKERS of the LLM rate, set to the most
-# replicas the cluster may run (C5). No readiness probe: it serves no traffic; a crash ends the
-# process and Kubernetes restarts it, and its heartbeats tell the console it is up.
+# replicas the cluster may run (C5; KEDA's maximum in agent-worker-scaler.yaml, which owns the
+# replica count: none is set here, so a re-apply does not undo a scale-up). No readiness probe:
+# it serves no traffic; a crash ends the process and Kubernetes restarts it, and its heartbeats
+# tell the console it is up.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: agent-worker
   namespace: netops
 spec:
-  replicas: 1
   selector:
     matchLabels: { app: agent-worker }
   template:
