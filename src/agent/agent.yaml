@@ -11,10 +11,14 @@ caps:
   tokens_per_run: 60000
   tool_calls_per_question: 8  # C4 (default)
 
-# C5: the client-side limiter, kept below the provider account's per-minute limits.
+# C5: the client-side limiter, kept far below the provider account's per-minute limits (gpt-6-luna:
+# 5,000 requests and 2,000,000 tokens, read by the user 2026-12-22) and also a brake on spending.
+# Split across the workers (AGENT_WORKERS): with 3, each gets 20 requests and 40,000 tokens, more
+# than one run's 40-call / 60,000-token cap needs in a minute. 6,000 tokens split 3 ways allowed one
+# call a minute (Milestone 7 step 2: a 9-call answer took 428 s).
 rate_limit:
-  requests_per_minute: 20
-  tokens_per_minute: 6000
+  requests_per_minute: 60
+  tokens_per_minute: 120000
   retries: 3              # on a rate limit or an unavailable provider, at most 3 (C5)
   backoff_seconds: 2      # doubled per retry unless the provider says when to retry
   max_wait_seconds: 60    # a longer retry-after (a daily limit) gives up at once, never waits
@@ -25,6 +29,12 @@ rate_limit:
 circuit_breaker:
   failures: 3
   pause_minutes: 5
+
+# The agent worker (DECISIONS 2026-12-22): it takes queued requests one at a time, checking for
+# one every poll; a heartbeat says it is up (stale after 3 heartbeats: the console says it is down).
+worker:
+  poll_seconds: 2
+  heartbeat_seconds: 30
 
 # Answer cache (DECISIONS 2026-12-22): the console reuses an operator's verified draft of the
 # same question, incident, provider and model instead of a new LLM run, while the incident is

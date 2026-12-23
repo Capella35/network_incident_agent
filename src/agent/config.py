@@ -2,7 +2,9 @@
 
 `llm_settings` is the one way to get what a provider client needs: it refuses unless the
 environment turns the agent on (`AGENT_ENABLED=true`, off when unset) and sets `LLM_API_KEY`, so
-with either missing no client can be built and no call made. The switch lives in the env file
+with either missing no client can be built and no call made. It also reads `AGENT_WORKERS`, how
+many agent workers may run at once (1 unless set): each worker's limiter takes that share of
+the rate (C5, Milestone 7). The switch lives in the env file
 beside the key, so turning the agent on needs no code change (DECISIONS 2026-12-06). The key is
 kept out of `repr()` (P6).
 """
@@ -51,6 +53,18 @@ class CircuitBreaker(FrozenModel):
         return timedelta(minutes=self.pause_minutes)
 
 
+class Worker(FrozenModel):
+    """The agent worker's loop (`agent.worker`)."""
+
+    poll_seconds: PositiveFloat
+    heartbeat_seconds: PositiveFloat
+
+    @property
+    def stale_after(self) -> timedelta:
+        """No heartbeat for this long: the worker is down."""
+        return timedelta(seconds=3 * self.heartbeat_seconds)
+
+
 class Cache(FrozenModel):
     """How long a verified draft is reused instead of a new LLM run (`service.reusable`)."""
 
@@ -78,6 +92,7 @@ class AgentConfig(FrozenModel):
     caps: Caps
     rate_limit: RateLimit
     circuit_breaker: CircuitBreaker
+    worker: Worker
     cache: Cache
     tools: ToolLimits
 
@@ -97,6 +112,7 @@ class LlmSettings:
     provider: str
     model: str
     api_key: str = field(repr=False)
+    workers: int = 1  # agent workers that may run at once: each gets 1/workers of the rate (C5)
 
 
 def llm_settings(cfg: AgentConfig, env: Mapping[str, str] | None = None) -> LlmSettings:
@@ -114,4 +130,7 @@ def llm_settings(cfg: AgentConfig, env: Mapping[str, str] | None = None) -> LlmS
     provider = env.get("LLM_PROVIDER", "")
     if provider not in PROVIDERS:
         raise AgentDisabled(f"LLM_PROVIDER must be one of {sorted(PROVIDERS)}")
-    return LlmSettings(provider, model, key)
+    workers = env.get("AGENT_WORKERS", "1").strip()
+    if not workers.isdigit() or int(workers) < 1:
+        raise AgentDisabled("AGENT_WORKERS must be a whole number of at least 1")
+    return LlmSettings(provider, model, key, int(workers))

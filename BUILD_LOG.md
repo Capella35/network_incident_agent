@@ -20,6 +20,69 @@ One entry per working session, newest at the top. Copy the template below.
 -
 -->
 
+## 2026-12-22 — Milestone 7 step 2: the console and agent worker on k3d
+
+**What was built:** `infra/k8s/` (k3d cluster config; namespace, console Deployment with 2 replicas and a LoadBalancer Service on `127.0.0.1:8502`, worker Deployment); `make k8s-up` / `k8s-status` / `k8s-down`; `tests/test_k8s_manifests.py`.
+
+**Tests run and results:**
+- `make check`: 1021 passed, 1 skipped, coverage 93%.
+- Live: both console pods healthy; with one deleted, the Service kept answering. A real question run by the cluster worker: `answered`, 9 LLM calls, 7 tool calls, **428 s** (rate-limited: one call a minute; see the open item).
+- Memory, idle: node ~850 MiB (pods 44 + 44 + 47 MiB), load balancer ~22 MiB. Host ports: 127.0.0.1:8502 and 127.0.0.1:6550 only. `make k8s-down` leaves no cluster.
+
+**Decisions made:** DECISIONS 2026-12-22 (the app tier on k3d).
+
+- C5 raised to 60 requests / 120,000 tokens a minute after the user read the account's limits (DECISIONS 2026-12-22): a real question in the cluster then took 20 s (`answered`, 10 LLM calls).
+
+**Open items:** Step 3 (autoscaling).
+
+## 2026-12-22 — Milestone 7 step 1: several agent workers
+
+**What was built:** migration 013 (`worker_id` on claims and heartbeats); `queue.claim` (insert-only, one winner), per-worker `fail_stranded`, `worker_status` counting live workers; the worker names itself, beats before its first claim, sweeps for stranded requests when idle; `AGENT_WORKERS` splits the LLM rate (C5); `make console WORKERS=n`. Console image `netops-console:workers-1`.
+
+**Tests run and results:**
+- `make check`: 1014 passed, 1 skipped, coverage 93%. `make test-integration`: 83 passed (the second claim on one request refused under insert-only grants; the stranded query runs as `readonly`).
+- Live, `make console WORKERS=2`: two workers with their own IDs and heartbeats. A request claimed by a worker that never beats was failed within 2 s, once, though both workers swept.
+- Not run live: a live worker's run during a real LLM call (costs money).
+
+**Decisions made:** DECISIONS 2026-12-22 (several agent workers).
+
+**Open items:** Step 2 (the cluster and the app tier).
+
+## 2026-12-22 — Milestone 7 (stretch): plan and Step 0
+
+**What was built:** the Milestone 7 plan (`specs/milestones/milestone-7.md`, confirmed by the user). No code.
+
+**Tests run and results (Step 0):**
+- The user raised Docker Desktop's memory limit and installed k3d (v5.9.0; k3s `v1.36.4-k3s1`).
+- A throwaway k3d cluster on `netops_default`: pods resolve `postgres` and get "accepting connections" from `pg_isready`.
+- Idle cluster memory: ~850 MiB with k3s defaults; ~555 MiB with Traefik disabled.
+- Found: `k3d image import` of a Docker Desktop image imports nothing; a single-platform `docker save` file works. Compose DNS records are injected at cluster creation only.
+- The cluster and the image file were deleted.
+
+**Decisions made:** DECISIONS 2026-12-22 (Milestone 7 plan).
+
+**Open items:** Step 1 (several workers, safely, in Compose).
+
+## 2026-12-22 — System design step 3: agent request queue and worker (after v1)
+
+**What was built (branch `agent/request-queue`, from `main` after #51 and #53):**
+- Migration `012_agent_queue.sql`: `agent_requests`, `agent_request_events` (a request's states, one row each), `agent_worker_heartbeats`; `agent_writer` INSERT only, `readonly` SELECT.
+- `agent.queue`: enqueue, next request (most severe incident first, then oldest), an incident's open request (queued with how many ahead, or running), state events, stranded requests failed, heartbeats, worker status.
+- `agent.worker` (`python -m agent.worker`): one request at a time through `service.ask`; nothing taken while the agent is off or the breaker is open; a heartbeat thread with the breaker's pause; stops cleanly on SIGTERM.
+- `service.enqueue`; the console queues instead of running, shows the open request or why no draft (agent off, worker not running, paused), Refresh button.
+- Compose `agent-worker` (console image, 256 MiB, `console` profile); `make console` / `console-stop` start and stop it with the console.
+
+**Tests run and results:**
+- New unit tests: the queue (inserts, order params, open request, stranded, heartbeats, status), the worker (done, failed with reason and no database detail, nothing taken while off or paused, empty queue, the loop), `service.enqueue`, the console (worker down, paused, queued, running, refused request); the static write test now covers `queue.py`.
+- Integration: `agent_writer` queues insert-only (refused on read, update, delete; a state twice refused); the queue reads on the real schema as `readonly`; the severity order in Postgres.
+- `make console` on the stack: worker healthy, heartbeat written, **61 MiB of 256** idle (console 54 MiB); `make console-stop`: "stopped after 0 requests", exit 0.
+
+**Decisions made:** DECISIONS 2026-12-22 (agent request queue and worker).
+
+**Open items:**
+- Not run: a real queued question end to end with the LLM (costs a few cents; the user's call).
+- Not built: several workers, automatic page refresh, heartbeat pruning.
+
 ## 2026-12-22 — System design step 2: circuit breaker (after v1)
 
 **What was built (branch `agent/circuit-breaker`, on `cleanup/demo-prep` after PR #52):**

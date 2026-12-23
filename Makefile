@@ -1,5 +1,5 @@
 .PHONY: help setup lint format typecheck test check data topology calibrate baseline features candidates evaluate validation-report correlation-report labels classify classification-report final-eval agent-questions agent-eval demo tune-correlation train union diagnose separation promote rollback inject clean clean-stack clean-plan \
-	env-check up down ps logs spark-smoke detect detect-stop correlate correlate-stop correlate-check console console-stop console-user corrections detect-check detect-reset db-migrate db-topology replay sink replay-check dashboards \
+	env-check up down ps logs spark-smoke detect detect-stop correlate correlate-stop correlate-check console console-stop console-user k8s-up k8s-down k8s-status corrections detect-check detect-reset db-migrate db-topology replay sink replay-check dashboards \
 	test-integration
 
 # Local stack. .env is read by Compose and sourced for Python; its values are never printed.
@@ -143,11 +143,47 @@ correlate: env-check  ## Start the streaming correlator (Kafka alarms -> Postgre
 correlate-stop: env-check  ## Stop the streaming correlator (its state is rebuilt from Postgres on start)
 	$(COMPOSE) --profile spark stop correlator
 
-console: env-check  ## Start the incident console on 127.0.0.1:8501 (console profile; stack running; operators from make console-user)
-	$(COMPOSE) --profile console up -d --build --wait console
+WORKERS ?= 1
+console: env-check  ## Start the incident console on 127.0.0.1:8501 and the agent worker(s) (console profile; stack running; operators from make console-user; WORKERS=<n> runs n workers, each with 1/n of the LLM rate)
+	AGENT_WORKERS=$(WORKERS) $(COMPOSE) --profile console up -d --build --wait --scale agent-worker=$(WORKERS) console agent-worker
 
-console-stop: env-check  ## Stop the incident console
-	$(COMPOSE) --profile console stop console
+console-stop: env-check  ## Stop the incident console and the agent worker
+	$(COMPOSE) --profile console stop console agent-worker
+
+# Milestone 7: the console (2 replicas) and the agent worker on a local k3d cluster joined to the
+# Compose network (the data services stay in Compose). The cluster is recreated each time, so
+# its DNS entries for the Compose containers are current. The image is the one `make console`
+# builds, streamed into the node for this machine's platform (a multi-platform export imports
+# nothing, Step 0). The env file's values reach the `netops-env` Secret through a pipe: never a
+# file or a command-line argument (Rule 8).
+K8S := kubectl --context k3d-netops
+K8S_NODE := k3d-netops-server-0
+CONSOLE_IMAGE := $(shell awk '/image: netops-console:/ {print $$2; exit}' infra/docker-compose.yml)
+K8S_ENV := POSTGRES_DB READONLY_PASSWORD CONSOLE_WRITER_PASSWORD AGENT_WRITER_PASSWORD \
+	CONSOLE_OPERATORS AGENT_ENABLED LLM_PROVIDER LLM_MODEL LLM_API_KEY
+
+k8s-up: env-check  ## Recreate the k3d cluster with the console on 127.0.0.1:8502 (2 replicas) and the agent worker; stops the Compose console and worker (stack running; needs k3d)
+	$(COMPOSE) --profile console build console
+	$(COMPOSE) --profile console stop console agent-worker
+	k3d cluster delete netops
+	k3d cluster create --config infra/k8s/cluster.yaml
+	docker save --platform linux/$$(docker version -f '{{.Server.Arch}}') $(CONSOLE_IMAGE) \
+	  | docker exec -i $(K8S_NODE) ctr -n k8s.io images import -
+	$(K8S) -n kube-system rollout status deploy/coredns --timeout=120s  # else the apps' first lookups fail
+	$(K8S) apply -f infra/k8s/app/namespace.yaml
+	@$(LOAD_ENV) : "$${READONLY_PASSWORD:?}" "$${CONSOLE_WRITER_PASSWORD:?}" "$${AGENT_WRITER_PASSWORD:?}"; \
+	POSTGRES_DB=$${POSTGRES_DB:-netops} AGENT_ENABLED=$${AGENT_ENABLED:-false} LLM_PROVIDER=$${LLM_PROVIDER:-openai}; \
+	for k in $(K8S_ENV); do eval "printf '%s=%s\n' $$k \"\$$$$k\""; done \
+	  | $(K8S) -n netops create secret generic netops-env --from-env-file=/dev/stdin
+	$(K8S) apply -f infra/k8s/app/
+	$(K8S) -n netops rollout status deploy/console deploy/agent-worker --timeout=180s
+
+k8s-down:  ## Delete the k3d cluster (the Compose stack is untouched)
+	k3d cluster delete netops
+
+k8s-status:  ## The cluster's pods, the console Service and their memory use
+	$(K8S) -n netops get pods,svc -o wide
+	@$(K8S) -n netops top pods || echo "(memory figures appear about a minute after k8s-up)"
 
 console-user:  ## Print a CONSOLE_OPERATORS entry (ARGS="<name>"; prompts for the password); paste it into the env file
 	uv run python -m console.auth $(ARGS)

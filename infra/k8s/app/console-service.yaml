@@ -1,0 +1,14 @@
+# The console's Service: k3s's load balancer over both replicas, a client pinned to one (Streamlit
+# keeps the login in its websocket session); k3d maps it to 127.0.0.1:8502 only (S1).
+apiVersion: v1
+kind: Service
+metadata:
+  name: console
+  namespace: netops
+spec:
+  type: LoadBalancer  # k3s's service load balancer; k3d maps it to 127.0.0.1:8502 only
+  selector: { app: console }
+  sessionAffinity: ClientIP
+  ports:
+    - port: 8502
+      targetPort: 8501

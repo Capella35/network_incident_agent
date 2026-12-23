@@ -17,15 +17,16 @@ import psycopg
 import pytest
 from psycopg.types.json import Jsonb
 
-from agent import service
+from agent import queue, service
 from agent.config import LlmSettings, load_config
 from agent.prompt import UNKNOWN
 from agent.provider import Llm
 from agent.run import ANSWERED, Question, investigate, store
 from agent.tools import Scope, call
 from common.db import Role, dict_rows
+from common.domain.loader import Severity
 from tests.agent.conftest import FakeClock, ScriptedProvider, text_reply, tool_reply
-from tests.integration.conftest import settings_for
+from tests.integration.conftest import incident_id, settings_for
 
 pytestmark = pytest.mark.integration
 REFUSED = psycopg.errors.InsufficientPrivilege
@@ -162,3 +163,42 @@ def test_the_reuse_lookup_runs_as_readonly() -> None:
            "LLM_API_KEY": "fake-key"}  # fmt: skip
     with settings_for(Role.READONLY).connect() as conn:
         assert service.reusable(conn, Question("INC-none", "why?", "ops.test"), env=env) is None
+
+
+def test_the_agent_writer_queues_requests_insert_only(
+    agent_writer: psycopg.Connection[Any],
+) -> None:
+    """Step 3 and Milestone 7: a request, its claim and a heartbeat are inserted; of two workers
+    claiming one request only the first wins (`ON CONFLICT DO NOTHING` needs no grant beyond
+    INSERT); nothing in the queue is read, updated or deleted by `agent_writer` (S4)."""
+    question = Question(incident_id(), "why?", "ops.test")
+    request_id = queue.enqueue(agent_writer, question)
+    assert queue.claim(agent_writer, request_id, "worker-a") is True
+    assert queue.claim(agent_writer, request_id, "worker-b") is False
+    queue.heartbeat(agent_writer, "worker-a", None)
+    _refused(agent_writer, "SELECT * FROM agent_requests")
+    _refused(agent_writer, "UPDATE agent_requests SET question = 'x'")
+    _refused(agent_writer, "DELETE FROM agent_request_events")
+
+
+def test_the_stranded_sweep_runs_on_the_real_schema(agent_writer: psycopg.Connection[Any]) -> None:
+    """Milestone 7: the per-worker stranded query runs as `readonly` and its failures insert as
+    `agent_writer` (rolled back: the shared database keeps no test row; the behavior with two
+    live workers is checked in Compose, BUILD_LOG 2026-12-22)."""
+    with settings_for(Role.READONLY).connect() as conn:
+        assert queue.fail_stranded(conn, agent_writer, timedelta(seconds=90)) >= 0
+
+
+def test_the_queue_reads_run_as_readonly_in_severity_order() -> None:
+    """Step 3: the queue's reads on the real schema, and its order: the most severe first, an
+    unlabeled incident last."""
+    with settings_for(Role.READONLY).connect() as conn:
+        assert queue.pending(conn, "INC-none") is None
+        assert isinstance(queue.worker_status(conn, timedelta(seconds=90)), queue.WorkerStatus)
+        queue.queued(conn)  # whatever is queued: the query runs
+        rows = conn.execute(
+            "SELECT s FROM unnest(ARRAY['minor', NULL, 'critical', 'major']) AS s "
+            "ORDER BY array_position(%s::text[], s) DESC NULLS LAST",
+            ([s.value for s in Severity],),
+        ).fetchall()
+    assert [r[0] for r in rows] == ["critical", "major", "minor", None]

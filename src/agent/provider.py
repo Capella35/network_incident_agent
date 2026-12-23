@@ -229,6 +229,7 @@ class Llm:
         self._provider, self._cfg, self._clock = provider, cfg, clock or Clock()
         self._breaker = breaker
         self.provider_name, self.model = settings.provider, settings.model
+        self._workers = settings.workers  # this run's limiter takes 1/workers of the rate (C5)
         self.calls = self.tokens_in = self.tokens_out = 0
         self._sent: deque[tuple[float, int]] = deque()  # (when, tokens) of the last minute
 
@@ -306,7 +307,8 @@ class Llm:
             while self._sent and self._sent[0][0] <= now - 60:
                 self._sent.popleft()
             used = sum(tokens for _, tokens in self._sent)
-            if len(self._sent) < rl.requests_per_minute and used < rl.tokens_per_minute:
+            requests, tokens = rl.requests_per_minute, rl.tokens_per_minute
+            if len(self._sent) * self._workers < requests and used * self._workers < tokens:
                 self._sent.append((now, 0))
                 return
             self._clock.sleep(self._sent[0][0] + 60 - now)
