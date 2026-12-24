@@ -13,7 +13,8 @@ never see the capacities (Rule 15; tests/test_import_boundaries.py).
 - Its **capacity** follows the cell-capacity rule (`kpi_model.yaml` `capacity`): its no-fault
   training-week load at the quantile x headroom, at least `min_fraction_of_median` of the
   median (training days only, Rule 7; intervals with a data gap left out). A backup uplink
-  carries nothing normally, so it is sized like its site's main uplink.
+  carries nothing normally, so it is sized like its site's main uplink; a ring link that stands
+  by (load below the floor) like the ring links that carry traffic (their median).
 - Under a failure, a site gets the **congestion** of the worst element on its route, relative to
   the no-fault state (no transport congestion is in the cell KPIs, so a no-fault interval never
   changes): latency x q(rho_fault) / q(rho_normal), with q(rho) = 1 up to `congestion_onset`, else
@@ -113,13 +114,14 @@ def calibrate(
                 series[element].append(load)
     cap = params.capacity
     q = {e: _quantile(v, cap.quantile) for e, v in series.items()}
-    main, backup = list(load_domain().link_roles)[:2]
+    main, backup, ring = list(load_domain().link_roles)[:3]
     main_of = {k.end_a: k.link_id for k in index.links.values() if k.role == main}
     for k in index.links.values():
         if k.role == backup:  # carries nothing normally: sized like the site's main uplink
             q[k.link_id] = q.get(main_of[k.end_a], 0.0)
     elements = sorted([*index.links, *index.of_type(load_domain().topology_types()[1].name)])
     floor = statistics.median(q.get(e, 0.0) for e in elements) * cap.min_fraction_of_median
+    _size_standby_rings(q, [k.link_id for k in index.links.values() if k.role == ring], floor)
     return {
         "modeled": True,
         "description": (
@@ -129,6 +131,16 @@ def calibrate(
         "train_days": [d.isoformat() for d in days],
         "capacity": {e: max(q.get(e, 0.0), floor) * cap.headroom for e in elements},
     }
+
+
+def _size_standby_rings(q: dict[str, float], rings: list[str], floor: float) -> None:
+    """A ring link carrying almost nothing normally (below `floor`) stands by for a failure:
+    sized like the ring links that carry traffic (their median), as a ring's links are built
+    alike, instead of by its own near-silent load (Milestone 10 fix, DECISIONS.md 2026-12-24)."""
+    active = [q[k] for k in rings if q.get(k, 0.0) >= floor]
+    for k in rings:
+        if active and q.get(k, 0.0) < floor:
+            q[k] = statistics.median(active)
 
 
 def _quantile(values: list[float], p: float) -> float:

@@ -35,9 +35,15 @@ def test_capacity_is_the_no_fault_load_quantile_times_headroom() -> None:
     assert cap["LNK-6"] == cap["AGG-1"] == pytest.approx(2 * site * h)  # SITE-1 + SITE-2
     assert cap["LNK-7"] == pytest.approx(site * h)  # SITE-3
     assert cap["LNK-4"] == cap["LNK-2"]  # a backup uplink is sized like its site's main one
-    # the ring carries nothing normally: the floor, a share of the median
+    # the only ring link stands by with no ring link carrying traffic to copy: the floor
     median = sorted([site] * 4 + [2 * site] * 2 + [site] * 2 + [0.0])[4]
     assert cap["LNK-5"] == pytest.approx(median * params.capacity.min_fraction_of_median * h)
+
+
+def test_a_standby_ring_link_is_sized_like_the_ring_links_carrying_traffic() -> None:
+    q = {"LNK-A": 10.0, "LNK-B": 30.0, "LNK-C": 0.0, "LNK-D": 0.5}
+    transport_load._size_standby_rings(q, ["LNK-A", "LNK-B", "LNK-C", "LNK-D"], floor=1.0)
+    assert q == {"LNK-A": 10.0, "LNK-B": 30.0, "LNK-C": 20.0, "LNK-D": 20.0}
 
 
 def test_calibration_leaves_out_data_gaps_and_needs_training_days() -> None:
