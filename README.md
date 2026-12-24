@@ -61,6 +61,7 @@ Streamed results are checked against offline scoring of the same data: the detec
 | Classifier | XGBoost | Strong on tabular features; tuned with Optuna, gated in MLflow |
 | MLOps | MLflow | Tracking, model registry, promotion gate, rollback, final evaluation |
 | Agent LLM | Provider interface: OpenAI `gpt-6-luna` (prepaid credit) | Swappable; no open-ended billing; off by default |
+| Agent tracing | Phoenix (self-hosted), OpenTelemetry + OpenInference | Per-call spans of each agent run; the Postgres call log stays the record |
 | UI | Streamlit + Grafana | Incident console with the agent; KPI, detection, correlation and health dashboards |
 | Deployment | Docker Compose; optional local Kubernetes (k3d + KEDA) for the console and agent worker | One command starts the stack; every port on `127.0.0.1` |
 
@@ -154,6 +155,12 @@ make demo                         # stack up â†’ detector, correlator, console â
 
 - **Console:** `http://127.0.0.1:8501` (create an operator with `make console-user ARGS="<name>"`). Set `AGENT_ENABLED=true` and an LLM key in `.env` to draft with the agent; it is off by default.
 - **Grafana:** `http://127.0.0.1:3000` (folder *Network Incident Agent*). **MLflow:** `http://127.0.0.1:5001`.
+
+### Agent traces in Phoenix (optional)
+
+`make console` also starts a self-hosted [Phoenix](https://github.com/Arize-ai/phoenix) on `127.0.0.1:6006`. It shows each agent run as a trace: one span per investigation, with an LLM span per model call (instructions, messages, tool specs, output, tokens) and a tool span per tool call (its arguments and the result returned to the model). Spans hold only what the model already received or sent, never a key or header. Auth is on, and telemetry and every outbound call are off. The Postgres call log stays the record; Phoenix is a viewer.
+
+Set `PHOENIX_SECRET` and `PHOENIX_ADMIN_PASSWORD` in the env file (32+ characters each; the stack refuses placeholders). Log in as `admin@localhost`, create a system API key, and put it in the env file as `PHOENIX_API_KEY`; then `make console` again. Without the key, tracing is off, and a stopped Phoenix never fails or slows an agent run.
 
 ### Scaling on local Kubernetes (optional)
 

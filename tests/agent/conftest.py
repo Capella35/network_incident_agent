@@ -10,9 +10,10 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
-from agent.config import ToolLimits
+from agent.config import LlmSettings, ToolLimits, load_config
 from agent.prompt import UNKNOWN
-from agent.provider import Reply, ToolCall
+from agent.provider import Llm, Reply, ToolCall
+from agent.run import Question, RunRecord, investigate
 from agent.tools import Scope
 from common.domain import load_domain
 from tests.console.conftest import NODE, node
@@ -226,3 +227,24 @@ AGENT_ON = {
     "LLM_MODEL": "m",
     "LLM_API_KEY": "fake-key",
 }
+
+
+# A scripted investigation (`agent.run.investigate`), shared by test_run and test_tracing.
+CAP = load_config().caps.tool_calls_per_question  # C4: 8
+RIGHT = answer_text(
+    answer="cell down",
+    root_node=CELL,
+    fault_type=CELL_FAULT,
+    hypotheses=[{"fault_type": CELL_FAULT, "status": "supported",
+                 "checks": [{"predicate": "cell_down", "value": True, "citation": INCIDENT}]}],
+    citations=[INCIDENT, ALARM],
+)  # fmt: skip
+CHECK = {"fault_type": CELL_FAULT, "incident_id": INCIDENT}
+
+
+def run(script: list[Any], **db: Any) -> tuple[RunRecord, ScriptedProvider]:
+    sc, _ = scope(world(**db))
+    provider = ScriptedProvider(script)
+    llm = Llm(provider, LlmSettings("openai", "model-a", "fake-key"), load_config(), FakeClock())  # type: ignore[arg-type]
+    record = investigate(sc, llm, Question(INCIDENT, "why?", "ops.test"), max_tool_calls=CAP)
+    return record, provider

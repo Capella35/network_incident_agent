@@ -13,10 +13,11 @@
 #
 # Memory budget (default stack): kafka 1 GiB + postgres 512 MiB + mlflow 768 MiB
 # + grafana 512 MiB = ~2.8 GiB. The detector (Spark, profile) adds 1.5 GiB, the correlator
-# 448 MiB, the console (its own profile) 512 MiB.
+# 448 MiB, the console (its own profile) 512 MiB, the agent worker 256 MiB, Phoenix (console
+# profile, milestone 10 step 7a) 768 MiB.
 #
 # Host ports come from .env: POSTGRES_PORT (5433), MLFLOW_PORT (5001), GRAFANA_PORT (3000),
-# CONSOLE_PORT (8501).
+# CONSOLE_PORT (8501), PHOENIX_PORT (6006).
 # Inside the Compose network the services keep their standard ports (postgres:5432, mlflow:5000).
 
 name: netops
@@ -386,6 +387,10 @@ services:
       # Milestone 7: with `--scale agent-worker=N` set AGENT_WORKERS=N, so each worker's limiter
       # takes 1/N of the account's rate (C5)
       AGENT_WORKERS: ${AGENT_WORKERS:-1}
+      # Milestone 10 step 7a: traces to Phoenix only when PHOENIX_API_KEY (a Phoenix system key)
+      # is set; empty, tracing is off (`agent.tracing`).
+      PHOENIX_COLLECTOR_ENDPOINT: http://phoenix:6006/v1/traces
+      PHOENIX_API_KEY: ${PHOENIX_API_KEY:-}
       POLARS_MAX_THREADS: "1"
       OMP_NUM_THREADS: "1"
       OPENBLAS_NUM_THREADS: "1"
@@ -393,6 +398,63 @@ services:
     deploy:
       resources:
         limits: { memory: 256m }  # R1: measured peak recorded in BUILD_LOG
+
+  # Milestone 10 step 7a: the S2 check for Phoenix's own secrets, only when Phoenix starts (the
+  # default stack does not need them). The Phoenix secret signs its sessions: 32+ characters.
+  phoenix-preflight:
+    image: postgres:18.7-alpine3.23
+    profiles: ["console"]
+    security_opt: ["no-new-privileges:true"]
+    entrypoint: ["/bin/sh", "/preflight/preflight.sh", "PHOENIX_SECRET", "PHOENIX_ADMIN_PASSWORD"]
+    environment:
+      MIN_LENGTH: "32"
+      PHOENIX_SECRET: ${PHOENIX_SECRET:-}
+      PHOENIX_ADMIN_PASSWORD: ${PHOENIX_ADMIN_PASSWORD:-}
+    volumes:
+      - ./preflight.sh:/preflight/preflight.sh:ro
+      - ../.env.example:/preflight/env.example:ro
+    deploy:
+      resources:
+        limits: { memory: 64m }
+
+  # Milestone 10 step 7a: self-hosted Phoenix, a viewer of the agent's LLM and tool spans (OTLP
+  # over HTTP from the agent worker; `agent.tracing`). The Postgres call log stays the record
+  # (Rule 10). Rule 2: self-hosted, no hosted service; telemetry, external resources (fonts, the
+  # WASM download) and the daily model-price download are off. Rule 12: 127.0.0.1 only, pinned
+  # tag (non-root image), auth on with the strong password policy, its secrets in .env only.
+  # Traces in SQLite on a volume. The worker does not depend on it: tracing is best effort.
+  phoenix:
+    <<: *base
+    image: arizephoenix/phoenix:version-23.3.0-nonroot
+    profiles: ["console"]
+    depends_on:
+      phoenix-preflight:
+        condition: service_completed_successfully
+    environment:
+      PHOENIX_ENABLE_AUTH: "true"
+      PHOENIX_SECRET: ${PHOENIX_SECRET:-}
+      PHOENIX_DEFAULT_ADMIN_INITIAL_PASSWORD: ${PHOENIX_ADMIN_PASSWORD:-}
+      PHOENIX_ENABLE_STRONG_PASSWORD_POLICY: "true"
+      PHOENIX_TELEMETRY_ENABLED: "false"
+      PHOENIX_ALLOW_EXTERNAL_RESOURCES: "false"
+      PHOENIX_DISABLE_MODEL_COST_AUTO_UPDATE: "true"
+      # The image user's own home (uid 65532): a new volume there keeps that owner.
+      PHOENIX_WORKING_DIR: /home/nonroot
+      PHOENIX_SQL_DATABASE_URL: sqlite:////home/nonroot/phoenix.db
+    ports:
+      - "127.0.0.1:${PHOENIX_PORT:-6006}:6006"
+    volumes:
+      - phoenix-data:/home/nonroot
+    healthcheck:
+      test: ["CMD", "/usr/bin/python3.13", "-c",
+             "import urllib.request; urllib.request.urlopen('http://localhost:6006/healthz', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    deploy:
+      resources:
+        limits: { memory: 768m }  # R1: 416 MiB anon idle at start; 512m hit its limit 523 times (2026-12-24)
 
   # Milestone 2 step 9 (make detect-check): the parity check, one-off, in the detector image, so
   # the offline side runs the same code and libraries as the job. Reads data/ (read-only: the
@@ -451,3 +513,4 @@ volumes:
   postgres-data:
   mlflow-data:
   grafana-data:
+  phoenix-data:

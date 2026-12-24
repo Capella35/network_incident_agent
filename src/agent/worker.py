@@ -27,7 +27,7 @@ from typing import Any
 
 import psycopg
 
-from agent import queue, service
+from agent import queue, service, tracing
 from agent.config import AgentDisabled, load_config
 from common import process
 from common.db import DbConfigError, DbSettings, Role
@@ -97,6 +97,7 @@ def serve(
 def main(argv: list[str] | None = None) -> int:
     del argv  # no options: settings are agent.yaml and the env file
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
+    tracing.start()
     try:
         reader_settings = DbSettings.from_env(Role.READONLY)
         writer_settings = DbSettings.from_env(Role.AGENT_WRITER)
