@@ -16,6 +16,7 @@ from evaluation import correlation_tuning as ct
 from evaluation import report
 from tests.correlation.conftest import SETTINGS
 from tests.evaluation.conftest import DAY, INDEX
+from tests.factories import SOURCES
 
 OBJECTIVE = "root_first_rate"
 GRID = ct.Grid.model_validate(
@@ -122,11 +123,14 @@ def test_run_logs_the_grid_and_the_chosen_point(
     prepared = cr.Prepared(
         champion_version="1",
         fault_schedule="f" * 64,
+        promoted_schedule="f" * 64,
         snapshot="s" * 64,
         days=(DAY,),
         m2_false_per_day=0.5,
         messages=(),
         faults=(),
+        outcomes=(),
+        sources=SOURCES,
         inputs=Inputs(INDEX, pl.DataFrame(), (), SETTINGS),
     )
     monkeypatch.setattr(cr, "prepare", lambda _d: prepared)

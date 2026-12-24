@@ -140,7 +140,7 @@ def onset_lookback() -> timedelta:
 @dataclass(frozen=True)
 class EvidenceWindow:
     """The `evidence.frame` rows `rank` reads for an incident: every cell under its aggregation
-    node over [start, end] (`evidence_lookback` before its first alarm, to its last)."""
+    nodes over [start, end] (`evidence_lookback` before its first alarm, to its last)."""
 
     cells: tuple[str, ...]
     start: datetime
@@ -150,11 +150,15 @@ class EvidenceWindow:
 
 def evidence_window(incident: Incident, index: Index) -> EvidenceWindow:
     return EvidenceWindow(
-        cells=index.cells_under(incident.aggregation_node),
+        cells=_cells_under(incident, index),
         start=incident.opened_at - evidence_lookback(),
         end=incident.updated_at,
         span_start=incident.opened_at,
     )
+
+
+def _cells_under(incident: Incident, index: Index) -> tuple[str, ...]:
+    return tuple(c for n in incident.aggregation_nodes for c in index.cells_under(n))
 
 
 def rank(incident: Incident, alarms: Sequence[AlarmMessage], inputs: Inputs) -> Ranking:
@@ -170,7 +174,7 @@ def rank(incident: Incident, alarms: Sequence[AlarmMessage], inputs: Inputs) -> 
     inputs = dataclasses.replace(inputs, evidence=inputs.evidence.sort("interval_start", "cell_id"))
     span = inputs.evidence.filter(
         pl.col("interval_start").is_between(incident.opened_at, incident.updated_at),
-        pl.col("cell_id").is_in(inputs.index.cells_under(incident.aggregation_node)),
+        pl.col("cell_id").is_in(_cells_under(incident, inputs.index)),
     )
     case = _Case(incident, onsets, inputs.evidence, _stats(span), inputs.index, inputs.changes)
     nodes = inputs.index.common_ancestors(incident.affected_cells)  # deepest first

@@ -13,6 +13,7 @@ from common.changes import ChangeEvent
 from common.domain import load_domain
 from producer import grid, kpi_model, milan, replay, reports, topology
 from producer import injector as inj
+from tests.factories import SOURCES
 from tests.producer.conftest import flat_loads, small_index, write_grid
 from tests.producer.conftest import node as _node
 from tests.producer.test_kpi_model import traffic
@@ -208,7 +209,7 @@ def test_replayed_schedule_must_match_its_ground_truth(
     fp = inj.fingerprint(faults)
     inj.check_schedule(tmp_path, VAL, cfg, fp)  # none written yet: a warning only
     assert "no ground truth" in caplog.text
-    inj.write_ground_truth(faults, VAL, cfg, tmp_path)
+    inj.write_ground_truth(faults, VAL, cfg, tmp_path, sources=SOURCES)
     inj.check_schedule(tmp_path, VAL, cfg, fp)  # same schedule: fine
     with pytest.raises(inj.InjectorError, match="differs from its ground truth"):
         inj.check_schedule(tmp_path, VAL, cfg, inj.fingerprint(faults[1:]))
@@ -289,7 +290,7 @@ def test_ground_truth_file_and_sidecar(
     tmp_path: Path, index: topology.Index, cfg: inj.Config
 ) -> None:
     faults = inj.schedule(VAL, index, cfg, loads=FLAT)
-    path = inj.write_ground_truth(faults, VAL, cfg, tmp_path)
+    path = inj.write_ground_truth(faults, VAL, cfg, tmp_path, sources=SOURCES)
     assert path == tmp_path / "ground_truth" / f"validation-{cfg.seeds[VAL]}.parquet"
     gt = pl.read_parquet(path)
     assert gt.height == len(faults)
@@ -365,7 +366,7 @@ def test_a_longer_reroute_adds_latency_and_degrades_when_large(cfg: inj.Config) 
 
 
 def test_compound_pairs_cut_off_a_site_neither_link_does_alone(cfg: inj.Config) -> None:
-    pairs = inj.compound_pairs(INDEX)
+    pairs = topology.compound_pairs(INDEX)
     assert ("LNK-2", "LNK-4") in pairs  # SITE-2's two uplinks
     assert ("LNK-6", "LNK-7") in pairs  # the core-uplink pair: everything
     assert ("LNK-1", "LNK-2") not in pairs  # SITE-1's cut alone already isolates SITE-1
@@ -378,7 +379,9 @@ def test_schedule_draws_link_cuts_compound_pairs_and_every_impact(cfg: inj.Confi
     cuts = [f for f in faults if f.fault_type == "link_cut"]
     assert cuts and all(f.root_node in INDEX.links and f.root_level == "Link" for f in cuts)
     pairs = [f for f in cuts if f.second_root is not None]
-    assert pairs and all((f.root_node, f.second_root) in inj.compound_pairs(INDEX) for f in pairs)
+    assert pairs and all(
+        (f.root_node, f.second_root) in topology.compound_pairs(INDEX) for f in pairs
+    )
     assert {f.impact for f in faults} == set(inj.Impact)
     for f in faults:  # a fault's cells are exactly where its effects land
         assert set(f.cells) == {c for per in inj._per_cell(f, INDEX, FLAT, CFG) for c in per}
@@ -458,3 +461,11 @@ def test_a_change_below_min_effect_is_neither_applied_nor_recorded(cfg: inj.Conf
     assert w.rerouted_sites == ("SITE-1", "SITE-2")  # their extra hop (x1.1) still counts
     # a tighter element: the same fault slows SITE-3 by more than 5%
     assert "SITE-3" in _effect({"LNK-6"}, cfg, flat_loads(**{"LNK-7": 30 / 0.85})).congested_sites
+
+
+def test_made_from_hashes_the_links_and_the_transport_calibration(tmp_path: Path) -> None:
+    (tmp_path / "topology_links.csv").write_text("link_id,role,end_a,end_b\n")
+    (tmp_path / "transport_calibration.json").write_text("{}\n")
+    got = inj.made_from(tmp_path)
+    assert set(got) == {"topology_links_sha256", "transport_calibration_sha256"}
+    assert got["topology_links_sha256"] != got["transport_calibration_sha256"]

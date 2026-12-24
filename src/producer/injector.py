@@ -15,7 +15,8 @@ modeled KPIs are computed, latency after (see the config for the formula). A **t
 leaves without a path to the core (they lose their traffic) or reroutes (slower by the extra
 hops), from the topology's own routing (`topology.Index`; MODELED). Every fault records its
 **impact**: `isolated` (some cells lose service), `degraded` (cells affected, service kept) or
-`none` (no cell affected, e.g. a cut fully rerouted around).
+`none` (no visible service effect: e.g. a cut rerouted around, at most a reroute delay
+under `degraded_latency_min`).
 
 `write_ground_truth` saves the schedule to `data/processed/ground_truth/<split>-<seed>.parquet`
 (+ a `.meta.json` with its fingerprint) for `src/evaluation/` only (Rule 6). The injector also
@@ -49,7 +50,7 @@ from common.changes import ChangeEvent
 from common.domain import load_domain
 from common.domain.loader import FrozenModel, read_config, require_ordered
 from common.reports import FieldReport
-from producer import manifest, milan, reports, topology, transport_load
+from producer import integrity, manifest, milan, reports, topology, transport_load
 
 log = logging.getLogger("producer.injector")
 
@@ -187,19 +188,6 @@ def _roots(index: topology.Index, level: str) -> list[str]:
     if not roots:
         raise InjectorError(f"no {level} with cells in the topology to root a fault on")
     return roots
-
-
-def compound_pairs(index: topology.Index) -> list[tuple[str, str]]:
-    """Link pairs that together cut off a site neither cuts off alone (a compound fault's
-    candidates: e.g. a dual-homed site's two uplinks, two ring links, the core-uplink pair)."""
-    links = sorted(index.links)
-    alone = {k: set(index.isolated_by(frozenset({k}))) for k in links}
-    return [
-        (a, b)
-        for i, a in enumerate(links)
-        for b in links[i + 1 :]
-        if set(index.isolated_by(frozenset({a, b}))) - alone[a] - alone[b]
-    ]
 
 
 @dataclass(frozen=True)
@@ -389,7 +377,7 @@ def schedule(
     change = load_domain().entity("ChangeEvent")
     placed: list[InjectedFault] = []
     n_changes = 0
-    pairs = compound_pairs(index) if index.links else []
+    pairs = topology.compound_pairs(index) if index.links else []
     for day in splits.days(split):
         slots = milan.day_intervals(day)
         for _ in range(rng.randint(*cfg.faults_per_day)):
@@ -620,10 +608,27 @@ def _ground_truth_frame(faults: Sequence[InjectedFault]) -> pl.DataFrame:
     )
 
 
+def made_from(processed: Path) -> dict[str, str]:
+    """The hashes of the topology links and the MODELED transport calibration a schedule is
+    made with (milestone 10), for every report to record."""
+    return {
+        "topology_links_sha256": integrity.sha256_file(processed / topology.LINKS_FILE),
+        "transport_calibration_sha256": integrity.sha256_file(
+            processed / transport_load.CALIBRATION_FILE
+        ),
+    }
+
+
 def write_ground_truth(
-    faults: Sequence[InjectedFault], split: splits.Split, cfg: Config, processed: Path
+    faults: Sequence[InjectedFault],
+    split: splits.Split,
+    cfg: Config,
+    processed: Path,
+    *,
+    sources: dict[str, str],
 ) -> Path:
-    """Write the schedule for src/evaluation/ (Rule 6), with a sidecar of what made it."""
+    """Write the schedule for src/evaluation/ (Rule 6), with a sidecar of what made it:
+    `sources` are the input files' hashes (`made_from`)."""
     seed = cfg.seeds[split]
     path = ground_truth_path(processed, split, cfg)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -637,6 +642,7 @@ def write_ground_truth(
             "faults": len(faults),
             "fingerprint": fingerprint(faults),
             "config": cfg.model_dump(mode="json"),
+            "made_from": sources,
         },
     )
     return path
@@ -674,7 +680,7 @@ def main(argv: list[str] | None = None) -> int:
     except (InjectorError, FileNotFoundError, ValueError) as exc:  # ValueError: bad config
         log.error("%s", exc)
         return 1
-    path = write_ground_truth(faults, args.split, cfg, processed)
+    path = write_ground_truth(faults, args.split, cfg, processed, sources=made_from(processed))
     counts = dict(sorted(Counter(f.fault_type for f in faults).items()))
     impacts = dict(sorted(Counter(str(f.impact) for f in faults).items()))
     log.info(

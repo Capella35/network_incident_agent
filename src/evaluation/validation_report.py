@@ -18,6 +18,7 @@ Validation days only (Rule 7); the honest numbers come once, from the test weeks
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import logging
 import sys
 import tempfile
@@ -55,16 +56,22 @@ class Scored:
     snapshot: str  # data_prep.snapshot of the days scored
 
 
-def _refuse_stale(champion: tracking.Champion, now: promote.Numbers) -> None:
-    """ValueError if the champion was promoted on other days, ground truth, or data than
-    `now` was scored on (its numbers and threshold were judged on those)."""
+def _refuse_stale(champion: tracking.Champion, now: promote.Numbers, *, new_schedule: bool) -> str:
+    """The fault schedule the champion was promoted on. ValueError if it was promoted on other
+    days, ground truth, or data than `now` was scored on (its numbers and threshold were judged
+    on those); with `new_schedule`, the ground truth alone may differ (milestone 10: the
+    unchanged champion on the mesh's new schedule, which its report must say)."""
     registered = MlflowClient().get_model_version(tracking.MODEL, champion.version)
     gated = promote.Numbers.from_tags(registered.tags)
-    if gated.scored_on != now.scored_on:
+    expected = (
+        dataclasses.replace(gated, fault_schedule=now.fault_schedule) if new_schedule else gated
+    )
+    if expected.scored_on != now.scored_on:
         raise ValueError(
             f"{tracking.MODEL} v{champion.version} was promoted on {gated.scored_on}, the "
             f"validation data is now {now.scored_on}: promote again (make train, make promote)"
         )
+    return gated.fault_schedule
 
 
 @dataclass(frozen=True)
@@ -77,6 +84,7 @@ class ChampionScore:
     alarms: pl.DataFrame  # `detectors.alarms` at its tuned threshold
     result: metrics.Result  # with the provisional M2 grouping
     fault_schedule: str
+    promoted_schedule: str  # the fault schedule it was promoted on (another: `new_schedule`)
 
 
 @contextmanager
@@ -99,10 +107,11 @@ def require_packaged_with(champion: tracking.Champion, reference: features.Refer
 
 
 @contextmanager
-def champion_scored(data_dir: Path) -> Iterator[ChampionScore]:
+def champion_scored(data_dir: Path, *, new_schedule: bool = False) -> Iterator[ChampionScore]:
     """The champion scored on the validation weeks, while its loaded copy exists
     (`loaded_champion`). Raises ValueError if it was packaged with other features than the
-    current ones, or promoted on other validation data (`_refuse_stale`)."""
+    current ones, or promoted on other validation data (`_refuse_stale`; `new_schedule`: but
+    for the fault schedule)."""
     with loaded_champion() as champion:
         version = champion.version
         v = tune.load_validation(data_dir)
@@ -114,8 +123,10 @@ def champion_scored(data_dir: Path) -> Iterator[ChampionScore]:
             snapshot=v.snapshot,
             grouping=metrics.PROVISIONAL_GROUPING,
         )
-        _refuse_stale(champion, now)
-        result = ChampionScore(version, v, scored.alarms, scored.result, scored.fault_schedule)
+        promoted = _refuse_stale(champion, now, new_schedule=new_schedule)
+        result = ChampionScore(
+            version, v, scored.alarms, scored.result, scored.fault_schedule, promoted
+        )
         del champion, scored  # the model and the scored frame: not held while the caller works
         yield result
 

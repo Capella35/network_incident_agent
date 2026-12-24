@@ -151,6 +151,9 @@ INDEX = topology.Index(
     ]
 )
 
+# What a ground-truth sidecar records the schedule was made from (`injector.made_from`).
+SOURCES = {"topology_links_sha256": "a" * 64, "transport_calibration_sha256": "b" * 64}
+
 ALARM_AT = datetime(2013, 12, 2, 8, 30, tzinfo=UTC)  # a validation-day interval
 
 

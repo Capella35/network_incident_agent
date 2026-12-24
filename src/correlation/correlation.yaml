@@ -1,6 +1,9 @@
 # Alarm correlator settings (src/correlation/config.py; specs/milestones/milestone-3.md).
 # Tuned in Milestone 3 Step 6 on the validation weeks only (Rule 7; make tune-correlation, MLflow
 # runs 9e6ec630 and f260495b; DECISIONS.md 2026-11-29, M3 Step 6). Validation numbers: optimistic.
+# Re-tuned in Milestone 10 Step 4 on the mesh's validation schedule (grouping by transport
+# segment; MLflow run 9d48cc63): window 6 still best (root #1 71.4%; 9 to 18 cut splits but add
+# merges and lower root #1); settle 6, 18 and 36 give the same incidents. Values unchanged.
 version: 1
 # An alarm joins an open incident under the same aggregation node if that incident's last alarm
 # is at most this many 10-minute intervals earlier. 6 (one hour) beat 1, 2, 3, 9, 12, 18: splits

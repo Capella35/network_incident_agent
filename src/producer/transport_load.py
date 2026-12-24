@@ -215,7 +215,7 @@ def run(data_dir: Path) -> dict[str, Any]:
     frame = pl.concat([pl.read_parquet(p) for p in days.values()])
     calib = calibrate(days, frame, index, params)
     calib["inputs_sha256"] = {d.isoformat(): integrity.sha256_file(p) for d, p in days.items()}
-    calib["topology_links_sha256"] = integrity.sha256_file(processed / "topology_links.csv")
+    calib["topology_links_sha256"] = integrity.sha256_file(processed / topology.LINKS_FILE)
     out = processed / CALIBRATION_FILE
     out.write_text(json.dumps(calib, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     log.info(

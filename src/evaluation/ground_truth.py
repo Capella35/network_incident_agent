@@ -31,6 +31,8 @@ class Fault:
     end: datetime  # exclusive
     root_node: str
     root_level: str  # the root node's topology entity type
+    impact: injector.Impact  # milestone 10: what the fault did (isolated, degraded, none)
+    second_root: str | None  # a compound fault's second link (milestone 10)
 
 
 @dataclass(frozen=True)
@@ -54,11 +56,29 @@ def fingerprint(data_dir: Path, split: splits.Split) -> str:
     return str(json.loads(meta.read_text(encoding="utf-8"))["fingerprint"])
 
 
+def made_from(data_dir: Path, split: splits.Split) -> dict[str, str]:
+    """The hashes of the files the split's schedule was made from (`injector.made_from`):
+    what every M10 report records next to the schedule's fingerprint."""
+    meta = _path(data_dir, split).with_suffix(".meta.json")
+    sources: dict[str, str] = json.loads(meta.read_text(encoding="utf-8"))["made_from"]
+    return sources
+
+
 def read(data_dir: Path, split: splits.Split) -> GroundTruth:
     """The split's faults, sorted by onset. FileNotFoundError if `make inject` has not run."""
     path = _path(data_dir, split)
     meta = json.loads(path.with_suffix(".meta.json").read_text(encoding="utf-8"))
-    columns = ["fault_id", "fault_type", "cells", "onset", "end", "root_node", "root_level"]
+    columns = [
+        "fault_id",
+        "fault_type",
+        "cells",
+        "onset",
+        "end",
+        "root_node",
+        "root_level",
+        "impact",
+        "second_root",
+    ]
     frame = pl.read_parquet(path, columns=columns)
     faults = tuple(
         Fault(
@@ -69,6 +89,8 @@ def read(data_dir: Path, split: splits.Split) -> GroundTruth:
             r["end"],
             r["root_node"],
             r["root_level"],
+            injector.Impact(r["impact"]),
+            r["second_root"],
         )
         for r in frame.sort("onset", "fault_id").iter_rows(named=True)
     )

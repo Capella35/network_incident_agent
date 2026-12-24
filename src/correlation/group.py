@@ -1,11 +1,19 @@
 """Grouping detector alarms into incidents (milestone 3, step 2; specs/04-correlation.md).
 
-Alarms of one replay run and detector version, on cells under the same aggregation node of the
+Alarms of one replay run and detector version, in the same **transport segment** of the
 SYNTHETIC topology, chain into one incident while each is at most `window` intervals after the
-incident's last alarm; a longer gap opens a new incident. An incident is settled once the data
-time correlation has reached (`until`) is more than `settle` intervals past its last alarm; with
-`settle >= window` (checked at load) no alarm *after* `until` could join it. Settling is the
-correlator's state, not the human lifecycle (`specs/07-human-gate.md`, M4).
+incident's last alarm; a longer gap opens a new incident. An alarm's segment (milestone 10) is
+the aggregation nodes its site's uplinks reach (its own, and a backup's); it joins every open
+incident holding one of those nodes, and incidents it joins become one: through a backup, one
+failure can make sites under two aggregation nodes alarm together. Ring neighbours alone do not
+join (they merged unrelated faults and split none; DECISIONS.md 2026-12-24): `make topology`
+refuses a topology where a failure's sites would not join (`topology.split_failures`). Without
+transport links this is the aggregation node, as in milestone 3.
+
+An incident is settled once the data time correlation has reached (`until`) is more than
+`settle` intervals past its last alarm; with `settle >= window` (checked at load) no alarm
+*after* `until` could join it. Settling is the correlator's state, not the human lifecycle
+(`specs/07-human-gate.md`, M4).
 
 Incidents open only from detector output (Rule 6). One call's result depends only on the set of
 alarms it is given, not their order or repeats (Kafka is at-least-once). IDs and membership are
@@ -37,7 +45,7 @@ class Incident:
 
     incident_id: str
     replay_run_id: str
-    aggregation_node: str
+    aggregation_nodes: tuple[str, ...]  # sorted: those of its cells' sites
     alarm_ids: tuple[str, ...]  # in (interval, alarm ID) order
     affected_cells: tuple[str, ...]  # sorted, each once
     opened_at: datetime  # the first alarm's interval
@@ -47,11 +55,18 @@ class Incident:
     correlator_version: str
 
 
-@dataclass(frozen=True)
-class _Key:
+@dataclass
+class _Chain:
     run: str
     detector: str
-    aggregation_node: str
+    nodes: set[str]  # the segment so far: every aggregation node its alarms' uplinks reach
+    alarms: list[AlarmMessage]
+
+    def takes(self, alarm: AlarmMessage, reach: tuple[str, ...]) -> bool:
+        return (self.run, self.detector) == (
+            alarm.replay_run_id,
+            alarm.detector_version,
+        ) and not self.nodes.isdisjoint(reach)
 
 
 def incident_id(run: str, first_alarm_id: str, version: str) -> str:
@@ -74,43 +89,56 @@ def group(
     if ordered and until < ordered[-1].interval_start:
         raise ValueError(f"until {until} is before the last alarm ({ordered[-1].interval_start})")
     window = settings.window * INTERVAL
-    chains: list[tuple[_Key, list[AlarmMessage]]] = []
-    open_chain: dict[_Key, list[AlarmMessage]] = {}
+    chains: list[_Chain] = []  # in the order they opened
+    live: list[_Chain] = []  # those whose last alarm is at most `window` ago
     for alarm in ordered:
-        key = _Key(alarm.replay_run_id, alarm.detector_version, _aggregation_node(alarm, index))
-        chain = open_chain.get(key)
-        if chain is None or alarm.interval_start - chain[-1].interval_start > window:
-            chain = open_chain[key] = []
-            chains.append((key, chain))
-        chain.append(alarm)
+        live = [c for c in live if alarm.interval_start - c.alarms[-1].interval_start <= window]
+        reach = _uplink_nodes(alarm, index)
+        joined = [c for c in live if c.takes(alarm, reach)]
+        if not joined:
+            chain = _Chain(alarm.replay_run_id, alarm.detector_version, set(), [])
+            chains.append(chain)
+            live.append(chain)
+        else:
+            chain, *rest = joined  # the one opened first keeps the others' alarms
+            for other in rest:
+                chain.nodes |= other.nodes
+                chain.alarms = sorted(
+                    chain.alarms + other.alarms, key=lambda a: (a.interval_start, a.alarm_id)
+                )
+                chains.remove(other)
+                live.remove(other)
+        chain.nodes.update(reach)
+        chain.alarms.append(alarm)
     version = correlator_version(settings)
     settle = settings.settle * INTERVAL
     return [
-        _incident(key, chain, version, settled=until - chain[-1].interval_start > settle)
-        for key, chain in chains
+        _incident(c, index, version, settled=until - c.alarms[-1].interval_start > settle)
+        for c in sorted(chains, key=lambda c: (c.alarms[0].interval_start, c.alarms[0].alarm_id))
     ]
 
 
-def _aggregation_node(alarm: AlarmMessage, index: Index) -> str:
+def _uplink_nodes(alarm: AlarmMessage, index: Index) -> tuple[str, ...]:
     # The cell must hang off the alarm's site, or the incident would claim a cell under
     # another aggregation node.
     if alarm.cell_id not in index.nodes or index.parent(alarm.cell_id) != alarm.site_id:
         raise ValueError(
             f"alarm {alarm.alarm_id}: {alarm.cell_id} is not a cell of {alarm.site_id}"
         )
-    return index.aggregation_node(alarm.site_id)
+    return index.uplink_nodes(alarm.site_id)
 
 
-def _incident(key: _Key, chain: list[AlarmMessage], version: str, *, settled: bool) -> Incident:
+def _incident(chain: _Chain, index: Index, version: str, *, settled: bool) -> Incident:
+    alarms = chain.alarms
     return Incident(
-        incident_id=incident_id(key.run, chain[0].alarm_id, version),
-        replay_run_id=key.run,
-        aggregation_node=key.aggregation_node,
-        alarm_ids=tuple(a.alarm_id for a in chain),
-        affected_cells=tuple(sorted({a.cell_id for a in chain})),
-        opened_at=chain[0].interval_start,
-        updated_at=chain[-1].interval_start,
+        incident_id=incident_id(chain.run, alarms[0].alarm_id, version),
+        replay_run_id=chain.run,
+        aggregation_nodes=tuple(sorted({index.aggregation_node(a.site_id) for a in alarms})),
+        alarm_ids=tuple(a.alarm_id for a in alarms),
+        affected_cells=tuple(sorted({a.cell_id for a in alarms})),
+        opened_at=alarms[0].interval_start,
+        updated_at=alarms[-1].interval_start,
         settled=settled,
-        detector_model_version=key.detector,
+        detector_model_version=chain.detector,
         correlator_version=version,
     )

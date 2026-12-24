@@ -320,3 +320,33 @@ def test_route_refuses_unknown_elements_and_a_tree_without_links() -> None:
 def test_index_rejects_a_bad_link(bad: topology.Link, match: str) -> None:
     with pytest.raises(ValueError, match=match):
         topology.Index(MESH.nodes.values(), [*MESH.links.values(), bad])
+
+
+def test_uplink_nodes() -> None:
+    assert MESH.uplink_nodes("SITE-2") == ("AGG-1", "AGG-2")  # own first, then the backup's
+    assert MESH.uplink_nodes("SITE-1") == ("AGG-1",)
+    assert INDEX.uplink_nodes("SITE-2") == ("AGG-1",)  # no links: the tree's aggregation node
+
+
+def test_a_failure_whose_sites_share_no_uplink_node_is_a_split_failure() -> None:
+    # SITE-4 (AGG-3, no backup) reaches the core through AGG-1, and nothing joins AGG-3 to
+    # AGG-1 or AGG-2: AGG-1 down or its core uplink cut reroutes SITE-4 apart from AGG-1's
+    # sites, and both core uplinks cut isolate it apart from them; the correlator would open
+    # two incidents for each
+    assert topology.split_failures(MESH) == [
+        frozenset({"AGG-1"}),
+        frozenset({"LNK-9"}),
+        frozenset({"LNK-9", "LNK-10"}),
+    ]
+
+
+def test_the_generated_topology_has_no_split_failure(topo: topology.Topology) -> None:
+    assert topology.split_failures(topology.Index(topo.nodes, topo.links)) == []
+
+
+def test_build_refuses_a_topology_with_a_split_failure(
+    squares: dict[int, grid.Square], subset: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(topology, "split_failures", lambda _i: [frozenset({"LNK-1", "LNK-2"})])
+    with pytest.raises(ValueError, match=r"1 failure\(s\) would split.*LNK-1"):
+        topology.build(squares, subset, topology.load_config())

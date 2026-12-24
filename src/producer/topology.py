@@ -106,6 +106,9 @@ class Topology:
         return [n for n in self.nodes if n.node_type == node_type]
 
 
+LINKS_FILE = "topology_links.csv"  # milestone 10
+
+
 def _roles() -> tuple[str, str, str, str]:
     """The link roles in `entities.yaml` order: main, backup, ring, core uplink."""
     main, backup, ring, core_uplink = load_domain().link_roles
@@ -216,8 +219,17 @@ def build(
         if n.parent_id is not None
     )
     links = _links(nodes, cfg, lat0)
-    Index(nodes, links)  # the links pass the same checks as on load (ValueError)
+    _check_segments(Index(nodes, links))  # and the links pass the load checks (ValueError)
     return Topology(nodes=tuple(nodes), edges=edges, links=links)
+
+
+def _check_segments(index: Index) -> None:
+    """ValueError if one failure would split into two incidents (`split_failures`)."""
+    if split := split_failures(index):
+        raise ValueError(
+            f"{len(split)} failure(s) would split into two incidents (no shared uplink node "
+            f"joins their sites), e.g. {sorted(split[0])}: change dual_homed_share or the seed"
+        )
 
 
 def _links(nodes: list[Node], cfg: TopologyConfig, lat0: float) -> tuple[Link, ...]:
@@ -275,7 +287,7 @@ def write(topo: Topology, out_dir: Path, meta: dict[str, Any]) -> dict[str, str]
     """Write nodes/edges CSVs and a metadata file; returns output SHA-256s."""
     out_dir.mkdir(parents=True, exist_ok=True)
     nodes_path, edges_path = out_dir / "topology_nodes.csv", out_dir / "topology_edges.csv"
-    links_path = out_dir / "topology_links.csv"
+    links_path = out_dir / LINKS_FILE
     with nodes_path.open("w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh, lineterminator="\n")
         w.writerow(NODE_COLUMNS)
@@ -447,6 +459,13 @@ class Index:
             raise ValueError(f"{site_id} is not a site in the topology (rebuilt?)")
         return node.parent_id
 
+    def uplink_nodes(self, site_id: str) -> tuple[str, ...]:
+        """The aggregation nodes a site's uplinks reach, its own first (milestone 10: a site's
+        place in the transport segment). Without links, its aggregation node only."""
+        own = self.aggregation_node(site_id)
+        far = sorted({k.end_b for k in self._uplinks.get(site_id, ())} - {own})
+        return (own, *far)
+
     def cells_under(self, node_id: str) -> tuple[str, ...]:
         """The cells at or below a node, sorted."""
         if self.nodes[node_id].node_type == self.cell_type:
@@ -472,9 +491,52 @@ class Index:
         }
 
 
+def compound_pairs(index: Index) -> list[tuple[str, str]]:
+    """Link pairs that together cut off a site neither cuts off alone (a compound fault's
+    candidates: e.g. a dual-homed site's two uplinks, two ring links, the core-uplink pair)."""
+    links = sorted(index.links)
+    alone = {k: set(index.isolated_by(frozenset({k}))) for k in links}
+    return [
+        (a, b)
+        for i, a in enumerate(links)
+        for b in links[i + 1 :]
+        if set(index.isolated_by(frozenset({a, b}))) - alone[a] - alone[b]
+    ]
+
+
+def split_failures(index: Index) -> list[frozenset[str]]:
+    """Failures (one aggregation node, one link, or a `compound_pairs` pair: what one fault
+    can fail) whose isolated and rerouted sites are not all joined through the aggregation nodes
+    their uplinks reach. The correlator groups alarms by exactly that (`correlation.group`,
+    milestone 10), so it would split such a failure into two incidents; `make topology` refuses
+    a topology with one."""
+    failures = [frozenset({n}) for n in index.of_type(load_domain().topology_types()[1].name)]
+    failures += [frozenset({k}) for k in sorted(index.links)]
+    failures += [frozenset(pair) for pair in compound_pairs(index)]
+    return [
+        f for f in failures if _parts(index, {*index.isolated_by(f), *index.rerouted_by(f)}) > 1
+    ]
+
+
+def _parts(index: Index, sites: set[str]) -> int:
+    """How many groups `sites` form when sites reaching a common aggregation node join."""
+    root: dict[str, str] = {}
+
+    def find(n: str) -> str:
+        while root.setdefault(n, n) != n:
+            n = root[n]
+        return n
+
+    for s in sites:
+        own, *far = index.uplink_nodes(s)
+        for n in far:
+            root[find(n)] = find(own)
+    return len({find(index.uplink_nodes(s)[0]) for s in sites})
+
+
 def load_index(processed: Path) -> Index:
     """The written topology with its transport links (milestone 10)."""
-    nodes_csv, links_csv = processed / "topology_nodes.csv", processed / "topology_links.csv"
+    nodes_csv, links_csv = processed / "topology_nodes.csv", processed / LINKS_FILE
     if not nodes_csv.exists():
         raise FileNotFoundError(f"{nodes_csv} missing: run `make data` first")
     if not links_csv.exists():

@@ -17,6 +17,7 @@ from common.domain import load_domain
 from common.reports import FieldReport
 from evaluation import correlation_report, ground_truth, labels
 from evaluation.ground_truth import Fault
+from producer.injector import Impact
 from streaming import offline
 from tests.correlation.conftest import alarm, alarms, each, inputs, t
 from tests.evaluation.conftest import correlated, fault
@@ -108,7 +109,15 @@ def fake_pipeline(monkeypatch: pytest.MonkeyPatch, *, scored_schedule: str = SCH
     context = correlation_report.Context(inputs(OUTAGE_EVIDENCE), (report,), SCHEDULE)
     monkeypatch.setattr(labels.correlation_report, "context_for", lambda *_a, **_k: context)
     truth_fault = Fault(
-        "F1", "site_power", ("CELL-1-1", "CELL-1-2"), t(0), t(2), "SITE-1", INDEX.site_type
+        "F1",
+        "site_power",
+        ("CELL-1-1", "CELL-1-2"),
+        t(0),
+        t(2),
+        "SITE-1",
+        INDEX.site_type,
+        Impact.ISOLATED,
+        None,
     )
     truth = ground_truth.GroundTruth((truth_fault,), SCHEDULE)
     monkeypatch.setattr(labels.ground_truth, "read", lambda *_a: truth)
