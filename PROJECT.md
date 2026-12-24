@@ -97,6 +97,7 @@ Stretch (outside the estimate):
 7. **Kubernetes** — the Compose stack redeployed on a local cluster.
 8. **Live feed** — one genuinely live public API as an extra, display-only Kafka topic (never used for training or scoring).
 9. **IoT fleet view** — a customer-side view of connected devices that separates network-side causes from device-side causes.
+10. **Meshed transport topology** — dual-homed sites, an aggregation ring and link faults; root ranking by reachability over backup paths (SYNTHETIC/MODELED; validation weeks only).
 
 ## Definition of done — v1
 
@@ -148,6 +149,7 @@ Moved to `specs/00-overview.md` → Definition of done (2026-11-22). Changing a 
 | 2026-12-06 | **Ops agent on OpenAI `gpt-6-luna`, prepaid credit (M5 Step D; the user).** Rule 10 / C1 read "no open-ended billing" (OpenAI prepaid credit with auto-recharge off). The agent eval: **85.7% on `gpt-6-luna`** (bar ≥ 80% met, ≈ $0.02 a run). Details: `DECISIONS.md`. |
 | 2026-12-07 | **Repo license: MIT (the user).** Code and docs only; the Milan data stays ODbL 1.0 and is never redistributed. |
 | 2026-12-07 | **v1 closed (the user).** Step 5's deliverable is not added to the repo; Milestone 6 closes with Steps 0–4 delivered and the test-week numbers final. |
+| 2026-12-23 | **Milestone 10 (meshed transport topology, stretch) confirmed by the user; bars fixed before any code (Rule 5).** A `Link` layer beside the unchanged tree (every ID kept); about 50% of sites dual-homed (a modeling choice), all aggregation nodes in a ring, 2 of them uplinked to the one core; new fault type `link_cut`; ground truth records each fault's impact and every result prints impact and no-impact faults separately; reroutes add MODELED load and can congest the ring and core uplinks; validation weeks only, the v1 numbers kept as the tree results (`0b18b60`) and not comparable with the mesh numbers. Agent LLM calls also traced to a local Phoenix. Bars: `specs/00-overview.md` → Definition of done — Milestone 10. |
 
 ## Still open
 
