@@ -133,3 +133,4 @@ def test_field_reports_are_read_for_their_run(writer_conn: psycopg.Connection[An
 def test_the_topology_loads_from_postgres(writer_conn: psycopg.Connection[Any]) -> None:
     index = svc.load_index(writer_conn)
     assert index.of_type(index.cell_type)  # `make db-topology` ran
+    assert index.links  # milestone 10: the mesh, not the tree
