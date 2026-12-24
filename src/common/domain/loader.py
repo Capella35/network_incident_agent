@@ -293,9 +293,11 @@ class Domain(FrozenModel):
         return self
 
     def _check_faults(self, team_codes: set[str]) -> None:
-        topology = {e.name for e in self.topology_types()}
+        # A fault is rooted at a topology node or (milestone 10) at a transport link.
+        rootable = {e.name for e in self.topology_types()}
+        rootable |= {e.name for e in self.entities.values() if e.transport}
         for f in self.faults.values():
-            if unknown := set(f.root_levels) - topology:
+            if unknown := set(f.root_levels) - rootable:
                 raise ValueError(f"fault {f.name!r}: root levels not in the topology {unknown}")
             if f.team is not None and f.team not in team_codes:
                 raise ValueError(f"fault {f.name!r}: unknown team {f.team!r}")

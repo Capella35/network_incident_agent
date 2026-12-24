@@ -37,6 +37,10 @@ families:
         - "data is very slow across several neighbourhoods"
         - "apps time out all over the district"
         - "pages crawl in a wide area, calls still connect"
+      link_cut:
+        - "the phones here went dead though the street lights are on"
+        - "no data and no calls at our street since a few minutes ago"
+        - "the mast is up and lit, but nothing gets through"
       congestion:
         - "the network is jammed whenever it gets busy"
         - "calls drop at the evening rush"
@@ -68,6 +72,10 @@ families:
         - "a big part of town has sluggish internet"
         - "video will not load anywhere nearby"
         - "browsing is painfully slow over many streets"
+      link_cut:
+        - "our corner lost mobile service while the shops still have electricity"
+        - "the tower looks normal yet nobody can get a signal through"
+        - "service vanished at once for this part of town, nothing else is wrong"
       congestion:
         - "too many people, the line keeps dropping"
         - "speeds fall apart at peak hours"
@@ -99,6 +107,10 @@ families:
         - "a whole region has terrible throughput"
         - "downloads stall across a wide stretch of the city"
         - "everything online is slow for miles"
+      link_cut:
+        - "everything mobile stopped here, the building has electricity as usual"
+        - "the antenna seems fine but no traffic passes at all"
+        - "a whole stretch of the avenue has no network, the wifi at home works"
       congestion:
         - "the network buckles under the crowd"
         - "busy times make the phone unusable"

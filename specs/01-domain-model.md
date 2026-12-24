@@ -60,7 +60,7 @@ Core ──parent_of──► AggregationNode ──parent_of──► Site ─�
 | `ring` | AggregationNode, AggregationNode | the aggregation ring |
 | `core_uplink` | AggregationNode, Core | an aggregation node's uplink to the core |
 
-A cell is never a link end (it hangs off its site's equipment). The loader rejects a role whose end is a cell, an unknown type, or a type without a `connects` relation; `Domain.check_link(role, a, b)` rejects a link whose end ID has no node type, is a cell, has the wrong type for the role, or joins a node to itself. A site carries traffic while some path from it to the core has no failed node or link. The `link_cut` fault type is added with the injector (Milestone 10 Step 3).
+A cell is never a link end (it hangs off its site's equipment). The loader rejects a role whose end is a cell, an unknown type, or a type without a `connects` relation; `Domain.check_link(role, a, b)` rejects a link whose end ID has no node type, is a cell, has the wrong type for the role, or joins a node to itself. A site carries traffic while some path from it to the core has no failed node or link. The `link_cut` fault type is rooted at a link (section 4; Milestone 10 Step 3).
 
 **Naming:** where it fits, names follow telecom conventions (3GPP network resource models, TM Forum information framework) so the model reads naturally to a carrier. These standards are borrowed for naming only, not implemented.
 
@@ -87,6 +87,7 @@ Each fault type has a **signature**: a set of predicates over the topology and K
 | `cell_outage` | Cell | traffic < 5% of baseline on one cell; sibling cells at the same site within normal range | minor | RAN |
 | `site_power` | Site | ≥ 90% of a site's cells drop to < 5% of baseline within 1 interval of each other | major | Field Ops |
 | `backhaul` | AggregationNode | ≥ 70% of sites under one aggregation node alarm within 2 intervals; sites under other aggregation nodes normal | critical | Transport |
+| `link_cut` (Milestone 10) | Link (one, or two at once: a compound fault) | *placeholder until M10 Step 5:* ≥ 70% of the sites the cut leaves without a path alarm within 2 intervals (Step 5 moves `link_cut` and `backhaul` to a reachability predicate) | major (fixed: severity cannot depend on how many sites lose service, which is ground truth, Rule 6) | Transport |
 | `congestion` | Cell / Site | `load_ratio` > 0.9 and `latency_ms` or `drop_rate` above baseline; traffic *not* dropping | minor–major | RAN Capacity |
 | `config_push` | Site(s) | gradual degradation (slope over ≥ 3 intervals) starting within 2 intervals after a ChangeEvent on the same site(s); the first alarm may come up to 36 intervals after the change (a gradual fault alarms partway down) | major | Core/Config |
 | `no_fault` | — | none of the above hold (e.g., holiday traffic patterns) | — | — |
@@ -94,7 +95,7 @@ Each fault type has a **signature**: a set of predicates over the topology and K
 **Consistency constraints** (checked in code on every incident and every agent answer):
 - The fault type's root level must match the root node's level (e.g., `backhaul` ⇒ root is an AggregationNode).
 - Severity and team must match the fault type's rule.
-- Every affected cell must be a descendant of the root node.
+- Every affected cell must be a descendant of the root node (for a node root; a link root's affected cells are the sites its cut leaves without a path, from `topology.Index`, Milestone 10).
 - `config_push` requires a ChangeEvent on an affected site before onset.
 
 ## 5. How the components use it

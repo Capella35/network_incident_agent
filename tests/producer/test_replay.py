@@ -88,6 +88,8 @@ def data_dir(tmp_path: Path, calib: dict[str, Any]) -> Path:
         w.writerow(["SITE-1", "Site", "AGG-1", 45.46, 9.19, ""])
         for sq, cell in CELLS.items():
             w.writerow([cell, "Cell", "SITE-1", 45.46, 9.19, sq])
+    with (processed / "topology_links.csv").open("w", newline="", encoding="utf-8") as fh:
+        csv.writer(fh).writerow(topology.LINK_COLUMNS)  # no transport links: nothing is routed
     (processed / kpi_model.CALIBRATION_FILE).write_text(json.dumps(calib), encoding="utf-8")
     # squares inserted in reverse so the replay has to sort them; one gap row
     frame = traffic(DAY, {3: [5.0] * 4, 2: [6.0] * 4, 1: [7.0] * 4}, gaps={(2, 1)})
@@ -118,6 +120,7 @@ def test_injector_errors_reach_callers_as_replay_errors(
     def fail(*_a: object, **_k: object) -> None:
         raise replay.injector.InjectorError("schedule drifted: re-run make inject")
 
+    monkeypatch.setattr(replay.injector, "split_loads", lambda *_a, **_k: None)
     monkeypatch.setattr(replay.injector, "for_days", fail)
     with pytest.raises(replay.ReplayError, match="re-run make inject"):
         replay.telemetry_for(data_dir, [DAY], inject=True)

@@ -13,8 +13,8 @@ from common.changes import ChangeEvent
 from common.domain import load_domain
 from producer import grid, kpi_model, milan, replay, reports, topology
 from producer import injector as inj
+from tests.producer.conftest import flat_loads, small_index, write_grid
 from tests.producer.conftest import node as _node
-from tests.producer.conftest import write_grid
 from tests.producer.test_kpi_model import traffic
 
 VAL = splits.Split.VALIDATION
@@ -32,6 +32,9 @@ def cfg() -> inj.Config:
 
 
 CELL_SQUARES = {f"CELL-{s}-{k}": 3 * (s - 1) + k for s in (1, 2, 3) for k in (1, 2, 3)}
+INDEX = small_index()
+CFG = inj.load_config()
+FLAT = flat_loads()  # no element ever congested
 
 # SITE-1 loses power for 3 intervals from interval 10 (variants via dataclasses.replace)
 SITE_POWER = inj.InjectedFault(
@@ -46,6 +49,8 @@ SITE_POWER = inj.InjectedFault(
     traffic_factor=0.0,
     latency_factor=1.0,
     ramp=1,
+    impact=inj.Impact.ISOLATED,
+    noticed_cells=("CELL-1-1", "CELL-1-2", "CELL-1-3"),
 )
 
 
@@ -100,10 +105,10 @@ def test_index_loads_a_generated_topology(tmp_path: Path) -> None:
 def test_schedule_is_deterministic_and_seed_dependent(
     index: topology.Index, cfg: inj.Config
 ) -> None:
-    a, b = inj.schedule(VAL, index, cfg), inj.schedule(VAL, index, cfg)
+    a, b = inj.schedule(VAL, index, cfg, loads=FLAT), inj.schedule(VAL, index, cfg, loads=FLAT)
     assert a == b and a and inj.fingerprint(a) == inj.fingerprint(b)
     other = cfg.model_copy(update={"seeds": {**cfg.seeds, VAL: cfg.seeds[VAL] + 1}})
-    assert inj.fingerprint(inj.schedule(VAL, index, other)) != inj.fingerprint(a)
+    assert inj.fingerprint(inj.schedule(VAL, index, other, loads=FLAT)) != inj.fingerprint(a)
 
 
 def test_schedule_respects_domain_config_and_calendar(
@@ -111,11 +116,16 @@ def test_schedule_respects_domain_config_and_calendar(
 ) -> None:
     domain = load_domain()
     split_slots = {t for d in splits.days(VAL) for t in milan.day_intervals(d)}
-    faults = inj.schedule(VAL, index, cfg)
+    faults = inj.schedule(VAL, index, cfg, loads=FLAT)
     for f in faults:
         spec, params = domain.fault(f.fault_type), cfg.types[f.fault_type]
         assert f.root_level in spec.root_levels and f.severity in spec.severities
-        assert f.cells == index.cells_under(f.root_node)
+        if params.transport:
+            failed = frozenset({f.root_node} | ({f.second_root} if f.second_root else set()))
+            assert f.isolated_sites == index.isolated_by(failed)
+            assert f.rerouted_sites == index.rerouted_by(failed)
+        else:
+            assert f.cells == index.cells_under(f.root_node) and f.second_root is None
         assert params.duration[0] <= f.duration <= params.duration[1]
         assert params.traffic_factor[0] <= f.traffic_factor <= params.traffic_factor[1]
         assert params.latency_factor[0] <= f.latency_factor <= params.latency_factor[1]
@@ -128,14 +138,14 @@ def test_schedule_respects_domain_config_and_calendar(
 
 def test_test_split_only_for_the_final_evaluation(index: topology.Index, cfg: inj.Config) -> None:
     with pytest.raises(inj.InjectorError, match="final numbers"):
-        inj.schedule(splits.Split.TEST, index, cfg)
-    assert inj.schedule(splits.Split.TEST, index, cfg, final_eval=True)
+        inj.schedule(splits.Split.TEST, index, cfg, loads=FLAT)
+    assert inj.schedule(splits.Split.TEST, index, cfg, loads=FLAT, final_eval=True)
 
 
 def test_change_events_precede_config_pushes_and_include_decoys(
     index: topology.Index, cfg: inj.Config
 ) -> None:
-    faults = inj.schedule(VAL, index, cfg)
+    faults = inj.schedule(VAL, index, cfg, loads=FLAT)
     events = inj.change_events(faults, index, cfg, VAL)
     pattern = load_domain().entity("ChangeEvent")
     assert all(pattern.matches(e.change_id) for e in events)
@@ -155,8 +165,8 @@ def test_for_days_keeps_exactly_the_faults_touching_the_days(
 ) -> None:
     days = splits.days(VAL)[2:4]
     report_cfg = reports.load_config()
-    got = inj.for_days(VAL, days, index, cfg, report_cfg=report_cfg)
-    whole = inj.schedule(VAL, index, cfg)
+    got = inj.for_days(VAL, days, index, cfg, loads=FLAT, report_cfg=report_cfg)
+    whole = inj.schedule(VAL, index, cfg, loads=FLAT)
     start, end = milan.day_intervals(days[0])[0], milan.day_intervals(days[-1])[-1]
     assert got.faults and got.fingerprint == inj.fingerprint(whole)
     for f in whole:  # kept iff one of its intervals lies inside [start, end]
@@ -187,14 +197,14 @@ def test_faults_only_rooted_where_there_are_cells(index: topology.Index) -> None
 
 
 def test_cell_without_a_square_is_a_clear_error() -> None:
-    with pytest.raises(inj.InjectorError, match="CELL-1-2 has no Milan square"):
-        inj.effects([SITE_POWER], {"CELL-1-1": 1})
+    with pytest.raises(inj.InjectorError, match="CELL-1-1 has no Milan square"):
+        inj.effects([SITE_POWER], small_index(squares=False), FLAT, CFG)
 
 
 def test_replayed_schedule_must_match_its_ground_truth(
     tmp_path: Path, index: topology.Index, cfg: inj.Config, caplog: pytest.LogCaptureFixture
 ) -> None:
-    faults = inj.schedule(VAL, index, cfg)
+    faults = inj.schedule(VAL, index, cfg, loads=FLAT)
     fp = inj.fingerprint(faults)
     inj.check_schedule(tmp_path, VAL, cfg, fp)  # none written yet: a warning only
     assert "no ground truth" in caplog.text
@@ -223,7 +233,7 @@ def _apply(frame: pl.DataFrame, faults: list[inj.InjectedFault]) -> pl.DataFrame
     def model(d: pl.DataFrame) -> pl.DataFrame:
         return d.with_columns(pl.lit(20.0).alias("latency_ms"))
 
-    return inj.inject(frame, inj.effects(faults, CELL_SQUARES), model)
+    return inj.inject(frame, inj.effects(faults, INDEX, FLAT, CFG), model)
 
 
 def test_effects_land_only_on_the_faulted_cells_and_window() -> None:
@@ -237,14 +247,14 @@ def test_effects_land_only_on_the_faulted_cells_and_window() -> None:
 
 def test_ramp_reaches_full_effect_gradually() -> None:
     f = replace(SITE_POWER, cells=("CELL-1-1",), traffic_factor=0.5, latency_factor=2.0)
-    fx = inj.effects([replace(f, duration=4, ramp=3)], CELL_SQUARES).sort("interval_start")
+    fx = inj.effects([replace(f, duration=4, ramp=3)], INDEX, FLAT, CFG).sort("interval_start")
     assert fx["traffic_mult"].to_list() == pytest.approx([1 - 0.5 / 3, 1 - 1 / 3, 0.5, 0.5])
     assert fx["latency_mult"].to_list() == pytest.approx([1 + 1 / 3, 1 + 2 / 3, 2.0, 2.0])
 
 
 def test_overlapping_effects_multiply() -> None:
     a = replace(SITE_POWER, cells=("CELL-1-1",), traffic_factor=0.5)
-    fx = inj.effects([a, replace(a, fault_id="f-1")], CELL_SQUARES)
+    fx = inj.effects([a, replace(a, fault_id="f-1")], INDEX, FLAT, CFG)
     assert fx["traffic_mult"].to_list() == pytest.approx([0.25] * 3)
 
 
@@ -260,7 +270,7 @@ def test_replay_scales_traffic_before_and_latency_after_the_kpi_model() -> None:
     sites = {c: c.rsplit("-", 1)[0].replace("CELL", "SITE") for c in CELL_SQUARES}
     calib = {"capacity": dict.fromkeys(CELL_SQUARES, 100.0)}  # fixed capacity, no fitting
     f = replace(SITE_POWER, cells=("CELL-1-1",), traffic_factor=2.0, latency_factor=1.5)
-    fx = inj.effects([f], CELL_SQUARES)
+    fx = inj.effects([f], INDEX, FLAT, CFG)
     plain, _ = replay.build_rows(_traffic([1]), cells, sites, calib, params)
     faulted, _ = replay.build_rows(_traffic([1]), cells, sites, calib, params, fault_effects=fx)
     in_win = pl.col("interval_start").is_between(_at(10), _at(12), closed="both")
@@ -278,7 +288,7 @@ def test_replay_scales_traffic_before_and_latency_after_the_kpi_model() -> None:
 def test_ground_truth_file_and_sidecar(
     tmp_path: Path, index: topology.Index, cfg: inj.Config
 ) -> None:
-    faults = inj.schedule(VAL, index, cfg)
+    faults = inj.schedule(VAL, index, cfg, loads=FLAT)
     path = inj.write_ground_truth(faults, VAL, cfg, tmp_path)
     assert path == tmp_path / "ground_truth" / f"validation-{cfg.seeds[VAL]}.parquet"
     gt = pl.read_parquet(path)
@@ -297,3 +307,154 @@ def test_main_refuses_test_split(
     monkeypatch.setattr(inj.topology, "load_index", lambda _processed: index)
     assert inj.main(["--split", "test"]) == 1
     assert "final numbers" in caplog.text
+
+
+# --- transport faults (milestone 10) ----------------------------------------------------------
+# `small_index`: SITE-1 (single-homed) and SITE-2 (backup LNK-4 to AGG-2) under AGG-1; SITE-3
+# under AGG-2; ring LNK-5; core uplinks LNK-6 (AGG-1) and LNK-7 (AGG-2).
+
+
+def _effect(
+    failed: set[str], cfg: inj.Config, loads: inj.transport_load.Loads = FLAT
+) -> inj._Where:
+    return inj._transport_effect(
+        INDEX,
+        frozenset(failed),
+        cfg,
+        loads=loads,
+        window=inj._window(_at(10), 3),
+        traffic_factor=0.0,
+    )
+
+
+def test_an_aggregation_node_failure_isolates_its_single_homed_sites(cfg: inj.Config) -> None:
+    w = _effect({"AGG-1"}, cfg)
+    assert (w.impact, w.isolated_sites, w.rerouted_sites) == (
+        inj.Impact.ISOLATED,
+        ("SITE-1",),
+        ("SITE-2",),
+    )
+    # SITE-2's backup is as short as its main path: rerouted, but no slower
+    assert w.reroute_latency == (1.0,)
+    assert w.cells == w.noticed_cells == INDEX.cells_under("SITE-1")
+
+
+def test_a_cut_rerouted_around_has_no_impact(cfg: inj.Config) -> None:
+    for link in ("LNK-2", "LNK-4"):  # SITE-2's main uplink (rerouted) or its unused backup
+        w = _effect({link}, cfg)
+        assert (w.impact, w.cells, w.noticed_cells, w.isolated_sites) == (
+            inj.Impact.NONE,
+            (),
+            (),
+            (),
+        )
+
+
+def test_a_longer_reroute_adds_latency_and_degrades_when_large(cfg: inj.Config) -> None:
+    # AGG-1's core uplink cut: SITE-1 and SITE-2 go round the ring, one hop more
+    w = _effect({"LNK-6"}, cfg)
+    assert w.rerouted_sites == ("SITE-1", "SITE-2")
+    assert w.reroute_latency == pytest.approx((1.1, 1.1))
+    assert w.impact is inj.Impact.NONE and w.noticed_cells == ()
+    assert w.cells == (*INDEX.cells_under("SITE-1"), *INDEX.cells_under("SITE-2"))
+    slow = cfg.model_copy(
+        update={"transport": cfg.transport.model_copy(update={"hop_latency": 0.6})}
+    )
+    w = _effect({"LNK-6"}, slow)
+    assert w.impact is inj.Impact.DEGRADED and w.noticed_cells == w.cells
+
+
+def test_compound_pairs_cut_off_a_site_neither_link_does_alone(cfg: inj.Config) -> None:
+    pairs = inj.compound_pairs(INDEX)
+    assert ("LNK-2", "LNK-4") in pairs  # SITE-2's two uplinks
+    assert ("LNK-6", "LNK-7") in pairs  # the core-uplink pair: everything
+    assert ("LNK-1", "LNK-2") not in pairs  # SITE-1's cut alone already isolates SITE-1
+    assert _effect({"LNK-2", "LNK-4"}, cfg).isolated_sites == ("SITE-2",)
+
+
+def test_schedule_draws_link_cuts_compound_pairs_and_every_impact(cfg: inj.Config) -> None:
+    many = cfg.model_copy(update={"faults_per_day": (8, 8)})
+    faults = inj.schedule(VAL, INDEX, many, loads=FLAT)
+    cuts = [f for f in faults if f.fault_type == "link_cut"]
+    assert cuts and all(f.root_node in INDEX.links and f.root_level == "Link" for f in cuts)
+    pairs = [f for f in cuts if f.second_root is not None]
+    assert pairs and all((f.root_node, f.second_root) in inj.compound_pairs(INDEX) for f in pairs)
+    assert {f.impact for f in faults} == set(inj.Impact)
+    for f in faults:  # a fault's cells are exactly where its effects land
+        assert set(f.cells) == {c for per in inj._per_cell(f, INDEX, FLAT, CFG) for c in per}
+
+
+def test_transport_faults_never_overlap_in_time(cfg: inj.Config) -> None:
+    cut = replace(SITE_POWER, fault_type="link_cut", transport=True, cells=(), root_node="LNK-4")
+    other = replace(cut, fault_id="f-1", root_node="LNK-5", cells=("CELL-3-1",))
+    assert cut.overlaps(other)  # no shared cell, same time: still refused
+    assert not cut.overlaps(replace(other, onset=_at(50)))
+    assert not cut.overlaps(replace(SITE_POWER, fault_id="f-2", cells=("CELL-3-1",)))
+
+
+def test_transport_effects_scale_isolated_traffic_and_rerouted_latency(cfg: inj.Config) -> None:
+    w = _effect(
+        {"LNK-6", "LNK-1"},
+        cfg.model_copy(  # SITE-1 cut off, SITE-2 round the ring
+            update={"transport": cfg.transport.model_copy(update={"hop_latency": 0.5})}
+        ),
+    )
+    f = replace(
+        SITE_POWER,
+        fault_type="link_cut",
+        transport=True,
+        root_node="LNK-1",
+        second_root="LNK-6",
+        cells=w.cells,
+        isolated_sites=w.isolated_sites,
+        rerouted_sites=w.rerouted_sites,
+        reroute_latency=w.reroute_latency,
+        traffic_factor=0.02,
+    )
+    fx = inj.effects([f], INDEX, FLAT, CFG)
+    by_square = {
+        r["square_id"]: (r["traffic_mult"], r["latency_mult"]) for r in fx.iter_rows(named=True)
+    }
+    assert [by_square[sq] for sq in (1, 2, 3)] == [pytest.approx((0.02, 1.0))] * 3  # SITE-1
+    assert [by_square[sq] for sq in (4, 5, 6)] == [pytest.approx((1.0, 1.5))] * 3  # SITE-2
+    assert not {7, 8, 9} & by_square.keys()  # SITE-3 untouched
+
+
+def test_rerouted_load_congests_the_surviving_uplink(cfg: inj.Config) -> None:
+    # AGG-1's core uplink cut: all three sites' load (30) on AGG-2's uplink, sized for 10 x 1.25
+    w = _effect({"LNK-6"}, cfg, flat_loads(**{"LNK-7": 12.5}))
+    assert w.impact is inj.Impact.DEGRADED  # traffic lost above utilisation 1
+    assert w.congested_sites == ("SITE-1", "SITE-2", "SITE-3")  # SITE-3 never rerouted
+    assert w.rerouted_sites == ("SITE-1", "SITE-2")
+    assert set(w.cells) == {c for s in ("SITE-1", "SITE-2", "SITE-3") for c in INDEX.cells_under(s)}
+    assert w.noticed_cells == w.cells
+
+
+def test_congestion_effects_land_on_every_site_through_the_element(cfg: inj.Config) -> None:
+    tight = flat_loads(**{"LNK-7": 12.5})
+    w = _effect({"LNK-6"}, cfg, tight)
+    f = replace(
+        SITE_POWER,
+        fault_type="link_cut",
+        transport=True,
+        root_node="LNK-6",
+        cells=w.cells,
+        rerouted_sites=w.rerouted_sites,
+        reroute_latency=w.reroute_latency,
+        congested_sites=w.congested_sites,
+        impact=w.impact,
+    )
+    fx = inj.effects([f], INDEX, tight, CFG)
+    site3 = fx.filter(pl.col("square_id") == 7)  # CELL-3-1: not rerouted, only congested
+    assert site3["traffic_mult"].to_list() == pytest.approx([12.5 / 30] * 3)  # carries 1/rho
+    assert (site3["latency_mult"] > 1).all()
+
+
+def test_a_change_below_min_effect_is_neither_applied_nor_recorded(cfg: inj.Config) -> None:
+    # LNK-6 cut: LNK-7 at utilisation 30 / 37.3 = 0.805, just past the onset: x1.026 latency
+    w = _effect({"LNK-6"}, cfg, flat_loads(**{"LNK-7": 30 / 0.805}))
+    assert "SITE-3" not in w.congested_sites  # only congested, and by less than 5%
+    assert not set(INDEX.cells_under("SITE-3")) & set(w.cells)
+    assert w.rerouted_sites == ("SITE-1", "SITE-2")  # their extra hop (x1.1) still counts
+    # a tighter element: the same fault slows SITE-3 by more than 5%
+    assert "SITE-3" in _effect({"LNK-6"}, cfg, flat_loads(**{"LNK-7": 30 / 0.85})).congested_sites

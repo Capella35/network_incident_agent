@@ -78,6 +78,7 @@ def test_every_number_matches_the_hand_count() -> None:
         "cell_outage": cr.Counts(1, 2, 0, 0, 0, 0, 2, 0),
         "config_push": cr.Counts(),
         "congestion": cr.Counts(2, 2, 0, 0, 0, 0, 1, 1),
+        "link_cut": cr.Counts(),  # no fault of the type: a zero row
         "site_power": cr.Counts(2, 5, 0, 2, 1, 2, 1, 1, 1, 0),
     }
 

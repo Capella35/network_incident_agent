@@ -473,10 +473,13 @@ class Index:
 
 
 def load_index(processed: Path) -> Index:
-    nodes_csv = processed / "topology_nodes.csv"
+    """The written topology with its transport links (milestone 10)."""
+    nodes_csv, links_csv = processed / "topology_nodes.csv", processed / "topology_links.csv"
     if not nodes_csv.exists():
         raise FileNotFoundError(f"{nodes_csv} missing: run `make data` first")
-    return Index(load_nodes(nodes_csv))
+    if not links_csv.exists():
+        raise FileNotFoundError(f"{links_csv} missing: run `make topology` (milestone 10)")
+    return Index(load_nodes(nodes_csv), load_links(links_csv))
 
 
 def load_cells(nodes_csv: Path) -> dict[int, str]:

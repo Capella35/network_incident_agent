@@ -36,6 +36,18 @@ signatures:
       sites_alarming_share_min: 0.7
       onset_spread_max_intervals: 2
 
+  link_cut:
+    # Placeholder until Milestone 10 Step 5, which moves backhaul and link_cut to a
+    # reachability predicate: before that the correlator never ranks a link (no candidate is
+    # a Link), so this signature is never evaluated.
+    description: >-
+      At least sites_alarming_share_min of the sites a cut link leaves without a path alarm
+      within onset_spread_max_intervals.
+    predicate: sites_alarming
+    thresholds:
+      sites_alarming_share_min: 0.7
+      onset_spread_max_intervals: 2
+
   congestion:
     description: >-
       load_ratio above load_ratio_min, with latency_ms or drop_rate above baseline, while

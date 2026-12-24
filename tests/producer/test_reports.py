@@ -32,6 +32,10 @@ class Fault:  # the `reports.Fault` protocol, without the injector
     def end(self) -> datetime:
         return self.onset + 3 * telemetry.INTERVAL
 
+    @property
+    def noticed_cells(self) -> tuple[str, ...]:
+        return self.cells
+
 
 def _faults(n: int = N) -> list[Fault]:
     """`n` faults, cycling over the real types, on SITE-1's or AGG-1's cells, one per hour."""
@@ -165,3 +169,18 @@ def test_config_rejects_bad_files(change: object, match: str) -> None:
     change(raw)  # type: ignore[operator]
     with pytest.raises(ValidationError, match=match):
         reports.Config(**raw)
+
+
+def test_a_fault_nobody_notices_gets_no_report(index: topology.Index) -> None:
+    @dataclass(frozen=True)
+    class Unnoticed(Fault):
+        @property
+        def noticed_cells(self) -> tuple[str, ...]:
+            return ()  # e.g. a link cut fully rerouted around
+
+    always = CFG.model_copy(update={"report_share": 1.0, "decoys_per_day": (0, 0)})
+    quiet = [Unnoticed(REAL[0], ("CELL-1-1",), T0)]
+    assert reports.generate(quiet, index, always, VAL, seed=7) == []
+    assert (
+        len(reports.generate([Fault(REAL[0], ("CELL-1-1",), T0)], index, always, VAL, seed=7)) == 1
+    )

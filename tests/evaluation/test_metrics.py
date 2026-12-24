@@ -69,6 +69,7 @@ def test_per_type_numbers_match_the_hand_check(result: metrics.Result) -> None:
         "config_push": s(1, 1, 0, Median(None, None, None)),
         # F6 at 1 (2 at risk -> S = 1/2), F4 censored at 4: S never reaches 0, upper band stays 1.
         "congestion": s(2, 0, 1, Median(1, 1, None)),
+        "link_cut": s(0, 0, 0, Median(None, None, None)),  # a type with no fault: a zero row
         "site_power": s(1, 0, 1, Median(0, None, None)),
     }
     assert result.by_type["config_push"].detection_rate is None

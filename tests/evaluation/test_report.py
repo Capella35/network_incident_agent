@@ -30,6 +30,7 @@ def _injected(f: ground_truth.Fault) -> injector.InjectedFault:
         traffic_factor=0.0,
         latency_factor=1.0,
         ramp=1,
+        impact=injector.Impact.ISOLATED,
     )
 
 

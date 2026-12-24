@@ -8,16 +8,29 @@
 #   latency  *= 1 + intensity * (latency_factor - 1)   after the KPI model (default factor 1)
 # Traffic is scaled before the modeled KPIs are computed, so load_ratio, latency, and drops
 # respond to it through the normal KPI model.
+#
+# Milestone 10: a `transport: true` type takes its cells from reachability over the SYNTHETIC
+# transport links (producer.topology.Index): its isolated sites' cells get traffic_factor, its
+# rerouted sites' cells latency x (1 + hop_latency x extra hops) (MODELED).
 version: 1
 
 seeds:            # one schedule per split; same seed -> same schedule
   train: 20131104
-  validation: 20131202
+  validation: 20131210  # M10: a fresh seed, so v1's validation-20131202 file stays as it was
   test: 20131216  # generated only with --final-eval (Rule 7)
 
 faults_per_day: [3, 5]        # inclusive; uniform per day
 decoy_changes_per_fault: 2    # harmless change events, so a change alone is never a label
 change_lead_intervals: [1, 2] # a config push's change event comes this many intervals earlier
+
+transport:                    # MODELED reroute effects (specs/milestones/milestone-10.md)
+  hop_latency: 0.1            # a rerouted site's latency x (1 + this x extra hops)
+  compound_share: 0.4         # link cuts that cut two links at once (a shared duct)
+  congestion_onset: 0.8       # an element above this utilisation slows its traffic
+  min_effect: 0.05            # a change under 5% is neither applied nor recorded
+impact:                       # what each fault did, for the ground truth (evaluation only)
+  lost_service_max: 0.05      # traffic factor at or below this: the cells lost service
+  degraded_latency_min: 1.5   # a reroute at least this much slower counts as degraded
 
 types:  # keys must be the real fault types in common/domain/faults.yaml
   cell_outage:
@@ -28,11 +41,16 @@ types:  # keys must be the real fault types in common/domain/faults.yaml
     weight: 1
     duration: [3, 36]
     traffic_factor: [0.0, 0.05]
-  backhaul:
+  backhaul:                    # milestone 10: the node fails; effects by reachability
     weight: 1
     duration: [3, 24]
-    traffic_factor: [0.3, 0.7]
-    latency_factor: [1.5, 3.0]
+    traffic_factor: [0.0, 0.05]  # its sites with no other path to the core
+    transport: true
+  link_cut:                    # milestone 10: one link, or two at once (compound_share)
+    weight: 2
+    duration: [3, 24]
+    traffic_factor: [0.0, 0.05]  # sites left without a path
+    transport: true
   congestion:
     weight: 1
     duration: [3, 24]

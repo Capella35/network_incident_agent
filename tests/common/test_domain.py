@@ -135,8 +135,11 @@ def test_fault_types_load_with_roots_severities_teams() -> None:
         "backhaul",
         "congestion",
         "config_push",
+        "link_cut",
         "no_fault",
     }
+    cut = d.fault("link_cut")
+    assert (cut.root_levels, cut.severities, cut.team) == (("Link",), ("major",), "transport")
     backhaul = d.fault("backhaul")
     assert (backhaul.root_levels, backhaul.severities, backhaul.team) == (
         ("AggregationNode",),

@@ -300,18 +300,23 @@ def telemetry_for(
     index = topology.load_index(processed)
     cells = index.cells_by_square()
     injection = injector.Injection()
+    fx = None
     if inject:
         split = splits.split_of(days[0])
         if split is None or any(splits.split_of(d) is not split for d in days):
             raise ReplayError("--inject: the replayed days must all be in one split")
         cfg = injector.load_config()
         try:
-            injection = injector.for_days(split, days, index, cfg, final_eval=final_eval)
+            loads = injector.split_loads(data_dir, split, index, cfg, final_eval=final_eval)
+            injection = injector.for_days(
+                split, days, index, cfg, loads=loads, final_eval=final_eval
+            )
             injector.check_schedule(processed, split, cfg, injection.fingerprint)
         except injector.InjectorError as exc:  # callers outside producer can't import injector
             raise ReplayError(str(exc)) from exc
+        if injection.faults:
+            fx = injector.effects(injection.faults, index, loads, cfg)
     faults = injection.faults
-    fx = injector.effects(faults, {c: sq for sq, c in cells.items()}) if faults else None
     rows, rejects = build_rows(
         load_traffic(data_dir, days),
         cells,
