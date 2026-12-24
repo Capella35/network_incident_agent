@@ -11,7 +11,7 @@ Every `make` target, what it does, and its cautions. `CLAUDE.md` keeps only the 
 | Everything CI runs | `make check` — run before every commit |
 | **Milestone 6 demo, one command:** stack up → migrations, topology, dashboards → detector, correlator, console → a fault-injected validation day (2013-12-03) replayed by the parity check with the sink beside it → console, Grafana and MLflow URLs (~3 min). Needs the processed data, the env file and the champions in MLflow (it trains nothing); safe to rerun (each run is a new replay) | `make demo` |
 | Verify + process Milan files in `data/raw/`, then build the topology | `make data` (`ARGS="--date 2013-11-01 --delete-raw"`, `--force`) |
-| Rebuild only the synthetic topology | `make topology` |
+| Rebuild only the synthetic topology (tree + transport links, M10) | `make topology` |
 | Fit modeled cell capacity on training days | `make calibrate` |
 | Write a split's SYNTHETIC fault schedule (ground truth, read only by `src/evaluation/`) | `make inject ARGS="--split validation"` |
 | Fit the detection reference on training weeks: seasonal KPI baseline (cell, weekday, hour) + MODELED latency-vs-load curve; refit after `make calibrate` or a `features.yaml` change | `make baseline` |
@@ -34,7 +34,7 @@ Every `make` target, what it does, and its cautions. `CLAUDE.md` keeps only the 
 | **Milestone 3 correlation report:** the champion's validation alarms → correlator incidents + root ranking vs the SYNTHETIC ground truth (root #1 on multi-cell incidents, compression, false incidents/day, merges, splits, per fault type); one MLflow run in `detector-evaluation` (stack running) | `make correlation-report` |
 | **Milestone 2 validation report:** the registered champion vs the latest tuned z-score study on the validation weeks, overall and per fault type; one MLflow run in `detector-evaluation` (stack running) | `make validation-report` |
 | Start / stop the local stack (Kafka, Postgres, MLflow, Grafana); needs `.env` | `make up` / `make down` (`make ps`, `make logs`) |
-| Load the synthetic topology into Postgres | `make db-topology` |
+| Load the synthetic topology into Postgres (nodes, edges, links; after `make db-migrate` for migration 015) | `make db-topology` |
 | Create missing DB roles and set their passwords (`infra/db/000_roles.sh`), then apply schema changes after `001_init.sql` to the running database (idempotent) | `make db-migrate` |
 | Integration tests against the running stack (not in CI) | `make test-integration` |
 | One-off Spark smoke job in the detector image | `make spark-smoke` |

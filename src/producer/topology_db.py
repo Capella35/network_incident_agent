@@ -2,8 +2,9 @@
 
     python -m producer.topology_db [--data-dir data]      # or: make db-topology
 
-Reads `topology_nodes.csv`, `topology_edges.csv` and `topology_meta.json` from
-`data/processed/`, checks the CSVs against the hashes recorded in the metadata, and replaces the
+Reads `topology_nodes.csv`, `topology_edges.csv`, `topology_links.csv` (milestone 10) and
+`topology_meta.json` from `data/processed/`, checks the CSVs against the hashes recorded in the
+metadata and the links against the domain and the tree (`topology.Index`), and replaces the
 topology tables in a single transaction as `pipeline_writer`. Running it twice gives the same
 tables.
 """
@@ -29,6 +30,7 @@ log = logging.getLogger("producer.topology_db")
 
 NodeRow = tuple[str, str, str | None, float, float, int | None]
 EdgeRow = tuple[str, str, str]
+LinkRow = tuple[str, str, str, str]
 
 
 class TopologyFileError(ValueError):
@@ -39,6 +41,7 @@ class TopologyFileError(ValueError):
 class TopologyRows:
     nodes: list[NodeRow]
     edges: list[EdgeRow]
+    links: list[LinkRow]
     meta: dict[str, Any]
 
 
@@ -54,15 +57,21 @@ def read_topology(processed: Path) -> TopologyRows:
     """Read and check the generator output; nothing is written anywhere."""
     nodes_path = processed / "topology_nodes.csv"
     edges_path = processed / "topology_edges.csv"
+    links_path = processed / "topology_links.csv"
     meta_path = processed / "topology_meta.json"
-    for p in (nodes_path, edges_path, meta_path):
+    for p in (nodes_path, edges_path, links_path, meta_path):
         if not p.exists():
             raise FileNotFoundError(f"{p} missing: run `make topology` first")
 
     meta: dict[str, Any] = json.loads(meta_path.read_text(encoding="utf-8"))
     if meta.get("synthetic") is not True:
         raise TopologyFileError("topology_meta.json is not marked synthetic (Rule 9)")
-    for path, key in ((nodes_path, "nodes_sha256"), (edges_path, "edges_sha256")):
+    hashed = (
+        (nodes_path, "nodes_sha256"),
+        (edges_path, "edges_sha256"),
+        (links_path, "links_sha256"),
+    )
+    for path, key in hashed:
         if integrity.sha256_file(path) != meta.get(key):
             raise TopologyFileError(f"{path.name} does not match {key} in topology_meta.json")
 
@@ -86,12 +95,24 @@ def read_topology(processed: Path) -> TopologyRows:
     dangling = sorted({e for s, d, _ in edges for e in (s, d)} - ids)
     if dangling:
         raise TopologyFileError(f"edges reference unknown nodes: {dangling[:5]}")
-    return TopologyRows(nodes=nodes, edges=edges, meta=meta)
+    _read_csv(links_path, topology.LINK_COLUMNS)  # the header check
+    links = topology.load_links(links_path)
+    try:
+        topology.Index(topology.load_nodes(nodes_path), links)
+    except ValueError as exc:
+        raise TopologyFileError(f"topology_links.csv: {exc}") from exc
+    return TopologyRows(
+        nodes=nodes,
+        edges=edges,
+        links=[(k.link_id, k.role, k.end_a, k.end_b) for k in links],
+        meta=meta,
+    )
 
 
 def load(conn: psycopg.Connection[Any], rows: TopologyRows) -> None:
     """Replace the topology tables with `rows`, atomically."""
     with conn.transaction(), conn.cursor() as cur:
+        cur.execute("DELETE FROM topology_links")
         cur.execute("DELETE FROM topology_edges")
         cur.execute("DELETE FROM topology_nodes")
         cur.executemany(
@@ -101,6 +122,10 @@ def load(conn: psycopg.Connection[Any], rows: TopologyRows) -> None:
         )
         cur.executemany(
             "INSERT INTO topology_edges (src, dst, relation) VALUES (%s, %s, %s)", rows.edges
+        )
+        cur.executemany(
+            "INSERT INTO topology_links (link_id, role, end_a, end_b) VALUES (%s, %s, %s, %s)",
+            rows.links,
         )
         cur.execute(
             "INSERT INTO topology_meta (id, synthetic, meta, loaded_at) "
@@ -115,10 +140,11 @@ def run(data_dir: Path, settings: DbSettings) -> TopologyRows:
     with settings.connect() as conn:
         load(conn, rows)
     log.info(
-        "loaded SYNTHETIC topology into %s: %d nodes, %d edges",
+        "loaded SYNTHETIC topology into %s: %d nodes, %d edges, %d links",
         settings.dbname,
         len(rows.nodes),
         len(rows.edges),
+        len(rows.links),
     )
     return rows
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -34,6 +35,7 @@ def test_reads_generator_output(processed: Path, topo: topology.Topology) -> Non
     cells = [n for n in rows.nodes if n[5] is not None]
     assert len(cells) == 144
     assert all(isinstance(n[3], float) and isinstance(n[4], float) for n in rows.nodes)
+    assert rows.links == [(k.link_id, k.role, k.end_a, k.end_b) for k in topo.links]
 
 
 def test_rejects_csv_changed_after_generation(processed: Path) -> None:
@@ -52,9 +54,7 @@ def test_rejects_topology_not_marked_synthetic(processed: Path) -> None:
 
 
 def test_rejects_dangling_edge(tmp_path: Path, topo: topology.Topology) -> None:
-    broken = topology.Topology(
-        nodes=topo.nodes, edges=(*topo.edges, ("AGG-9", "SITE-1", "parent_of"))
-    )
+    broken = replace(topo, edges=(*topo.edges, ("AGG-9", "SITE-1", "parent_of")))
     topology.write(broken, tmp_path, {"synthetic": True})
     with pytest.raises(topology_db.TopologyFileError, match="unknown nodes"):
         topology_db.read_topology(tmp_path)
@@ -68,3 +68,26 @@ def test_missing_files(tmp_path: Path) -> None:
 def test_main_reports_missing_password(processed: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("PIPELINE_WRITER_PASSWORD", raising=False)
     assert topology_db.main(["--data-dir", str(processed.parent)]) == 1
+
+
+@pytest.mark.parametrize(
+    ("bad", "match"),
+    [
+        (topology.Link("LNK-999", "ring", "AGG-1", "AGG-9"), "not in the topology"),
+        (topology.Link("LNK-999", "main", "CELL-1-1", "AGG-1"), "must have type Site"),
+        (topology.Link("LNK-999", "main", "SITE-1", "AGG-5"), "to its parent"),
+    ],
+)
+def test_rejects_a_bad_link(
+    tmp_path: Path, topo: topology.Topology, bad: topology.Link, match: str
+) -> None:
+    topology.write(replace(topo, links=(*topo.links, bad)), tmp_path, {"synthetic": True})
+    with pytest.raises(topology_db.TopologyFileError, match=match):
+        topology_db.read_topology(tmp_path)
+
+
+def test_rejects_links_changed_after_generation(processed: Path) -> None:
+    with (processed / "topology_links.csv").open("a", encoding="utf-8") as fh:
+        fh.write("LNK-999,ring,AGG-1,AGG-2\n")
+    with pytest.raises(topology_db.TopologyFileError, match="links_sha256"):
+        topology_db.read_topology(processed)
