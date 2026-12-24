@@ -62,12 +62,33 @@ def node(node_id: str, node_type: str, parent: str | None, sq: int | None = None
     return topology.Node(node_id, node_type, parent, 45.46, 9.19, sq)
 
 
-@pytest.fixture
-def index() -> topology.Index:
-    """CORE-1 > AGG-1 > SITE-1, SITE-2; AGG-2 > SITE-3; 3 cells per site (squares 1..9)."""
+# Transport links of `small_index` (milestone 10): main uplinks LNK-1..3, SITE-2's backup to
+# AGG-2 (LNK-4), the AGG-1 -- AGG-2 ring link (LNK-5), and both nodes' core uplinks (LNK-6, 7).
+SMALL_LINKS = (
+    topology.Link("LNK-1", "main", "SITE-1", "AGG-1"),
+    topology.Link("LNK-2", "main", "SITE-2", "AGG-1"),
+    topology.Link("LNK-3", "main", "SITE-3", "AGG-2"),
+    topology.Link("LNK-4", "backup", "SITE-2", "AGG-2"),
+    topology.Link("LNK-5", "ring", "AGG-1", "AGG-2"),
+    topology.Link("LNK-6", "core_uplink", "AGG-1", "CORE-1"),
+    topology.Link("LNK-7", "core_uplink", "AGG-2", "CORE-1"),
+)
+
+
+def small_index(squares: bool = True) -> topology.Index:
+    """CORE-1 > AGG-1 > SITE-1, SITE-2; AGG-2 > SITE-3; 3 cells per site (squares 1..9, or
+    none), with `SMALL_LINKS`."""
     nodes = [node("CORE-1", "Core", None)]
     nodes += [node(a, "AggregationNode", "CORE-1") for a in ("AGG-1", "AGG-2")]
     for s, agg in ((1, "AGG-1"), (2, "AGG-1"), (3, "AGG-2")):
         nodes.append(node(f"SITE-{s}", "Site", agg))
-        nodes += [node(f"CELL-{s}-{k}", "Cell", f"SITE-{s}", 3 * (s - 1) + k) for k in (1, 2, 3)]
-    return topology.Index(nodes)
+        nodes += [
+            node(f"CELL-{s}-{k}", "Cell", f"SITE-{s}", 3 * (s - 1) + k if squares else None)
+            for k in (1, 2, 3)
+        ]
+    return topology.Index(nodes, SMALL_LINKS)
+
+
+@pytest.fixture
+def index() -> topology.Index:
+    return small_index()

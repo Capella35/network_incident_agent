@@ -139,7 +139,9 @@ def test_each_fault_type_gives_its_expected_row(fault_type: str) -> None:
 
 def test_every_real_fault_type_has_a_case_and_a_match_column() -> None:
     matches = {c.removeprefix("match_") for c in col.columns() if c.startswith("match_")}
-    assert matches == set(CASES)
+    # link_cut (milestone 10) has no case until Step 5: before it, no correlator candidate is a
+    # link, so its match column is always 0
+    assert matches == {*CASES, "link_cut"}
 
 
 def test_reports_attach_by_site_and_time_in_order() -> None:

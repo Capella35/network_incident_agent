@@ -30,7 +30,7 @@ def test_every_threshold_is_named_in_its_description() -> None:
 def test_rejects_missing_signature(domain_copy: Path) -> None:
     text = (domain_copy / "fault_signatures.yaml").read_text()
     start = text.index("  backhaul:")
-    end = text.index("  congestion:")
+    end = text.index("  link_cut:")
     (domain_copy / "fault_signatures.yaml").write_text(text[:start] + text[end:])
     with pytest.raises(DomainError, match="without a signature: \\['backhaul'\\]"):
         load_signatures_from(domain_copy)

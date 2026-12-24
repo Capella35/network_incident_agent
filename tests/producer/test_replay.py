@@ -88,6 +88,8 @@ def data_dir(tmp_path: Path, calib: dict[str, Any]) -> Path:
         w.writerow(["SITE-1", "Site", "AGG-1", 45.46, 9.19, ""])
         for sq, cell in CELLS.items():
             w.writerow([cell, "Cell", "SITE-1", 45.46, 9.19, sq])
+    with (processed / "topology_links.csv").open("w", newline="", encoding="utf-8") as fh:
+        csv.writer(fh).writerow(topology.LINK_COLUMNS)  # no transport links: nothing is routed
     (processed / kpi_model.CALIBRATION_FILE).write_text(json.dumps(calib), encoding="utf-8")
     # squares inserted in reverse so the replay has to sort them; one gap row
     frame = traffic(DAY, {3: [5.0] * 4, 2: [6.0] * 4, 1: [7.0] * 4}, gaps={(2, 1)})

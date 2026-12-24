@@ -311,7 +311,7 @@ def telemetry_for(
         except injector.InjectorError as exc:  # callers outside producer can't import injector
             raise ReplayError(str(exc)) from exc
     faults = injection.faults
-    fx = injector.effects(faults, {c: sq for sq, c in cells.items()}) if faults else None
+    fx = injector.effects(faults, index) if faults else None
     rows, rejects = build_rows(
         load_traffic(data_dir, days),
         cells,

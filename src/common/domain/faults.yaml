@@ -19,9 +19,23 @@ faults:
     team: field_ops
 
   backhaul:
-    description: The transport link of an aggregation node fails; every site behind it degrades
+    # Milestone 10: on the meshed topology, a site behind the node that has a backup path is
+    # rerouted (slower), and one without a path is cut off.
+    description: >-
+      An aggregation node's transport fails; the sites behind it that have no other path to the
+      core go dark, and the others are rerouted
     root_levels: [AggregationNode]
     severities: [critical]
+    team: transport
+
+  link_cut:
+    # Milestone 10 (SYNTHETIC transport links). One fixed severity: it cannot depend on how
+    # many sites lose service, which is ground truth (Rule 6; DECISIONS.md 2026-12-23).
+    description: >-
+      A transport link (or two at once, sharing one duct) is cut; sites left without a path to
+      the core go dark, sites with another path are rerouted
+    root_levels: [Link]
+    severities: [major]
     team: transport
 
   congestion:

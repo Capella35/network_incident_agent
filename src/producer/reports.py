@@ -42,6 +42,8 @@ class Fault(Protocol):
     @property
     def cells(self) -> tuple[str, ...]: ...
     @property
+    def noticed_cells(self) -> tuple[str, ...]: ...  # where a customer notices it; () = nowhere
+    @property
     def onset(self) -> datetime: ...
     @property
     def end(self) -> datetime: ...
@@ -134,9 +136,9 @@ def generate(
     types = sorted(fam.symptoms)
     drafts: list[tuple[str, datetime, str]] = []
     for f in faults:
-        if rng.random() >= cfg.report_share:
-            continue
-        site = rng.choice(sorted({site_of[c] for c in f.cells}))
+        if not f.noticed_cells or rng.random() >= cfg.report_share:
+            continue  # nobody notices a fault rerouted around
+        site = rng.choice(sorted({site_of[c] for c in f.noticed_cells}))
         at = f.onset + rng.randint(*cfg.delay_intervals) * telemetry.INTERVAL
         roll = rng.random()
         if roll < cfg.vague_share:
