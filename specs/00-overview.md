@@ -81,3 +81,23 @@ MLflow: every detector/classifier run, the model registry, and the promotion gat
   - *2026-11-27 (Rule 5 note; bar changed by the user):* the promotion gate no longer compares a candidate with the z-score; it compares it with the **incumbent** champion: promotable only at **≤ 1 false incident/day** on validation **and** with **more faults caught** than the incumbent (the first champion needs the cap only). Reason: the z-score is now one more tuned candidate (feasible since Step 6d), not a fixed floor; the bar that matters for each later model is "better than what runs now". The z-score comparison table stays in the README as a report, not a gate (validation, Step 6d: autoencoder 41/57 at 0.29/day vs z-score 37/57 at 0.86/day). `DECISIONS.md` 2026-11-27.
 - Ops agent: **≥ 80%** correct on a fixed eval set of ≥ 20 investigation questions, every answer citing evidence; 100% of close/escalate/re-route actions blocked without human approval (tested)
 - One command from a fresh clone reproduces the full demo, after the documented one-time manual data download *(changed 2026-11-14: Harvard Dataverse requires a guestbook form with an email for every download, so the download can't be automated without sending personal details)*; every reported number traces to a data snapshot, config, seed, and model version in MLflow; a dead detector alerts; known limits (including all synthetic components) are written in the README; demo video, screenshots, and the engagement write-up are in the repo
+
+## Definition of done — Milestone 10 (meshed transport topology, stretch)
+
+*Set on 2026-12-23 by the user, before any Milestone 10 code (Rule 5). The v1 bars above and their test-week numbers stay unchanged as the **tree-topology** results (commit `0b18b60`). Milestone 10 is measured on the **validation weeks only** (Rule 7), with `detector` v1 and its threshold unchanged. The transport layer, its capacities, reroute latency and congestion are SYNTHETIC or MODELED (Rule 9).*
+
+Every fault's ground truth carries an **impact**: `isolated` (some site has no path to the core), `degraded` (no site isolated, but congestion or a large reroute delay) or `none` (rerouted around). **Every result prints both denominators**, impact faults (`isolated` and `degraded`, each shown) and no-impact faults, and never adds them into one rate.
+
+| Bar | Value | Reported as |
+|---|---|---|
+| Detection, impact faults | `isolated` ≥ 90%; `isolated` + `degraded` ≥ 70% | each group and combined, per fault type |
+| Median detection delay (Kaplan–Meier), impact faults | ≤ 2 intervals | `isolated` and `degraded` separately, with 95% CI |
+| No-impact faults | no incident matched for ≥ 90% | `c/C no-impact faults`; a matched incident is listed, never counted as a detection |
+| False incidents per day (no fault behind them) | ≤ 1.0 | per day, with the days; incidents on no-impact faults on their own line |
+| Root cause, multi-cell incidents of impact faults | failed node or link #1 ≥ 85% | `isolated` and `degraded` separately, plus #1–2 |
+| Compound faults (two overlapping link cuts) | both links in the top 3 ≥ 70% | `d/D compound faults` |
+| Mislabels, incidents of impact faults | ≤ 10%, per category | per category, plus `no_fault` on false incidents |
+
+Also: `make detect-check` and `make correlate-check` on 2013-12-03 MATCH on the meshed topology; every report logs the topology version and the transport calibration in MLflow.
+
+**Not comparable with the tree numbers.** v1 (validation: 41/57 detected at 0.29 false incidents a day, root #1 94.7%; test: 61/73, 1.59 a day, 94.0%) was measured on a tree, where every fault had an effect. On the mesh some faults are rerouted around and matter less **by design**, the fault schedule is new and the fault types differ. M10 rates are therefore not better or worse than v1, only different. Like v1's validation numbers, they are optimistic: the correlator is tuned on the same weeks.
