@@ -25,6 +25,7 @@ def test_project_domain_loads() -> None:
         ("Cell", "CELL-7-2", "CELL-SITE-7-2"),
         ("Incident", "INC-123e4567-e89b-12d3-a456-426614174000", "INC-123"),
         ("ChangeEvent", "CHG-3", "CHG-x"),
+        ("Link", "LNK-4", "LINK-4"),
     ],
 )
 def test_id_patterns(entity: str, good: str, bad: str) -> None:
@@ -243,3 +244,82 @@ def test_a_node_ids_topology_type_comes_from_its_id_format() -> None:
     assert domain.topology_type_of("SITE-3") == domain.entity("Site")
     assert domain.topology_type_of("ALM-x") is None  # not a topology node
     assert domain.topology_type_of("") is None
+
+
+# --- transport links (milestone 10) -------------------------------------------------------
+
+
+def test_link_is_a_transport_type_beside_the_tree() -> None:
+    d = load_domain()
+    link = d.transport_type()
+    assert (link.name, link.parent, link.topology_level) == ("Link", None, None)
+    assert link not in d.topology_types()  # the parent chain is unchanged
+    assert link.make_id(n=12) == "LNK-12"
+    assert {r: d.link_role(r).ends for r in d.link_roles} == {
+        "main": ("Site", "AggregationNode"),
+        "backup": ("Site", "AggregationNode"),
+        "ring": ("AggregationNode", "AggregationNode"),
+        "core_uplink": ("AggregationNode", "Core"),
+    }
+
+
+@pytest.mark.parametrize(
+    ("role", "a", "b"),
+    [
+        ("main", "SITE-3", "AGG-1"),
+        ("backup", "SITE-3", "AGG-2"),
+        ("ring", "AGG-1", "AGG-2"),
+        ("core_uplink", "AGG-2", "CORE-1"),
+    ],
+)
+def test_check_link_accepts_the_ends_of_its_role(role: str, a: str, b: str) -> None:
+    load_domain().check_link(role, a, b)
+
+
+@pytest.mark.parametrize(
+    ("role", "a", "b", "match"),
+    [
+        ("main", "CELL-3-1", "AGG-1", r"'CELL-3-1' \(Cell\) must have type Site"),
+        ("ring", "AGG-1", "RTR-9", r"\(not a topology node\) must have type AggregationNode"),
+        ("core_uplink", "SITE-3", "CORE-1", r"\(Site\) must have type AggregationNode"),
+        ("main", "AGG-1", "SITE-3", "must have type Site"),  # ends in the role's order
+        ("ring", "AGG-1", "AGG-1", "to itself"),
+    ],
+)
+def test_check_link_rejects_bad_ends(role: str, a: str, b: str, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        load_domain().check_link(role, a, b)
+
+
+def test_check_link_unknown_role() -> None:
+    with pytest.raises(KeyError, match="unknown link role"):
+        load_domain().check_link("satellite", "SITE-3", "AGG-1")
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "match"),
+    [
+        (
+            "ring: {ends: [AggregationNode, AggregationNode]}",
+            "ring: {ends: [Cell, Site]}",
+            "'Cell' cannot be a link end",
+        ),
+        (
+            "backup: {ends: [Site, AggregationNode]}",
+            "backup: {ends: [Site, Tower]}",
+            "'Tower' cannot be a link end",
+        ),
+        ("  - {name: connects, src: Link, dst: Core}\n", "", "no relation Link -> 'Core'"),
+        ("    transport: true\n", "    transport: true\n    parent: Core\n", "no parent"),
+        ("    transport: true\n", "", "expected one transport entity type, found 0"),
+        (
+            "ring: {ends: [AggregationNode, AggregationNode]}",
+            "ring: {ends: [AggregationNode]}",
+            "ends",
+        ),
+    ],
+)
+def test_rejects_bad_link_definitions(domain_copy: Path, old: str, new: str, match: str) -> None:
+    replace_once(domain_copy / "entities.yaml", old, new)
+    with pytest.raises(DomainError, match=match):
+        load_domain_from(domain_copy)

@@ -98,6 +98,8 @@ class EntityType(FrozenModel):
     id_template: str
     parent: str | None = None
     topology_level: int | None = None
+    # A transport entity (Link, milestone 10) joins topology nodes beside the parent chain.
+    transport: bool = False
 
     @field_validator("id_pattern")
     @classmethod
@@ -119,6 +121,8 @@ class EntityType(FrozenModel):
         sample = self.id_template.format(**_TEMPLATE_SAMPLES)
         if not self.matches(sample):
             raise ValueError(f"{self.name}: id_template gives {sample!r}, not matching id_pattern")
+        if self.transport and (self.parent is not None or self.topology_level is not None):
+            raise ValueError(f"{self.name}: a transport entity has no parent or topology_level")
         return self
 
     def matches(self, entity_id: str) -> bool:
@@ -136,6 +140,13 @@ class Relation(FrozenModel):
     name: str
     src: str
     dst: str
+
+
+class LinkRole(FrozenModel):
+    """What a Link of this role joins (`entities.yaml` `link_roles`): two end types, in order."""
+
+    name: str
+    ends: tuple[str, str]
 
 
 class Team(FrozenModel):
@@ -257,6 +268,7 @@ class Lifecycle(FrozenModel):
 class Domain(FrozenModel):
     entities: dict[str, EntityType]
     relations: tuple[Relation, ...]
+    link_roles: dict[str, LinkRole] = Field(default_factory=dict)
     teams: tuple[Team, ...]
     kpis: dict[str, Kpi]
     faults: dict[str, Fault]
@@ -273,6 +285,7 @@ class Domain(FrozenModel):
                 if end not in names:
                     raise ValueError(f"relation {rel.name}: unknown entity {end!r}")
         self._check_hierarchy()
+        self._check_link_roles()
         codes = [t.code for t in self.teams]
         if dupes := _dupes(codes):
             raise ValueError(f"duplicate team codes: {dupes}")
@@ -303,6 +316,21 @@ class Domain(FrozenModel):
                     raise ValueError(f"{node.name}: topology_level must be parent's + 1")
                 node = parent
 
+    def _check_link_roles(self) -> None:
+        """Each role joins topology types other than the leaf (cells hang off their site, not
+        the transport network), and the transport type has a relation to each of them."""
+        if not self.link_roles:
+            return
+        link = self.transport_type().name
+        joinable = {e.name for e in self.topology_types()[:-1]}
+        connected = {r.dst for r in self.relations if r.src == link}
+        for role in self.link_roles.values():
+            for end in role.ends:
+                if end not in joinable:
+                    raise ValueError(f"link role {role.name!r}: {end!r} cannot be a link end")
+                if end not in connected:
+                    raise ValueError(f"link role {role.name!r}: no relation {link} -> {end!r}")
+
     # --- lookups -------------------------------------------------------------------------
     def entity(self, name: str) -> EntityType:
         return _lookup(self.entities, name, "entity type")
@@ -332,6 +360,29 @@ class Domain(FrozenModel):
     def topology_type_of(self, node_id: str) -> EntityType | None:
         """The topology entity type whose ID format `node_id` has; None if it has none."""
         return next((e for e in self.topology_types() if e.matches(node_id)), None)
+
+    def transport_type(self) -> EntityType:
+        """The one transport entity type (Link, milestone 10); ValueError unless exactly one."""
+        found = [e for e in self.entities.values() if e.transport]
+        if len(found) != 1:
+            raise ValueError(f"expected one transport entity type, found {len(found)}")
+        return found[0]
+
+    def link_role(self, name: str) -> LinkRole:
+        return _lookup(self.link_roles, name, "link role")
+
+    def check_link(self, role: str, a: str, b: str) -> None:
+        """ValueError unless a `role` link may join node IDs `a` and `b`, in the role's order:
+        each must have its end type's ID format, so an ID of no node type, a cell, or a node of
+        the wrong type is rejected, and so is a link from a node to itself. Whether the nodes
+        exist is the topology's check (milestone 10 step 2). KeyError for an unknown role."""
+        if a == b:
+            raise ValueError(f"{role} link joins {a!r} to itself")
+        for node_id, end in zip((a, b), self.link_role(role).ends, strict=True):
+            if not self.entity(end).matches(node_id):
+                found = self.topology_type_of(node_id)
+                kind = found.name if found else "not a topology node"
+                raise ValueError(f"{role} link end {node_id!r} ({kind}) must have type {end}")
 
     def real_faults(self) -> list[str]:
         """The real fault types' names, sorted."""
@@ -410,6 +461,7 @@ def load_domain_from(directory: Path | Any) -> Domain:
         return Domain(
             entities=parse_named(ent_raw, "entities", EntityType),
             relations=tuple(Relation(**r) for r in ent_raw.get("relations", [])),
+            link_roles=parse_named(ent_raw, "link_roles", LinkRole),
             teams=tuple(Team(**t) for t in ent_raw.get("teams", [])),
             kpis={k["name"]: Kpi(**k) for k in kpi_raw.get("kpis", [])},
             faults=parse_named(fault_raw, "faults", Fault),

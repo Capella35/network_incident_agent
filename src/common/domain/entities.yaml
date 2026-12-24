@@ -23,6 +23,10 @@ entities:
     id_template: 'CELL-{site}-{sector}'   # site number, sector number
     parent: Site
     topology_level: 3
+  Link:   # a SYNTHETIC transport link (milestone 10): beside the parent chain, never in it
+    id_pattern: '^LNK-[0-9]+$'
+    id_template: 'LNK-{n}'
+    transport: true
   Alarm:
     id_pattern: '^ALM-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
     id_template: 'ALM-{uuid}'
@@ -43,6 +47,18 @@ relations:
   - {name: raised_on, src: Alarm, dst: Cell}
   - {name: grouped_into, src: Alarm, dst: Incident}
   - {name: applied_to, src: ChangeEvent, dst: Site}
+  - {name: connects, src: Link, dst: Site}
+  - {name: connects, src: Link, dst: AggregationNode}
+  - {name: connects, src: Link, dst: Core}
+
+# What a Link may join, by role (milestone 10; SYNTHETIC): its two end types, in order. A site
+# carries traffic while any path from it to the core has no failed node or link. Cells are never
+# a link end: they hang off their site's equipment, not the transport network.
+link_roles:
+  main: {ends: [Site, AggregationNode]}         # a site's uplink to its parent (the tree)
+  backup: {ends: [Site, AggregationNode]}       # a dual-homed site's second uplink
+  ring: {ends: [AggregationNode, AggregationNode]}
+  core_uplink: {ends: [AggregationNode, Core]}
 
 teams:
   - {code: ran, name: RAN}
