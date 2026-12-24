@@ -1,4 +1,4 @@
-.PHONY: help setup lint format typecheck test check data topology calibrate baseline features candidates evaluate validation-report correlation-report labels classify classification-report final-eval agent-questions agent-eval demo tune-correlation train union diagnose separation promote rollback inject clean clean-stack clean-plan \
+.PHONY: help setup lint format typecheck test check data topology calibrate calibrate-transport baseline features candidates evaluate validation-report correlation-report labels classify classification-report final-eval agent-questions agent-eval demo tune-correlation train union diagnose separation promote rollback inject clean clean-stack clean-plan \
 	env-check up down ps logs spark-smoke detect detect-stop correlate correlate-stop correlate-check console console-stop console-user k8s-up k8s-down k8s-status corrections detect-check detect-reset db-migrate db-topology replay sink replay-check dashboards \
 	test-integration
 
@@ -44,6 +44,9 @@ topology:  ## Rebuild only the SYNTHETIC topology from data/processed/subset.jso
 
 calibrate:  ## Fit MODELED cell capacity on processed training days -> kpi_calibration.json
 	uv run python -m producer.kpi_model
+
+calibrate-transport:  ## Fit MODELED transport capacity (links, aggregation nodes) on training days -> transport_calibration.json (M10)
+	uv run python -m producer.transport_load
 
 baseline:  ## Fit the seasonal KPI baseline (cell, weekday, hour) on processed training days
 	uv run python -m streaming.baseline $(ARGS)

@@ -120,6 +120,7 @@ def test_injector_errors_reach_callers_as_replay_errors(
     def fail(*_a: object, **_k: object) -> None:
         raise replay.injector.InjectorError("schedule drifted: re-run make inject")
 
+    monkeypatch.setattr(replay.injector, "split_loads", lambda *_a, **_k: None)
     monkeypatch.setattr(replay.injector, "for_days", fail)
     with pytest.raises(replay.ReplayError, match="re-run make inject"):
         replay.telemetry_for(data_dir, [DAY], inject=True)

@@ -16,7 +16,7 @@ version: 1
 
 seeds:            # one schedule per split; same seed -> same schedule
   train: 20131104
-  validation: 20131202
+  validation: 20131210  # M10: a fresh seed, so v1's validation-20131202 file stays as it was
   test: 20131216  # generated only with --final-eval (Rule 7)
 
 faults_per_day: [3, 5]        # inclusive; uniform per day
@@ -26,6 +26,8 @@ change_lead_intervals: [1, 2] # a config push's change event comes this many int
 transport:                    # MODELED reroute effects (specs/milestones/milestone-10.md)
   hop_latency: 0.1            # a rerouted site's latency x (1 + this x extra hops)
   compound_share: 0.4         # link cuts that cut two links at once (a shared duct)
+  congestion_onset: 0.8       # an element above this utilisation slows its traffic
+  min_effect: 0.05            # a change under 5% is neither applied nor recorded
 impact:                       # what each fault did, for the ground truth (evaluation only)
   lost_service_max: 0.05      # traffic factor at or below this: the cells lost service
   degraded_latency_min: 1.5   # a reroute at least this much slower counts as degraded

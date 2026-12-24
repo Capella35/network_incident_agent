@@ -49,7 +49,7 @@ from common.changes import ChangeEvent
 from common.domain import load_domain
 from common.domain.loader import FrozenModel, read_config, require_ordered
 from common.reports import FieldReport
-from producer import manifest, milan, reports, topology
+from producer import manifest, milan, reports, topology, transport_load
 
 log = logging.getLogger("producer.injector")
 
@@ -100,6 +100,8 @@ class TransportParams(FrozenModel):
 
     hop_latency: float = Field(ge=0)  # a rerouted site's latency x (1 + this x extra hops)
     compound_share: float = Field(ge=0, le=1)  # link cuts that cut two links at once
+    congestion_onset: float = Field(gt=0, lt=1)  # utilisation above which an element slows
+    min_effect: float = Field(ge=0, lt=1)  # a smaller change is neither applied nor recorded
 
 
 class ImpactParams(FrozenModel):
@@ -157,6 +159,7 @@ class InjectedFault:
     isolated_sites: tuple[str, ...] = ()
     rerouted_sites: tuple[str, ...] = ()
     reroute_latency: tuple[float, ...] = ()
+    congested_sites: tuple[str, ...] = ()  # slowed or losing traffic on a congested element
     # Where a customer would notice it (field reports): every affected cell, except that a
     # transport fault is noticed at its isolated sites (or, if none, its slowed ones).
     noticed_cells: tuple[str, ...] = ()
@@ -209,34 +212,100 @@ class _Where:
     isolated_sites: tuple[str, ...] = ()
     rerouted_sites: tuple[str, ...] = ()
     reroute_latency: tuple[float, ...] = ()
+    congested_sites: tuple[str, ...] = ()
 
 
-def _transport_effect(index: topology.Index, failed: frozenset[str], cfg: Config) -> _Where:
-    """The sites `failed` cuts off or reroutes, with the MODELED extra-hop latency."""
+Steps = list[dict[str, tuple[float, float]]]  # per interval: site -> (traffic, latency) factors
+
+
+def _steps(
+    index: topology.Index,
+    loads: transport_load.Loads,
+    failed: frozenset[str],
+    *,
+    traffic_factor: float,
+    hops: dict[str, float],
+    window: Sequence[datetime],
+    min_effect: float,
+) -> Steps:
+    """A transport fault's multipliers per interval: its isolated sites' traffic x
+    `traffic_factor`; a rerouted site's latency x its extra-hop factor (`hops`); congestion from
+    the rerouted load on top (`transport_load.congestion`); a change under `min_effect` (below
+    what any KPI would show) is dropped, so the ground truth never lists a site nothing visible
+    happened to. The one place both the impact and
+    the telemetry effects come from, so they never disagree."""
     isolated = index.isolated_by(failed)
+    out: Steps = []
+    for at in window:
+        jam = transport_load.congestion(index, failed, loads, at)
+        per = {s: (traffic_factor, 1.0) for s in isolated}
+        for site in sorted(hops.keys() | jam.keys()):
+            traffic, latency = jam.get(site, (1.0, 1.0))
+            latency *= hops.get(site, 1.0)
+            if traffic < 1 - min_effect or latency > 1 + min_effect:
+                per[site] = (traffic, latency)
+        out.append(per)
+    return out
+
+
+def _window(onset: datetime, duration: int) -> list[datetime]:
+    return [onset + k * INTERVAL for k in range(duration)]
+
+
+def _transport_effect(
+    index: topology.Index,
+    failed: frozenset[str],
+    cfg: Config,
+    *,
+    loads: transport_load.Loads,
+    window: Sequence[datetime],
+    traffic_factor: float,
+) -> _Where:
+    """The sites `failed` cuts off, reroutes (MODELED extra-hop latency) or congests during
+    `window`, and the fault's impact."""
     rerouted, latency = [], []
     for site in index.rerouted_by(failed):
         normal, now = index.route(site), index.route(site, failed)
         extra = max(0, (len(now or ()) - len(normal or ())) // 2)  # a route is node, link, ...
         rerouted.append(site)
         latency.append(1 + cfg.transport.hop_latency * extra)
-    lost = tuple(c for s in isolated for c in index.cells_under(s))
-    slowed = tuple(
-        c for s, f in zip(rerouted, latency, strict=True) if f > 1 for c in index.cells_under(s)
+    hops = dict(zip(rerouted, latency, strict=True))
+    steps = _steps(
+        index,
+        loads,
+        failed,
+        traffic_factor=traffic_factor,
+        hops=hops,
+        window=window,
+        min_effect=cfg.transport.min_effect,
     )
-    if lost:
-        impact = Impact.ISOLATED
-    elif any(f >= cfg.impact.degraded_latency_min for f in latency):
-        impact = Impact.DEGRADED
-    else:
-        impact = Impact.NONE
+    isolated = index.isolated_by(failed)
+    affected = sorted({s for per in steps for s in per})
+    congested = sorted(
+        {
+            s
+            for per in steps
+            for s, (tm, lm) in per.items()
+            if s not in isolated and (tm < 1 or lm > hops.get(s, 1.0))
+        }
+    )
+    serious = any(
+        tm < 1 or lm >= cfg.impact.degraded_latency_min
+        for per in steps
+        for s, (tm, lm) in per.items()
+        if s not in isolated
+    )
+    impact = Impact.ISOLATED if isolated else Impact.DEGRADED if serious else Impact.NONE
+    cells = tuple(sorted(c for s in affected for c in index.cells_under(s)))
+    lost = tuple(c for s in isolated for c in index.cells_under(s))
     return _Where(
-        cells=tuple(sorted((*lost, *slowed))),
-        noticed_cells=lost or (slowed if impact is Impact.DEGRADED else ()),
+        cells=cells,
+        noticed_cells=lost or (cells if impact is Impact.DEGRADED else ()),
         impact=impact,
         isolated_sites=isolated,
         rerouted_sites=tuple(rerouted),
         reroute_latency=tuple(latency),
+        congested_sites=tuple(congested),
     )
 
 
@@ -248,6 +317,7 @@ def _draw(
     fid: str,
     *,
     pairs: Sequence[tuple[str, str]],
+    loads: transport_load.Loads,
 ) -> InjectedFault:
     """One candidate fault on one day (the caller rejects it if it overlaps another)."""
     names = sorted(cfg.types)
@@ -264,9 +334,17 @@ def _draw(
     else:
         root = rng.choice(_roots(index, level))
     duration = rng.randint(*params.duration)
+    onset = slots[rng.randrange(len(slots) - duration + 1)]
     traffic_factor = rng.uniform(*params.traffic_factor)
     if params.transport:
-        where = _transport_effect(index, frozenset({root} | ({second} if second else set())), cfg)
+        where = _transport_effect(
+            index,
+            frozenset({root} | ({second} if second else set())),
+            cfg,
+            loads=loads,
+            window=_window(onset, duration),
+            traffic_factor=traffic_factor,
+        )
     else:
         cells = index.cells_under(root)
         lost = traffic_factor <= cfg.impact.lost_service_max
@@ -277,7 +355,7 @@ def _draw(
         root_node=root,
         root_level=level,
         cells=where.cells,
-        onset=slots[rng.randrange(len(slots) - duration + 1)],
+        onset=onset,
         duration=duration,
         severity=str(rng.choice(fault.severities)),
         traffic_factor=traffic_factor,
@@ -289,14 +367,21 @@ def _draw(
         isolated_sites=where.isolated_sites,
         rerouted_sites=where.rerouted_sites,
         reroute_latency=where.reroute_latency,
+        congested_sites=where.congested_sites,
         noticed_cells=where.noticed_cells,
     )
 
 
 def schedule(
-    split: splits.Split, index: topology.Index, cfg: Config, *, final_eval: bool = False
+    split: splits.Split,
+    index: topology.Index,
+    cfg: Config,
+    *,
+    loads: transport_load.Loads,
+    final_eval: bool = False,
 ) -> list[InjectedFault]:
-    """The split's fault schedule. Deterministic in (split seed, config, topology)."""
+    """The split's fault schedule. Deterministic in (split seed, config, topology, and the
+    split's traffic, which sets where rerouted load congests: `loads`)."""
     if split is splits.Split.TEST and not final_eval:
         raise InjectorError("test-week faults are generated once, for the final numbers")
     seed = cfg.seeds[split]
@@ -309,7 +394,10 @@ def schedule(
         slots = milan.day_intervals(day)
         for _ in range(rng.randint(*cfg.faults_per_day)):
             fid = f"{split}-{seed}-{len(placed):03d}"
-            tries = (_draw(rng, slots, index, cfg, fid, pairs=pairs) for _ in range(_MAX_TRIES))
+            tries = (
+                _draw(rng, slots, index, cfg, fid, pairs=pairs, loads=loads)
+                for _ in range(_MAX_TRIES)
+            )
             f = next((c for c in tries if not any(c.overlaps(p) for p in placed)), None)
             if f is None:
                 log.warning("%s: no free slot for a fault on %s; skipped", split, day)
@@ -361,12 +449,13 @@ def for_days(
     index: topology.Index,
     cfg: Config,
     *,
+    loads: transport_load.Loads,
     final_eval: bool = False,
     report_cfg: reports.Config | None = None,
 ) -> Injection:
     """The split's faults that touch `days`, with the change events and field reports logged
     on those days (both made from the whole schedule, so a day's do not depend on the range)."""
-    whole = schedule(split, index, cfg, final_eval=final_eval)
+    whole = schedule(split, index, cfg, loads=loads, final_eval=final_eval)
     start, end = milan.window(days)
     faults, events = in_window(whole, change_events(whole, index, cfg, split), start, end)
     made = reports.generate(
@@ -389,6 +478,15 @@ def in_window(
 def ground_truth_path(processed: Path, split: splits.Split, cfg: Config) -> Path:
     """Where `make inject` writes the split's schedule (its `.meta.json` sits beside it)."""
     return processed / GROUND_TRUTH_DIR / f"{split}-{cfg.seeds[split]}.parquet"
+
+
+def split_loads(
+    data_dir: Path, split: splits.Split, index: topology.Index, cfg: Config, *, final_eval: bool
+) -> transport_load.Loads:
+    """The traffic and MODELED transport capacities a split's schedule is made with."""
+    return transport_load.load(
+        data_dir, split, index, onset=cfg.transport.congestion_onset, final_eval=final_eval
+    )
 
 
 def check_schedule(processed: Path, split: splits.Split, cfg: Config, fp: str) -> None:
@@ -415,14 +513,18 @@ def fingerprint(faults: Iterable[InjectedFault]) -> str:
 # --- Effects ---------------------------------------------------------------------------------
 
 
-def effects(faults: Iterable[InjectedFault], index: topology.Index) -> pl.DataFrame:
+def effects(
+    faults: Iterable[InjectedFault],
+    index: topology.Index,
+    loads: transport_load.Loads,
+    cfg: Config,
+) -> pl.DataFrame:
     """Per (square_id, interval_start): traffic and latency multipliers (product if several).
-    A transport fault scales its isolated sites' traffic and its rerouted sites' latency."""
+    A transport fault's come from `_steps`, interval by interval (its `loads`)."""
     cell_squares = {c: sq for sq, c in index.cells_by_square().items()}
     rows: list[tuple[int, datetime, float, float]] = []
     for f in faults:
-        per_cell = _per_cell(f, index)
-        for k in range(f.duration):
+        for k, per_cell in enumerate(_per_cell(f, index, loads, cfg)):
             intensity = min(1.0, (k + 1) / f.ramp)
             t = f.onset + k * INTERVAL
             rows.extend(
@@ -444,15 +546,24 @@ def effects(faults: Iterable[InjectedFault], index: topology.Index) -> pl.DataFr
     )
 
 
-def _per_cell(f: InjectedFault, index: topology.Index) -> dict[str, tuple[float, float]]:
-    """A fault's full (traffic, latency) multipliers per affected cell."""
+def _per_cell(
+    f: InjectedFault, index: topology.Index, loads: transport_load.Loads, cfg: Config
+) -> Steps:
+    """A fault's full (traffic, latency) multipliers per affected cell, per interval."""
     if not f.transport:
-        return dict.fromkeys(f.cells, (f.traffic_factor, f.latency_factor))
-    out = {c: (f.traffic_factor, 1.0) for s in f.isolated_sites for c in index.cells_under(s)}
-    for site, latency in zip(f.rerouted_sites, f.reroute_latency, strict=True):
-        if latency > 1:
-            out.update(dict.fromkeys(index.cells_under(site), (1.0, latency)))
-    return out
+        return [dict.fromkeys(f.cells, (f.traffic_factor, f.latency_factor))] * f.duration
+    failed = frozenset({f.root_node} | ({f.second_root} if f.second_root else set()))
+    hops = dict(zip(f.rerouted_sites, f.reroute_latency, strict=True))
+    steps = _steps(
+        index,
+        loads,
+        failed,
+        traffic_factor=f.traffic_factor,
+        hops=hops,
+        window=_window(f.onset, f.duration),
+        min_effect=cfg.transport.min_effect,
+    )
+    return [{c: v for s, v in per.items() for c in index.cells_under(s)} for per in steps]
 
 
 def _square(cell_squares: dict[str, int], cell: str) -> int:
@@ -503,6 +614,7 @@ def _ground_truth_frame(faults: Sequence[InjectedFault]) -> pl.DataFrame:
             "isolated_sites": sites,
             "rerouted_sites": sites,
             "noticed_cells": sites,
+            "congested_sites": sites,
             "reroute_latency": pl.List(pl.Float64),
         },
     )
@@ -557,7 +669,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         cfg = load_config()
         index = topology.load_index(processed)
-        faults = schedule(args.split, index, cfg, final_eval=args.final_eval)
+        loads = split_loads(args.data_dir, args.split, index, cfg, final_eval=args.final_eval)
+        faults = schedule(args.split, index, cfg, loads=loads, final_eval=args.final_eval)
     except (InjectorError, FileNotFoundError, ValueError) as exc:  # ValueError: bad config
         log.error("%s", exc)
         return 1

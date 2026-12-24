@@ -12,6 +12,7 @@ Every `make` target, what it does, and its cautions. `CLAUDE.md` keeps only the 
 | **Milestone 6 demo, one command:** stack up → migrations, topology, dashboards → detector, correlator, console → a fault-injected validation day (2013-12-03) replayed by the parity check with the sink beside it → console, Grafana and MLflow URLs (~3 min). Needs the processed data, the env file and the champions in MLflow (it trains nothing); safe to rerun (each run is a new replay) | `make demo` |
 | Verify + process Milan files in `data/raw/`, then build the topology | `make data` (`ARGS="--date 2013-11-01 --delete-raw"`, `--force`) |
 | Rebuild only the synthetic topology (tree + transport links, M10) | `make topology` |
+| Fit the MODELED transport capacities (links, aggregation nodes) on the training days, for the injector's congestion (M10; after `make topology`; its own file, so no `make baseline` refit) | `make calibrate-transport` |
 | Fit modeled cell capacity on training days | `make calibrate` |
 | Write a split's SYNTHETIC fault schedule (ground truth, read only by `src/evaluation/`) | `make inject ARGS="--split validation"` |
 | Fit the detection reference on training weeks: seasonal KPI baseline (cell, weekday, hour) + MODELED latency-vs-load curve; refit after `make calibrate` or a `features.yaml` change | `make baseline` |

@@ -38,6 +38,9 @@ RULES = (
     # detectors, correlator, classifier, and agent get telemetry via `replay.telemetry_for`,
     # which returns rows and counts, never the faults.
     Rule("producer.injector", allowed_in=("producer", "evaluation"), why="Rule 6"),
+    # Milestone 10: the MODELED transport capacities and congestion are the injector's own
+    # effects; the correlator, classifier and agent must infer a failure, never read them.
+    Rule("producer.transport_load", allowed_in=("producer",), why="Rule 15"),
     # Beyond tuning and promotion (which get numbers back), nothing reaches evaluation/ at all,
     # not even through a helper: incidents open only from detector output, and the classifier,
     # agent and console never see it. Modules, not all of models/: the job imports models/, so a
