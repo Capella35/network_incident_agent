@@ -81,3 +81,23 @@ def test_a_champion_promoted_on_other_validation_data_is_refused(
     monkeypatch.setattr(tune.data_prep, "snapshot", lambda _d, _days: "reprocessed")
     with pytest.raises(ValueError, match=r"v1 was promoted on .*'snap'.*promote again"):
         validation_report.score(Path(), promoted)
+
+
+def test_with_new_schedule_only_the_fault_schedule_may_differ(
+    promoted: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = report.score  # the fixture's FakeScore: schedule "fp", the one promoted on
+    monkeypatch.setattr(report, "score", lambda *a, **k: (fake(*a, **k)[0], "mesh"))
+    with (
+        pytest.raises(ValueError, match="promote again"),
+        validation_report.champion_scored(Path()),
+    ):
+        pass  # the strict default: the promotion gate's numbers were judged on "fp"
+    with validation_report.champion_scored(Path(), new_schedule=True) as c:
+        assert (c.fault_schedule, c.promoted_schedule) == ("mesh", "fp")
+    monkeypatch.setattr(tune.data_prep, "snapshot", lambda _d, _days: "reprocessed")
+    with (
+        pytest.raises(ValueError, match="promote again"),
+        validation_report.champion_scored(Path(), new_schedule=True),
+    ):
+        pass  # other data than it was promoted on: still refused

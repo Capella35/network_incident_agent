@@ -193,7 +193,7 @@ def test_a_complete_incident_is_not_held_back_by_an_incomplete_one() -> None:
     store.last, store.lagging_cells = t(1), {"CELL-3-1"}  # only AGG-2's evidence is late
     clock.advance(61)
     (w,) = c.due(CFG)
-    assert w.correlated.incident.aggregation_node == "AGG-1"
+    assert w.correlated.incident.aggregation_nodes == ("AGG-1",)
     assert c.pending() == 1  # the AGG-2 incident waits
 
 

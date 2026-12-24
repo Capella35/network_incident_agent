@@ -12,7 +12,7 @@ from evaluation import ground_truth, metrics, report
 from producer import injector
 from streaming import features, offline
 from tests.evaluation.conftest import DAY, FAULTS, INDEX, SITE, SLOTS, alarms, gaps, t
-from tests.factories import flat_baseline
+from tests.factories import SOURCES, flat_baseline
 
 SPLIT = splits.Split.VALIDATION
 
@@ -30,13 +30,16 @@ def _injected(f: ground_truth.Fault) -> injector.InjectedFault:
         traffic_factor=0.0,
         latency_factor=1.0,
         ramp=1,
-        impact=injector.Impact.ISOLATED,
+        impact=f.impact,
+        second_root=f.second_root,
     )
 
 
 def _write_truth(data_dir: Path, faults: tuple[ground_truth.Fault, ...]) -> None:
     schedule = [_injected(f) for f in faults]
-    injector.write_ground_truth(schedule, SPLIT, injector.load_config(), data_dir / "processed")
+    injector.write_ground_truth(
+        schedule, SPLIT, injector.load_config(), data_dir / "processed", sources=SOURCES
+    )
 
 
 def test_ground_truth_round_trips_with_its_fingerprint(tmp_path: Path) -> None:
@@ -45,6 +48,7 @@ def test_ground_truth_round_trips_with_its_fingerprint(tmp_path: Path) -> None:
     assert truth.faults == FAULTS  # sorted by onset
     assert truth.fingerprint == injector.fingerprint([_injected(f) for f in FAULTS[::-1]])
     assert ground_truth.fingerprint(tmp_path, SPLIT) == truth.fingerprint  # without the faults
+    assert ground_truth.made_from(tmp_path, SPLIT) == SOURCES
 
 
 def test_missing_ground_truth_names_the_command(tmp_path: Path) -> None:

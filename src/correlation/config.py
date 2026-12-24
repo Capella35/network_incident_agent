@@ -57,7 +57,8 @@ def load_settings() -> Settings:
 
 
 # Bump when grouping or ranking code changes what incidents it makes from the same settings.
-REVISION = 1
+# 2: milestone 10, grouping by transport segment.
+REVISION = 2
 
 
 def correlator_version(settings: Settings) -> str:

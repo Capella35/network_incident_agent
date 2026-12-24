@@ -50,7 +50,7 @@ from correlation import evidence
 from correlation.config import Settings, correlator_version, load_settings
 from correlation.pipeline import Correlated, correlate
 from correlation.rank import Candidate, Inputs
-from evaluation import ground_truth, metrics, report, validation_report
+from evaluation import ground_truth, mesh_bars, metrics, report, validation_report
 from evaluation.ground_truth import Fault
 from models import cli, detectors, tracking
 from producer import milan, replay, topology
@@ -364,24 +364,30 @@ class Prepared:
 
     champion_version: str
     fault_schedule: str
+    promoted_schedule: str  # the champion's; another than `fault_schedule` on the mesh (M10)
     snapshot: str
     days: tuple[date, ...]
     m2_false_per_day: float  # the provisional M2 grouping of the same alarms
     messages: tuple[AlarmMessage, ...]
     faults: tuple[Fault, ...]
+    outcomes: tuple[metrics.FaultOutcome, ...]  # the champion's detection, per fault
+    sources: dict[str, str]  # what the schedule was made from (`ground_truth.made_from`)
     inputs: Inputs  # with the current settings; `correlated_with` swaps them
 
 
 def prepare(data_dir: Path) -> Prepared:
     """Score the champion, read the ground truth, build the evidence. Raises ValueError as
     `validation_report.champion_scored`, or if the ground truth changed while scoring."""
-    with validation_report.champion_scored(data_dir) as champ:
+    # Milestone 10: detector v1 unchanged on the mesh's new schedule (its bars require it)
+    with validation_report.champion_scored(data_dir, new_schedule=True) as champ:
         v, champ_alarms = champ.validation, champ.alarms
         days, reference, snapshot = v.days, v.reference, v.snapshot
-        champion_version, schedule, m2_false = (
+        champion_version, schedule, promoted, m2_false, outcomes = (
             champ.version,
             champ.fault_schedule,
+            champ.promoted_schedule,
             champ.result.false_per_day,
+            champ.result.outcomes,
         )
     del champ, v  # the validation feature frame: only the alarms are needed from here on
     for day in days:
@@ -396,11 +402,14 @@ def prepare(data_dir: Path) -> Prepared:
     return Prepared(
         champion_version=champion_version,
         fault_schedule=schedule,
+        promoted_schedule=promoted,
         snapshot=snapshot,
         days=tuple(days),
         m2_false_per_day=m2_false,
         messages=tuple(messages(champ_alarms, run=RUN, detector=detector)),
         faults=truth.faults,
+        outcomes=outcomes,
+        sources=ground_truth.made_from(data_dir, splits.Split.VALIDATION),
         inputs=inputs,
     )
 
@@ -434,18 +443,25 @@ def context_for(
     )
 
 
+def incidents_with(p: Prepared, settings: Settings) -> list[Correlated]:
+    """`p`'s alarms correlated with `settings`."""
+    inputs = dataclasses.replace(p.inputs, settings=settings)
+    return correlate(p.messages, inputs, until=last_interval(p.days))
+
+
 def correlated_with(p: Prepared, settings: Settings) -> CorrelationResult:
     """`p`'s alarms correlated with `settings` and graded."""
-    inputs = dataclasses.replace(p.inputs, settings=settings)
-    correlated = correlate(p.messages, inputs, until=last_interval(p.days))
-    return measure(correlated, p.faults, days=p.days)
+    return measure(incidents_with(p, settings), p.faults, days=p.days)
 
 
 def provenance(p: Prepared) -> dict[str, str]:
     return {
         "Split": report.VALIDATION_SPLIT,
         "Fault schedule": f"SYNTHETIC, fingerprint {p.fault_schedule[:8]}",
-        "Champion": f"{tracking.MODEL} v{p.champion_version}",
+        **{f"Made from: {k}": v[:8] for k, v in sorted(p.sources.items())},
+        "Champion": f"{tracking.MODEL} v{p.champion_version}, promoted on fault schedule "
+        f"{p.promoted_schedule[:8]}"
+        + ("" if p.promoted_schedule == p.fault_schedule else ", scored unchanged on this one"),
         "Code": tracking.code_version(),
     }
 
@@ -454,6 +470,7 @@ def run_tags(p: Prepared, role: str) -> dict[str, str]:
     """The MLflow tags of a run on `p` (this report, or tuning)."""
     return {
         **tracking.validation_tags(p.snapshot, p.fault_schedule),
+        **p.sources,
         "role": role,
         "champion_version": p.champion_version,
     }
@@ -465,10 +482,12 @@ def run(data_dir: Path) -> str:
     p = prepare(data_dir)
     settings = p.inputs.settings
     version = correlator_version(settings)
-    result = correlated_with(p, settings)
+    correlated = incidents_with(p, settings)
+    result = measure(correlated, p.faults, days=p.days)
+    bars = mesh_bars.measure(p.outcomes, correlated, p.faults, days=p.days)
     md = render(
         result, {**provenance(p), "Correlator": version}, m2_false_per_day=p.m2_false_per_day
-    )
+    ) + "\n".join(["", *mesh_bars.render(bars), ""])
     peak = process.check_budget(ROLE, detectors.load_config().memory_budget_mib)
     with tracking.start_run(report.EXPERIMENT, run_name=ROLE):
         mlflow.set_tags({**run_tags(p, ROLE), "grouping": version})
@@ -476,6 +495,7 @@ def run(data_dir: Path) -> str:
         mlflow.log_metrics(
             {
                 **mlflow_metrics(result),
+                **mesh_bars.mlflow_metrics(bars),
                 "m2.false_per_day": p.m2_false_per_day,
                 "peak_rss_mib": peak,
             }

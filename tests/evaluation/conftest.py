@@ -34,6 +34,7 @@ from evaluation import labels
 from evaluation.correlation_report import RUN
 from evaluation.ground_truth import Fault
 from producer import milan
+from producer.injector import Impact
 from tests.classification.conftest import frame, row
 from tests.factories import INDEX
 
@@ -48,10 +49,19 @@ def t(i: int) -> datetime:
 SITE = INDEX.cell_sites()
 
 
-def fault(fid: str, ftype: str, cells: tuple[str, ...], start: int, end: int) -> Fault:
+def fault(
+    fid: str,
+    ftype: str,
+    cells: tuple[str, ...],
+    start: int,
+    end: int,
+    *,
+    impact: Impact = Impact.DEGRADED,
+) -> Fault:
     """A fault rooted at its cells' lowest common ancestor."""
     root = INDEX.common_ancestors(cells)[0]
-    return Fault(fid, ftype, cells, t(start), t(end), root, INDEX.nodes[root].node_type)
+    node_type = INDEX.nodes[root].node_type
+    return Fault(fid, ftype, cells, t(start), t(end), root, node_type, impact, None)
 
 
 FAULTS = (
@@ -114,7 +124,7 @@ def correlated(
     incident = Incident(
         incident_id=f"INC-{name}",
         replay_run_id=RUN,
-        aggregation_node="AGG-1",
+        aggregation_nodes=("AGG-1",),
         alarm_ids=tuple(f"{name}-{i}" for i in range(alarms)),
         affected_cells=cells,
         opened_at=t(span[0]),

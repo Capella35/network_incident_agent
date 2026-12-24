@@ -56,6 +56,9 @@ Search before you write (`CLAUDE.md` → Code quality). Existing helpers, by mod
 - `common.domain` `Lifecycle.actions_from` / `correcting` / `Domain.topology_type_of`
 - `common.domain` `Domain.transport_type` / `link_role` / `check_link` (Milestone 10 transport links: which roles join which node types)
 - `producer.topology.Index.route` / `isolated_by` / `rerouted_by`, `load_links` (M10: a site's route to the core and which sites a failure cuts off or moves)
+- `producer.topology.Index.uplink_nodes` (M10: a site's transport segment, the correlator's grouping key); `topology.compound_pairs` (the link pairs one fault can cut); `topology.split_failures` (failures the grouping would split)
+- `evaluation.mesh_bars.measure` / `render` (M10: every bar with both denominators; impact and no-impact faults never merged)
+- `evaluation.ground_truth.made_from` (M10: the topology-links and transport-calibration hashes a schedule was made with, for every report)
 - `producer.transport_load.congestion` / `load` (M10, injector only: MODELED transport capacity and the congestion a failure causes; never import outside `producer`)
 - `tests/console/conftest.py` (`FakeConn`: a `console_writer` connection)
 - `common.db.dict_rows` (a query's rows as dicts)
