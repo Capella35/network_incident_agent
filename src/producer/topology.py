@@ -6,6 +6,12 @@ One grid square = one Cell. Each row of the subset block is cut, west to east, i
 `sectors_per_site` squares; each strip is one Site. Sites are clustered into AggregationNodes by
 seeded k-means on location, and every AggregationNode hangs off one Core. Real networks are not
 built like this; the topology is labelled synthetic everywhere it is used (CLAUDE.md Rule 9).
+
+Beside that tree, transport links (milestone 10; `link_roles` in `entities.yaml`): every site's
+main uplink to its parent; a backup uplink to the next-nearest aggregation node for a seeded
+share of sites; the aggregation nodes in a ring, in angular order around the core; and core
+uplinks from the aggregation nodes nearest the core. The tree and every node ID are built
+before the links and do not depend on them.
 """
 
 from __future__ import annotations
@@ -17,8 +23,9 @@ import logging
 import math
 import random
 import sys
+from collections import deque
 from collections.abc import Iterable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, astuple, dataclass
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
@@ -33,23 +40,29 @@ log = logging.getLogger("producer.topology")
 
 NODE_COLUMNS = ("node_id", "node_type", "parent_id", "lat", "lon", "square_id")
 EDGE_COLUMNS = ("src", "dst", "relation")
+LINK_COLUMNS = ("link_id", "role", "end_a", "end_b")
 
 
 class TopologyConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    version: int = Field(ge=1, le=1)
+    version: int = Field(ge=2, le=2)
     seed: int
     sectors_per_site: int = Field(ge=1)
-    aggregation_nodes: int = Field(ge=1)
+    aggregation_nodes: int = Field(ge=3)  # the ring needs three
     min_sites_per_aggregation_node: int = Field(ge=1)
     max_sites_per_aggregation_node: int = Field(ge=1)
     kmeans_iterations: int = Field(ge=1)
+    transport_seed: int
+    dual_homed_share: float = Field(ge=0, le=1)
+    core_uplinks: int = Field(ge=1)
 
     @model_validator(mode="after")
     def _bounds(self) -> TopologyConfig:
         if self.min_sites_per_aggregation_node > self.max_sites_per_aggregation_node:
             raise ValueError("min_sites_per_aggregation_node > max_sites_per_aggregation_node")
+        if self.core_uplinks > self.aggregation_nodes:
+            raise ValueError("core_uplinks > aggregation_nodes")
         return self
 
 
@@ -73,12 +86,30 @@ class Node:
 
 
 @dataclass(frozen=True)
+class Link:
+    """A SYNTHETIC transport link (milestone 10): `role` from `entities.yaml` `link_roles`,
+    which fixes the types of `end_a` and `end_b`, in that order."""
+
+    link_id: str
+    role: str
+    end_a: str
+    end_b: str
+
+
+@dataclass(frozen=True)
 class Topology:
     nodes: tuple[Node, ...]
     edges: tuple[tuple[str, str, str], ...]
+    links: tuple[Link, ...]
 
     def by_type(self, node_type: str) -> list[Node]:
         return [n for n in self.nodes if n.node_type == node_type]
+
+
+def _roles() -> tuple[str, str, str, str]:
+    """The link roles in `entities.yaml` order: main, backup, ring, core uplink."""
+    main, backup, ring, core_uplink = load_domain().link_roles
+    return main, backup, ring, core_uplink
 
 
 def _mean(points: list[tuple[float, float]]) -> tuple[float, float]:
@@ -184,7 +215,52 @@ def build(
         for n in nodes
         if n.parent_id is not None
     )
-    return Topology(nodes=tuple(nodes), edges=edges)
+    links = _links(nodes, cfg, lat0)
+    Index(nodes, links)  # the links pass the same checks as on load (ValueError)
+    return Topology(nodes=tuple(nodes), edges=edges, links=links)
+
+
+def _links(nodes: list[Node], cfg: TopologyConfig, lat0: float) -> tuple[Link, ...]:
+    """The transport links of a built tree (module docstring), numbered main uplinks first
+    (site order), then backups, the ring, and the core uplinks. Distances are planar, as for
+    k-means; ties go to the lower node ID."""
+    main, backup, ring, core_uplink = _roles()
+    core_t, agg_t, site_t, _ = load_domain().topology_types()
+    (core,) = (n for n in nodes if n.node_type == core_t.name)
+    aggs = [n for n in nodes if n.node_type == agg_t.name]
+    sites = [n for n in nodes if n.node_type == site_t.name]
+
+    def dist(a: Node, b: Node) -> float:
+        return math.hypot((a.lon - b.lon) * math.cos(lat0), a.lat - b.lat)
+
+    rng = random.Random(cfg.transport_seed)  # noqa: S311 -- reproducible simulation
+    homed = set(rng.sample(range(len(sites)), round(cfg.dual_homed_share * len(sites))))
+    ends = [(main, s.node_id, str(s.parent_id)) for s in sites]  # every site has one
+    for i in sorted(homed):
+        site = sites[i]
+        other = min(
+            (a for a in aggs if a.node_id != site.parent_id),
+            key=lambda a: (dist(site, a), a.node_id),
+        )
+        ends.append((backup, site.node_id, other.node_id))
+    around = sorted(
+        aggs,
+        key=lambda a: (
+            math.atan2(a.lat - core.lat, (a.lon - core.lon) * math.cos(lat0)),
+            a.node_id,
+        ),
+    )
+    ends += [
+        (ring, a.node_id, b.node_id) for a, b in zip(around, around[1:] + around[:1], strict=True)
+    ]
+    nearest = sorted(aggs, key=lambda a: (dist(core, a), a.node_id))[: cfg.core_uplinks]
+    ends += [
+        (core_uplink, a.node_id, core.node_id) for a in sorted(nearest, key=lambda a: a.node_id)
+    ]
+    link_t = load_domain().transport_type()
+    return tuple(
+        Link(link_t.make_id(n=i), role, a, b) for i, (role, a, b) in enumerate(ends, start=1)
+    )
 
 
 def _fmt(v: object) -> str:
@@ -199,6 +275,7 @@ def write(topo: Topology, out_dir: Path, meta: dict[str, Any]) -> dict[str, str]
     """Write nodes/edges CSVs and a metadata file; returns output SHA-256s."""
     out_dir.mkdir(parents=True, exist_ok=True)
     nodes_path, edges_path = out_dir / "topology_nodes.csv", out_dir / "topology_edges.csv"
+    links_path = out_dir / "topology_links.csv"
     with nodes_path.open("w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh, lineterminator="\n")
         w.writerow(NODE_COLUMNS)
@@ -209,9 +286,14 @@ def write(topo: Topology, out_dir: Path, meta: dict[str, Any]) -> dict[str, str]
         w = csv.writer(fh, lineterminator="\n")
         w.writerow(EDGE_COLUMNS)
         w.writerows(topo.edges)
+    with links_path.open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh, lineterminator="\n")
+        w.writerow(LINK_COLUMNS)
+        w.writerows(astuple(link) for link in topo.links)
     shas = {
         "nodes_sha256": integrity.sha256_file(nodes_path),
         "edges_sha256": integrity.sha256_file(edges_path),
+        "links_sha256": integrity.sha256_file(links_path),
     }
     (out_dir / "topology_meta.json").write_text(
         json.dumps({**meta, **shas}, indent=2, sort_keys=True) + "\n", encoding="utf-8"
@@ -235,20 +317,107 @@ def load_nodes(nodes_csv: Path) -> list[Node]:
         ]
 
 
+def load_links(links_csv: Path) -> list[Link]:
+    """All links of a written `topology_links.csv` (SYNTHETIC, milestone 10)."""
+    with links_csv.open(newline="", encoding="utf-8") as fh:
+        return [Link(**{c: r[c] for c in LINK_COLUMNS}) for r in csv.DictReader(fh)]
+
+
+Route = tuple[str, ...]  # site, link, node, link, ..., core: the elements a site's traffic crosses
+
+
 class Index:
     """The SYNTHETIC topology as lookups: nodes by type, cells under any node, cell maps.
-    Shared by the replay, the fault injector, and (M3) the correlator."""
+    Shared by the replay, the fault injector, and (M3) the correlator. With `links`
+    (milestone 10), also each site's route to the core and which sites a failure isolates or
+    reroutes; the links are checked against the domain and the tree (ValueError)."""
 
-    def __init__(self, nodes: Iterable[Node]) -> None:
+    def __init__(self, nodes: Iterable[Node], links: Iterable[Link] = ()) -> None:
         self.nodes = {n.node_id: n for n in nodes}
         types = load_domain().topology_types()
-        self.cell_type, self.site_type = types[-1].name, types[-2].name
+        self.core_type, self.cell_type, self.site_type = (
+            types[0].name,
+            types[-1].name,
+            types[-2].name,
+        )
         self._by_type: dict[str, list[str]] = {}
         self._children: dict[str, list[str]] = {}
         for n in sorted(self.nodes.values(), key=lambda n: n.node_id):
             self._by_type.setdefault(n.node_type, []).append(n.node_id)
             if n.parent_id is not None:
                 self._children.setdefault(n.parent_id, []).append(n.node_id)
+        self.links = {link.link_id: link for link in links}
+        roles = list(load_domain().link_roles)
+        self._uplinks: dict[str, list[Link]] = {}  # a site's uplinks, main first
+        self._adjacent: dict[str, list[tuple[str, str]]] = {}  # between non-site nodes
+        for link in self.links.values():
+            self._check(link)
+            if self.nodes[link.end_a].node_type == self.site_type:
+                self._uplinks.setdefault(link.end_a, []).append(link)
+            else:
+                self._adjacent.setdefault(link.end_a, []).append((link.end_b, link.link_id))
+                self._adjacent.setdefault(link.end_b, []).append((link.end_a, link.link_id))
+        for ups in self._uplinks.values():
+            ups.sort(key=lambda k: (roles.index(k.role), k.link_id))
+        for hops in self._adjacent.values():
+            hops.sort()  # fewest-hop ties go to the lower node ID, then link ID
+        self._normal = (
+            {s: self.route(s) for s in self.of_type(self.site_type)} if self.links else {}
+        )
+
+    def _check(self, link: Link) -> None:
+        load_domain().check_link(link.role, link.end_a, link.end_b)
+        if missing := sorted({link.end_a, link.end_b} - self.nodes.keys()):
+            raise ValueError(f"{link.link_id} joins nodes not in the topology: {missing}")
+        if link.role == _roles()[0] and self.parent(link.end_a) != link.end_b:
+            raise ValueError(f"{link.link_id}: a main uplink must join a site to its parent")
+
+    def route(self, site_id: str, failed: frozenset[str] = frozenset()) -> Route | None:
+        """A site's route to the core avoiding the `failed` node and link IDs, or None if it
+        has none (isolated). The site uses its main uplink while that uplink, its aggregation
+        node and some path from there are up, and its backup only otherwise (active/standby);
+        from the aggregation node on, the fewest hops. Sites are never transit nodes."""
+        if not self.links:
+            raise ValueError("this topology has no transport links")
+        if unknown := sorted(failed - self.nodes.keys() - self.links.keys()):
+            raise ValueError(f"unknown failed elements: {unknown}")
+        if site_id in failed:
+            return None
+        for up in self._uplinks.get(site_id, ()):
+            if up.link_id not in failed and (rest := self._to_core(up.end_b, failed)):
+                return (site_id, up.link_id, *rest)
+        return None
+
+    def _to_core(self, start: str, failed: frozenset[str]) -> Route | None:
+        """The fewest-hop path from a non-site node to the core (breadth-first), or None."""
+        if start in failed:
+            return None
+        back: dict[str, tuple[str, str]] = {start: (start, "")}
+        queue = deque([start])
+        while queue:
+            node = queue.popleft()
+            if self.nodes[node].node_type == self.core_type:
+                path = [node]
+                while path[-1] != start:
+                    prev, link_id = back[path[-1]]
+                    path += [link_id, prev]
+                return tuple(reversed(path))
+            for other, link_id in self._adjacent.get(node, ()):
+                if link_id not in failed and other not in failed and other not in back:
+                    back[other] = (node, link_id)
+                    queue.append(other)
+        return None
+
+    def isolated_by(self, failed: frozenset[str]) -> tuple[str, ...]:
+        """The sites with no route to the core once `failed` is down, sorted."""
+        return tuple(s for s in self._normal if self.route(s, failed) is None)
+
+    def rerouted_by(self, failed: frozenset[str]) -> tuple[str, ...]:
+        """The sites that still reach the core once `failed` is down, but on another route
+        than their normal one, sorted."""
+        return tuple(
+            s for s, normal in self._normal.items() if self.route(s, failed) not in (None, normal)
+        )
 
     def of_type(self, node_type: str) -> list[str]:
         """Node IDs of one type, sorted."""
@@ -330,6 +499,7 @@ def run(data_dir: Path, config_path: Path | None = None) -> Topology:
     subset = json.loads(subset_path.read_text(encoding="utf-8"))
     topo = build(grid.load_squares(grid_path), subset["square_ids"], cfg)
     counts = {t: len(topo.by_type(t)) for t in (e.name for e in load_domain().topology_types())}
+    link_counts = {r: sum(k.role == r for k in topo.links) for r in load_domain().link_roles}
     meta = {
         "synthetic": True,
         "description": (
@@ -341,9 +511,14 @@ def run(data_dir: Path, config_path: Path | None = None) -> Topology:
         "grid_sha256": integrity.sha256_file(grid_path),
         "subset_sha256": integrity.sha256_file(subset_path),
         "counts": counts,
+        "link_counts": link_counts,
     }
     write(topo, data_dir / "processed", meta)
-    log.info("topology (synthetic): %s", ", ".join(f"{v} {k}" for k, v in counts.items()))
+    log.info(
+        "topology (synthetic): %s; links: %s",
+        ", ".join(f"{v} {k}" for k, v in counts.items()),
+        ", ".join(f"{v} {k}" for k, v in link_counts.items()),
+    )
     return topo
 
 

@@ -44,6 +44,8 @@ def test_writer_replaces_topology_atomically(rows: topology_db.TopologyRows) -> 
         assert cur.fetchone() == (len(rows.nodes),)
         cur.execute("SELECT count(*) FROM topology_edges")
         assert cur.fetchone() == (len(rows.edges),)
+        cur.execute("SELECT link_id, role, end_a, end_b FROM topology_links ORDER BY link_id")
+        assert sorted(cur.fetchall()) == sorted(rows.links)
         cur.execute("SELECT synthetic FROM topology_meta")
         assert cur.fetchone() == (True,)
 

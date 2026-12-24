@@ -1,9 +1,14 @@
 # SYNTHETIC topology parameters (milestone 1, step 4; specs/02-telemetry.md).
-# Changing any value changes node IDs downstream: record the reason in DECISIONS.md.
-version: 1
+# Changing any tree value changes node IDs downstream: record the reason in DECISIONS.md.
+# Version 2 (milestone 10, step 2) adds the transport links; they change no node or edge.
+version: 2
 seed: 20131101
 sectors_per_site: 3                  # adjacent grid squares (west -> east) that share one site
 aggregation_nodes: 5                 # sites are clustered into this many backhaul aggregation nodes
 min_sites_per_aggregation_node: 3    # a backhaul fault must be able to span several sites
 max_sites_per_aggregation_node: 16
 kmeans_iterations: 100
+# Transport links beside the tree (milestone 10; SYNTHETIC; DECISIONS.md 2026-12-23).
+transport_seed: 20131223             # its own draw, so the tree above never depends on it
+dual_homed_share: 0.5                # sites with a backup uplink: a modeling choice, not measured
+core_uplinks: 2                      # aggregation nodes uplinked to the one core (the pair is a SPOF)

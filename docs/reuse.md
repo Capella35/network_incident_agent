@@ -55,6 +55,7 @@ Search before you write (`CLAUDE.md` → Code quality). Existing helpers, by mod
 - `models.tracking.detector_spec` (a detector version's feature spec)
 - `common.domain` `Lifecycle.actions_from` / `correcting` / `Domain.topology_type_of`
 - `common.domain` `Domain.transport_type` / `link_role` / `check_link` (Milestone 10 transport links: which roles join which node types)
+- `producer.topology.Index.route` / `isolated_by` / `rerouted_by`, `load_links` (M10: a site's route to the core and which sites a failure cuts off or moves)
 - `tests/console/conftest.py` (`FakeConn`: a `console_writer` connection)
 - `common.db.dict_rows` (a query's rows as dicts)
 - `common.domain.loader.validation_reasons` (a pydantic error on one line)
