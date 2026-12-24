@@ -23,7 +23,7 @@ src/common/domain/
 
 Fault types and signatures are separate files on purpose: the injector shares the types but must not see the signatures, and `tests/test_import_boundaries.py` enforces that (by import, transitively, and by file name). Severity is an ordered enum (`minor < major < critical`).
 
-Postgres: `topology_nodes(node_id, node_type, parent_id, lat, lon, square_id)` (`square_id` set only for Cells) and `topology_edges(src, dst, relation)`, queried with recursive SQL or networkx. Each entity in `entities.yaml` has an `id_pattern` and an `id_template`; code builds IDs only through `make_id()`, which checks the result against the pattern.
+Postgres: `topology_nodes(node_id, node_type, parent_id, lat, lon, square_id)` (`square_id` set only for Cells) and `topology_edges(src, dst, relation)`, queried with recursive SQL (Milestone 10 adds `topology_links`, migration 015, and searches the links in memory: no networkx or other graph dependency, `DECISIONS.md` 2026-12-23). Each entity in `entities.yaml` has an `id_pattern` and an `id_template`; code builds IDs only through `make_id()`, which checks the result against the pattern.
 
 ## 2. Entities and relations
 
@@ -47,8 +47,20 @@ Core ──parent_of──► AggregationNode ──parent_of──► Site ─�
 | Alarm | `ALM-<uuid>` | cell, interval, KPI(s), score, detector version |
 | Incident | `INC-<uuid>` | alarms, root node, labels, status (see `04-correlation.md`) |
 | ChangeEvent | `CHG-<n>` | site(s), time, description |
+| Link | `LNK-<n>` | role, its two end nodes (SYNTHETIC transport link, Milestone 10; see below) |
 | FieldReport | `RPT-<n>` | site, time, text (SYNTHETIC trouble ticket; never names a fault) |
 | Team | enum | RAN, Field Ops, Transport, RAN Capacity, Core/Config |
+
+**Transport links (Milestone 10, SYNTHETIC).** A `Link` joins two topology nodes beside the parent chain, which stays unchanged: every Core, AggregationNode, Site and Cell ID is the same as in v1. `Link ──connects──► Site | AggregationNode | Core`. Its **role** (`entities.yaml` `link_roles`) fixes the two end types, in order:
+
+| Role | Ends | Meaning |
+|---|---|---|
+| `main` | Site, AggregationNode | a site's uplink to its parent (the tree) |
+| `backup` | Site, AggregationNode | a dual-homed site's second uplink |
+| `ring` | AggregationNode, AggregationNode | the aggregation ring |
+| `core_uplink` | AggregationNode, Core | an aggregation node's uplink to the core |
+
+A cell is never a link end (it hangs off its site's equipment). The loader rejects a role whose end is a cell, an unknown type, or a type without a `connects` relation; `Domain.check_link(role, a, b)` rejects a link whose end ID has no node type, is a cell, has the wrong type for the role, or joins a node to itself. A site carries traffic while some path from it to the core has no failed node or link. The `link_cut` fault type is added with the injector (Milestone 10 Step 3).
 
 **Naming:** where it fits, names follow telecom conventions (3GPP network resource models, TM Forum information framework) so the model reads naturally to a carrier. These standards are borrowed for naming only, not implemented.
 

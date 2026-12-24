@@ -54,6 +54,7 @@ Search before you write (`CLAUDE.md` → Code quality). Existing helpers, by mod
 - `correlation.evidence.telemetry_rows` (an incident window's `telemetry_raw` rows)
 - `models.tracking.detector_spec` (a detector version's feature spec)
 - `common.domain` `Lifecycle.actions_from` / `correcting` / `Domain.topology_type_of`
+- `common.domain` `Domain.transport_type` / `link_role` / `check_link` (Milestone 10 transport links: which roles join which node types)
 - `tests/console/conftest.py` (`FakeConn`: a `console_writer` connection)
 - `common.db.dict_rows` (a query's rows as dicts)
 - `common.domain.loader.validation_reasons` (a pydantic error on one line)
