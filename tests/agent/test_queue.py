@@ -81,6 +81,14 @@ def test_each_end_is_one_insert_and_a_repeat_is_ignored() -> None:
     ]
 
 
+def test_a_request_ends_once_the_first_end_kept() -> None:
+    """A peer failed the run as stranded, then its own worker finished it: it stays failed."""
+    writer = FakeWriter()
+    queue.record(writer, A, queue.FAILED, reason="the agent worker stopped during the run")
+    queue.record(writer, A, queue.DONE, run_id=B)
+    assert [values[1] for _table, values in writer.inserted] == ["failed"]
+
+
 def test_requests_whose_worker_stopped_are_failed_never_run_again() -> None:
     stale = timedelta(seconds=90)
     _, db = scope({"FROM agent_request_events e WHERE e.state = 'running'": [{"request_id": A}]})

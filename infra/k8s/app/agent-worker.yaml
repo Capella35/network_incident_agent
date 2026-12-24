@@ -18,7 +18,10 @@ spec:
     spec:
       automountServiceAccountToken: false
       securityContext: { runAsNonRoot: true, runAsUser: 1000 }
-      terminationGracePeriodSeconds: 60  # finish the run in hand before stopping
+      # On SIGTERM (a scale-down picks any pod, a busy one too) the worker finishes the run in
+      # hand, then stops; an idle one stops within a poll. 300 s covers a run with its rate-limit
+      # waits (each at most 60 s); a pod killed anyway is failed once by a peer's stranded sweep.
+      terminationGracePeriodSeconds: 300
       containers:
         - name: agent-worker
           image: netops-console:workers-2

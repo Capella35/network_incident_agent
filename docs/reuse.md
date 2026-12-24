@@ -38,6 +38,7 @@ Search before you write (`CLAUDE.md` → Code quality). Existing helpers, by mod
 - `correlation.pipeline.correlate` (alarms → ranked incidents: every caller)
 - `streaming.scoring.stamp` (alarm rows → message columns)
 - `streaming.features.Spec.matches`
+- `tests/k8s.py` (the Kubernetes app manifests as YAML: `docs()`, `one(kind, name)`)
 - `tests/fakes.py` (fake Kafka message and producer, fake clock, `FakeDbSettings` for a patched `DbSettings.from_env`)
 - `tests/integration/conftest.py` (throwaway topics, producer, writer connection, read-back)
 - `models.tracking.register` / `log_pyfunc` (register + alias any model; log a pyfunc with its code)

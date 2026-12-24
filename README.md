@@ -62,7 +62,7 @@ Streamed results are checked against offline scoring of the same data: the detec
 | MLOps | MLflow | Tracking, model registry, promotion gate, rollback, final evaluation |
 | Agent LLM | Provider interface: OpenAI `gpt-6-luna` (prepaid credit) | Swappable; no open-ended billing; off by default |
 | UI | Streamlit + Grafana | Incident console with the agent; KPI, detection, correlation and health dashboards |
-| Deployment | Docker Compose | One command starts the stack; every port on `127.0.0.1` |
+| Deployment | Docker Compose; optional local Kubernetes (k3d + KEDA) for the console and agent worker | One command starts the stack; every port on `127.0.0.1` |
 
 ## The data
 
@@ -155,6 +155,16 @@ make demo                         # stack up → detector, correlator, console �
 - **Console:** `http://127.0.0.1:8501` (create an operator with `make console-user ARGS="<name>"`). Set `AGENT_ENABLED=true` and an LLM key in `.env` to draft with the agent; it is off by default.
 - **Grafana:** `http://127.0.0.1:3000` (folder *Network Incident Agent*). **MLflow:** `http://127.0.0.1:5001`.
 
+### Scaling on local Kubernetes (optional)
+
+With the stack up (`make up`) and [k3d](https://k3d.io) installed, `make k8s-up` moves the two parts that scale onto a local k3d cluster joined to the Compose network. The data services (Kafka, Postgres, MLflow, Grafana, Spark) stay in Compose.
+
+- **Console:** 2 replicas behind one load-balanced Service on `127.0.0.1:8502`, with session affinity (Streamlit keeps the login in its websocket session).
+- **Agent worker:** 1 to 3 replicas, scaled by KEDA on the agent requests not yet finished (about 2 per worker). Workers claim a request with an insert-only `running` event, so no request runs twice. Each worker gets 1/3 of the LLM rate limit, so 3 workers together stay within it.
+- **Measured (2026-12-23):** 6 questions queued at once on 6 incidents scaled the worker 1 → 3 in the same second (HPA event at 09:00:24 UTC). All 6 were answered within 19 s, and the worker was back to 1 replica 11 s later. Each request ran once (checked in the database). A second burst, measured, peaked at ~1.44 GiB for the cluster and ~3.2 GiB with the Compose data services (Spark stopped); each worker stayed under 61 MiB of its 256 MiB limit.
+
+`make k8s-status` shows pods, the autoscaler and memory; `make k8s-down` removes the cluster (then `make console` starts the Compose console and worker again). Every image is pinned, every container has a memory limit, and the env file's values reach a Kubernetes Secret only through a pipe.
+
 Every target, with its cautions: [`docs/commands.md`](docs/commands.md) (`make help` lists them). `make check` runs what CI runs; `make test-integration` runs tests against the stack.
 
 ## Repo layout
@@ -170,7 +180,7 @@ src/
   console/         # Streamlit console (human actions, agent drafts)
   evaluation/      # matching, metrics, reports, final evaluation, agent eval
   common/          # domain model, splits, schemas, DB access, Grafana generation
-infra/             # docker-compose.yml, Grafana provisioning, DB schema
+infra/             # docker-compose.yml, Grafana provisioning, DB schema, k8s/ (k3d cluster, app manifests, KEDA scaler)
 tests/             # unit tests (CI) and integration tests (stack), incl. the human-gate tests
 specs/  evals/  docs/   # specs and milestone plans; eval cases and results; commands, write-up
 ```
@@ -184,6 +194,7 @@ specs/  evals/  docs/   # specs and milestone plans; eval cases and results; com
 - **The classifier never labels "no fault"** as tuned, so every false incident is mislabeled; on real faults it beats the signature baseline.
 - **Small scale:** 144 grid squares, one aggregation layer, 73 test faults, and 6 test incidents for the agent (25 questions). The confidence intervals are wide.
 - **The data is from 2013–2014** and covers voice, SMS and internet activity, not modern 5G RAN counters.
+- **Kubernetes is a one-node local cluster.** It shows replicas, load balancing and queue-based autoscaling, not failover across machines; the data services stay in Compose.
 - **No real alarm feed, OSS or ticketing integration.** In a real engagement, the agent's tools would wrap the customer's APIs.
 - **Agent:** one model was measured (`gpt-6-luna`). The agent's answers are drafts; a human decides.
 
@@ -204,5 +215,5 @@ specs/  evals/  docs/   # specs and milestone plans; eval cases and results; com
 ## Later
 
 - Detect congestion from load against capacity, and retune the "no fault" label (both need a new validation round before any new test numbers).
-- Kubernetes deployment of the same containers.
+- A production cluster: several nodes, managed Postgres and Kafka, and an ingress with TLS in front of the console.
 - A live public data feed as a display-only Kafka topic.

@@ -116,9 +116,14 @@ def main(argv: list[str] | None = None) -> int:
         log.info("worker %s: failed %d requests left running", worker_id, stranded)
         queue.heartbeat(writer, worker_id, paused_until())  # alive before its first claim
         beats.start()
-        taken = serve(conn, writer, worker_id, stop, stopped.wait)
+        # A worker whose heartbeat thread died looks stopped to its peers, which fail its runs:
+        # it stops too (its container or pod is restarted).
+        taken = serve(conn, writer, worker_id, lambda: stop() or not beats.is_alive(), stopped.wait)
     stopped.set()
     beats.join()
+    if not stop():
+        log.error("worker %s: the heartbeat stopped; stopping after %d requests", worker_id, taken)
+        return 1
     log.info("stopped after %d requests", taken)
     return 0
 

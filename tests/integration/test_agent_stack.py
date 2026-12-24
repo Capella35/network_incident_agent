@@ -11,12 +11,10 @@ import json
 import uuid
 from collections.abc import Iterator
 from datetime import timedelta
-from pathlib import Path
 from typing import Any
 
 import psycopg
 import pytest
-import yaml
 from psycopg.types.json import Jsonb
 
 from agent import queue, service
@@ -29,6 +27,7 @@ from common.db import Role, dict_rows
 from common.domain.loader import Severity
 from tests.agent.conftest import FakeClock, ScriptedProvider, text_reply, tool_reply
 from tests.integration.conftest import incident_id, settings_for
+from tests.k8s import one
 
 pytestmark = pytest.mark.integration
 REFUSED = psycopg.errors.InsufficientPrivilege
@@ -183,6 +182,22 @@ def test_the_agent_writer_queues_requests_insert_only(
     _refused(agent_writer, "DELETE FROM agent_request_events")
 
 
+def test_a_request_ends_once_on_the_real_schema(agent_writer: psycopg.Connection[Any]) -> None:
+    """Milestone 7 step 4 (migration 014): after a peer failed a run as stranded, its worker's
+    `done` is ignored, with INSERT only (rolled back)."""
+    request_id = queue.enqueue(agent_writer, Question(incident_id(), "why?", "ops.test"))
+    run = uuid.uuid4()
+    agent_writer.execute(_RUN, (run, Jsonb({"answer": "x"})))
+    assert queue.claim(agent_writer, request_id, "worker-a") is True
+    queue.record(agent_writer, request_id, queue.FAILED, reason="the agent worker stopped")
+    queue.record(agent_writer, request_id, queue.DONE, run_id=run)  # ignored, no error
+    with pytest.raises(psycopg.errors.UniqueViolation), agent_writer.transaction():
+        agent_writer.execute(
+            "INSERT INTO agent_request_events (request_id, state, run_id) VALUES (%s, 'done', %s)",
+            (request_id, run),
+        )
+
+
 def test_the_stranded_sweep_runs_on_the_real_schema(agent_writer: psycopg.Connection[Any]) -> None:
     """Milestone 7: the per-worker stranded query runs as `readonly` and its failures insert as
     `agent_writer` (rolled back: the shared database keeps no test row; the behavior with two
@@ -209,9 +224,7 @@ def test_the_queue_reads_run_as_readonly_in_severity_order() -> None:
 def test_the_autoscaler_query_counts_the_queue_as_readonly() -> None:
     """Milestone 7 step 3: KEDA's query (`infra/k8s/app/agent-worker-scaler.yaml`) runs as
     `readonly` on the real schema and counts at least every queued request (it adds the running)."""
-    path = Path(__file__).resolve().parents[2] / "infra/k8s/app/agent-worker-scaler.yaml"
-    [scaler] = [d for d in yaml.safe_load_all(path.read_text()) if d["kind"] == "ScaledObject"]
-    [trigger] = scaler["spec"]["triggers"]
+    [trigger] = one("ScaledObject", "agent-worker")["spec"]["triggers"]
     with settings_for(Role.READONLY).connect() as conn:
         [(count,)] = conn.execute(trigger["metadata"]["query"]).fetchall()
         assert int(count) >= len(queue.queued(conn))
