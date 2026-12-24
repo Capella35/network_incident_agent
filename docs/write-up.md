@@ -37,6 +37,7 @@ The operator's goal for the engagement: **detect early, collapse the storm into 
 | Classifier | XGBoost labels each incident's fault category; severity and team follow from it; labels that break a domain rule are flagged | Registered only if it beats a signature-only baseline |
 | Console | A Streamlit console: incident, root candidates, evidence charts, field report; approve, correct, close, escalate; every action audited | Only a logged-in human can act; the agent's output is a draft |
 | Ops assistant | An LLM agent with 6 read-only, parameterized tools (incident, topology, KPIs, alarms, change events, signature check) answers in a structured format; code verifies every cited ID | No tool can write or act; free text is passed as data; per-run call and token caps; agent off by default |
+| Scaling (local) | The console (2 replicas behind a load balancer) and the agent worker (1–3 replicas, scaled by KEDA on the queued questions) run on a one-node k3d cluster; the data services stay in Compose | Workers claim a question with an insert-only event, so none runs twice; each worker gets 1/3 of the LLM rate limit. A burst of 6 questions scaled 1 → 3 → 1, each answered once (checked in the database) |
 | Observability | Grafana dashboards for KPIs, detection, correlation, labels, human actions, and component health, with dead-component alerts | Dashboards are generated from code |
 
 Screenshots of the console, the dashboards and the final-evaluation run are in [`screenshots/`](screenshots/), listed with captions in the README.
@@ -80,7 +81,7 @@ The bars were fixed before the build. The test weeks (2013-12-16 → 2014-01-01,
 - **Small sample:** 73 test faults and 6 test incidents for the assistant (25 questions). The confidence intervals are wide; one 17-day window is one sample.
 - **Old, coarse data:** 2013–2014 voice, SMS and internet activity, not 5G RAN counters.
 - **One assistant model measured** on test.
-- **Local only:** no scale, failover or multi-tenant testing.
+- **Local only:** scaling was shown on a one-node laptop cluster (replicas, a load balancer, queue-based autoscaling); no failover across machines, load testing at NOC scale or multi-tenant testing.
 
 ## 7. Next steps (as proposed to the customer)
 
@@ -88,4 +89,4 @@ The bars were fixed before the build. The test weeks (2013-12-16 → 2014-01-01,
 2. **Congestion:** add a load-against-capacity signal and a congestion-specific detector, tuned on a fresh validation window.
 3. **False alarms:** train on a window that includes holidays and special events, and reintroduce a "no fault" decision tuned against real dismissals; the console already records each human correction as labeled data for a reviewed retrain.
 4. **Retune with new numbers.** Any change needs a new validation round and a new held-out test window: these test weeks are spent.
-5. **Hardening for production:** Kubernetes deployment of the same containers, single sign-on for the console, and a managed model registry.
+5. **Hardening for production:** move the local Kubernetes setup to a production cluster (several nodes, managed Postgres and Kafka, an ingress with TLS in front of the console), add single sign-on for the console, and use a managed model registry.

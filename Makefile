@@ -164,7 +164,9 @@ CONSOLE_IMAGE := $(shell awk '/image: netops-console:/ {print $$2; exit}' infra/
 # as KEDA's docs say: its CRDs are too large for the last-applied annotation.
 KEDA_VERSION := 2.21.2
 KEDA_SHA256 := b012c7786cf7800800de03aacd4b76615ca8c3bd08e12ba7d0f52040982ae57c
-KEDA_URL := https://github.com/kedacore/keda/releases/download/v$(KEDA_VERSION)/keda-$(KEDA_VERSION)-core.yaml
+# Its manifest caps each pod at 1000 MiB; both used under 40 MiB in Step 4's burst (R1).
+KEDA_MEMORY := 256Mi
+KEDA_URL :=https://github.com/kedacore/keda/releases/download/v$(KEDA_VERSION)/keda-$(KEDA_VERSION)-core.yaml
 K8S_ENV := POSTGRES_DB READONLY_PASSWORD CONSOLE_WRITER_PASSWORD AGENT_WRITER_PASSWORD \
 	CONSOLE_OPERATORS AGENT_ENABLED LLM_PROVIDER LLM_MODEL LLM_API_KEY
 
@@ -179,6 +181,7 @@ k8s-up: env-check  ## Recreate the k3d cluster with the console on 127.0.0.1:850
 	@keda=$$(mktemp) && trap 'rm -f "$$keda"' EXIT && curl -fsSL -o "$$keda" $(KEDA_URL) \
 	  && echo "$(KEDA_SHA256)  $$keda" | shasum -a 256 -c - \
 	  && $(K8S) apply --server-side -f "$$keda"
+	$(K8S) -n keda set resources deploy/keda-operator deploy/keda-metrics-apiserver --limits=memory=$(KEDA_MEMORY)
 	$(K8S) -n keda rollout status deploy/keda-operator deploy/keda-metrics-apiserver --timeout=180s
 	$(K8S) apply -f infra/k8s/app/namespace.yaml
 	@$(LOAD_ENV) : "$${READONLY_PASSWORD:?}" "$${CONSOLE_WRITER_PASSWORD:?}" "$${AGENT_WRITER_PASSWORD:?}"; \

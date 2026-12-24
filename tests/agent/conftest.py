@@ -189,10 +189,14 @@ def world(**over: Any) -> Answers:
     return answers | over
 
 
+_ENDS = ("done", "failed")
+
+
 class FakeWriter:
-    """An `agent_writer` connection: records each insert (table, values). Like the table's key,
-    it drops a second `agent_request_events` row for the same (request, state): its rowcount is
-    then 0, as `ON CONFLICT DO NOTHING` gives."""
+    """An `agent_writer` connection: records each insert (table, values). Like the table's key
+    and its one-end index (migration 014), it drops a second `agent_request_events` row for the
+    same (request, state), or a second end (`done`/`failed`) of one request: its rowcount is then
+    0, as `ON CONFLICT DO NOTHING` gives."""
 
     def __init__(self) -> None:
         self.inserted: list[tuple[str, list[Any]]] = []
@@ -205,7 +209,10 @@ class FakeWriter:
     def execute(self, query: Any, params: list[Any]) -> Any:
         table = query.as_string().split('"')[1]
         duplicate = table == "agent_request_events" and any(
-            t == table and v[:2] == params[:2] for t, v in self.inserted
+            t == table
+            and v[0] == params[0]
+            and (v[1] == params[1] or (v[1] in _ENDS and params[1] in _ENDS))
+            for t, v in self.inserted
         )
         if not duplicate:
             self.inserted.append((table, params))

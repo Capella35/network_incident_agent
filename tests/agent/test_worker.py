@@ -13,7 +13,10 @@ import pytest
 from agent import queue, service, worker
 from agent.config import load_config
 from agent.run import Question
+from common import process
+from common.db import DbSettings
 from tests.agent.conftest import AGENT_ON, INCIDENT, FakeWriter, scope
+from tests.fakes import FakeDbSettings
 
 REQUEST = queue.Request(uuid.uuid4(), Question(INCIDENT, "why?", "ops.test"))
 OTHER = queue.Request(uuid.uuid4(), Question("INC-other", "why?", "ops.test"))
@@ -126,3 +129,15 @@ def test_the_loop_runs_requests_and_fails_stranded_ones_when_idle_until_stopped(
 def test_each_worker_gets_its_own_name() -> None:
     first, second = worker.new_worker_id(), worker.new_worker_id()
     assert first != second and first.rsplit("-", 1)[0] == second.rsplit("-", 1)[0]  # same host
+
+
+def test_a_worker_whose_heartbeat_stopped_stops_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its peers would fail its runs as stranded: it exits (1) to be restarted, not served on."""
+    conn = type("Conn", (), {"autocommit": False})()
+    monkeypatch.setattr(DbSettings, "from_env", lambda _role: FakeDbSettings(conn))
+    monkeypatch.setattr(process, "stop_on_signals", lambda _log: lambda: False)
+    monkeypatch.setattr(queue, "fail_stranded", lambda *_a: 0)
+    monkeypatch.setattr(queue, "heartbeat", lambda *_a: None)
+    monkeypatch.setattr(worker, "beat_until", lambda *_a: None)  # the thread ends at once
+    monkeypatch.setattr(worker, "serve_one", lambda *_a: False)
+    assert worker.main() == 1

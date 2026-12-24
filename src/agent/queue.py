@@ -59,7 +59,7 @@ _INSERT_REQUEST = insert_into(
 )
 _INSERT_EVENT = insert_into(
     "agent_request_events", ("request_id", "state", "worker_id", "run_id", "reason")
-) + sql.SQL(" ON CONFLICT DO NOTHING")  # a state recorded twice is ignored
+) + sql.SQL(" ON CONFLICT DO NOTHING")  # a state, or a second end, recorded twice is ignored
 _INSERT_HEARTBEAT = insert_into("agent_worker_heartbeats", ("worker_id", "paused_until"))
 
 
@@ -120,8 +120,10 @@ def enqueue(writer: Any, question: Question) -> uuid.UUID:
     return request_id
 
 
-def _insert_event(writer: Any, values: tuple[Any, ...]) -> bool:
+def _insert_event(writer: Any, request_id: uuid.UUID, state: str, *, worker_id: str | None = None,
+                  run_id: Any = None, reason: str | None = None) -> bool:  # fmt: skip
     """Insert one state event; whether it was new (False: that state was already recorded)."""
+    values = (request_id, state, worker_id, run_id, reason)
     with writer.transaction():
         return bool(writer.execute(_INSERT_EVENT, values).rowcount == 1)
 
@@ -129,14 +131,15 @@ def _insert_event(writer: Any, values: tuple[Any, ...]) -> bool:
 def claim(writer: Any, request_id: uuid.UUID, worker_id: str) -> bool:
     """Take `request_id` for `worker_id` by recording it running; False if another worker took
     it first (the key lets one `running` event in)."""
-    return _insert_event(writer, (request_id, RUNNING, worker_id, None, None))
+    return _insert_event(writer, request_id, RUNNING, worker_id=worker_id)
 
 
 def record(writer: Any, request_id: uuid.UUID, state: str, *, run_id: Any = None,
            reason: str | None = None) -> None:  # fmt: skip
-    """Append how `request_id` ended: `done` (with `run_id`) or `failed` (with `reason`). A
-    state recorded twice is ignored."""
-    _insert_event(writer, (request_id, state, None, run_id, reason))
+    """Append how `request_id` ended: `done` (with `run_id`) or `failed` (with `reason`). Only
+    the first end is kept (migration 014): a run finished after a peer failed it as stranded
+    stays failed."""
+    _insert_event(writer, request_id, state, run_id=run_id, reason=reason)
 
 
 def fail_stranded(conn: Any, writer: Any, stale_after: timedelta) -> int:
