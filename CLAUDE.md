@@ -19,7 +19,7 @@ Python 3.11 via `uv`; versions pinned in `uv.lock` (never edit by hand; use `uv 
 | Local stack (needs `.env`) | `make up` / `make down` (`make ps`, `make logs`) |
 | Integration tests (stack running; not in CI) | `make test-integration` |
 
-Ports, all `127.0.0.1`: Postgres 5433, MLflow 5001, Grafana 3000, Kafka 9092, console 8501. **macOS:** xgboost needs `brew install libomp`. **Laptop limit:** memory is tight; keep containers memory-capped; Spark runs only under its Compose profile.
+Ports, all `127.0.0.1`: Postgres 5433, MLflow 5001, Grafana 3000, Kafka 9092, console 8501, Phoenix 6006. **macOS:** xgboost needs `brew install libomp`. **Laptop limit:** memory is tight; keep containers memory-capped; Spark runs only under its Compose profile.
 
 Command cautions (full text in `docs/commands.md`):
 - `make final-eval` touches the test weeks only with `--final-eval`, from a clean commit, **once**; a rerun needs `--rerun "<reason>"` and a `DECISIONS.md` entry (exit 2 = refused).

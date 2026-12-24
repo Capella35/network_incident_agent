@@ -64,6 +64,7 @@ Search before you write (`CLAUDE.md` → Code quality). Existing helpers, by mod
 - `common.db.dict_rows` (a query's rows as dicts)
 - `common.domain.loader.validation_reasons` (a pydantic error on one line)
 - `agent.service.investigate_and_store` (one stored, logged agent run: console and eval)
+- `agent.tracing.start` / `run_span` / `tool_span` (optional Phoenix traces of agent runs; no-ops unless configured)
 - `evaluation.labels.correlated` / `incident_frame` / `Scoring` (a champion's alarms → correlated incidents → labeled feature rows: labels and the final evaluation)
 - `evaluation.labels.champion_features` (`detector@champion`'s alarms on injected days, with the feature frame they were scored on)
 - `models.tune.current_study` (a detector's feasible, current tuning study, or ValueError)

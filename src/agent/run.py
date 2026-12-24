@@ -25,7 +25,7 @@ from typing import Any
 from psycopg.types.json import Jsonb
 
 from agent import answer as ans
-from agent import prompt, tools
+from agent import prompt, tools, tracing
 from agent.provider import Attempt, CallFailed, Llm, Reply
 from agent.tools import Observation, Scope
 from common.db import insert_into
@@ -145,7 +145,9 @@ class _Investigation:
             if self.record.tool_calls >= self.max_tool_calls:
                 return False
             self.record.tool_calls += 1
-            obs = self._call(c.name, c.arguments)
+            with tracing.tool_span(c.name, c.arguments) as span:
+                obs = self._call(c.name, c.arguments)
+                tracing.set_output(span, obs.content())
             self.observations.append(obs)
             self._trace(
                 kind="tool",
@@ -244,11 +246,17 @@ def investigate(scope: Scope, llm: Llm, question: Question, *, max_tool_calls: i
     """Investigate `question` about its incident (in `scope`'s run) with `llm`. Never raises for a
     provider failure or a cap: the record says why it failed."""
     inv = _Investigation(scope, llm, question, max_tool_calls)
-    try:
-        return inv.run()
-    except CallFailed as exc:
-        inv.record.failure_reason = exc.reason
-        return inv._finish(FAILED, None, [])
+    with tracing.run_span(str(inv.record.run_id), question.incident_id, question.text) as span:
+        try:
+            record = inv.run()
+        except CallFailed as exc:
+            inv.record.failure_reason = exc.reason
+            record = inv._finish(FAILED, None, [])
+        tracing.set_output(span, record.status)
+        span.set_attributes(
+            {"agent.llm_calls": record.llm_calls, "agent.tool_calls": record.tool_calls}
+        )
+    return record
 
 
 _RUN_COLUMNS = (

@@ -3,8 +3,11 @@
 # Compares each password with its value in .env.example. Prints names only, never values.
 set -eu
 
-EXAMPLE=/preflight/env.example
-MIN_LENGTH=12
+EXAMPLE=${EXAMPLE:-/preflight/env.example}
+MIN_LENGTH=${MIN_LENGTH:-12}
+# The names to check: the arguments, or the default stack's passwords.
+NAMES=${*:-POSTGRES_PASSWORD PIPELINE_WRITER_PASSWORD READONLY_PASSWORD CONSOLE_WRITER_PASSWORD \
+AGENT_WRITER_PASSWORD GRAFANA_ADMIN_PASSWORD}
 fail=0
 
 placeholder() {
@@ -12,8 +15,7 @@ placeholder() {
   sed -n "s/^$1=//p" "$EXAMPLE" | head -n 1
 }
 
-for name in POSTGRES_PASSWORD PIPELINE_WRITER_PASSWORD READONLY_PASSWORD CONSOLE_WRITER_PASSWORD \
-  AGENT_WRITER_PASSWORD GRAFANA_ADMIN_PASSWORD; do
+for name in $NAMES; do
   value=$(printenv "$name" || true)
   if [ -z "$value" ]; then
     echo "preflight: $name is empty; set it in .env" >&2

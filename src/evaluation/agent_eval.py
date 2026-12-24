@@ -41,7 +41,7 @@ from typing import Any
 import mlflow
 import psycopg
 
-from agent import service
+from agent import service, tracing
 from agent.answer import Answer
 from agent.config import AgentDisabled, llm_settings, load_config
 from agent.prompt import UNKNOWN
@@ -385,6 +385,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--rerun", metavar="REASON", help="run a test-week set again, with a reason")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    tracing.start()
     try:
         md = evaluate(args.cases, args.data_dir, final_eval=args.final_eval, rerun=args.rerun)
     except cli.RefusedError as exc:

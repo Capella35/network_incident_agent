@@ -147,11 +147,11 @@ correlate-stop: env-check  ## Stop the streaming correlator (its state is rebuil
 	$(COMPOSE) --profile spark stop correlator
 
 WORKERS ?= 1
-console: env-check  ## Start the incident console on 127.0.0.1:8501 and the agent worker(s) (console profile; stack running; operators from make console-user; WORKERS=<n> runs n workers, each with 1/n of the LLM rate)
-	AGENT_WORKERS=$(WORKERS) $(COMPOSE) --profile console up -d --build --wait --scale agent-worker=$(WORKERS) console agent-worker
+console: env-check  ## Start the incident console on 127.0.0.1:8501, the agent worker(s) and Phoenix on 127.0.0.1:6006 (console profile; Phoenix secrets in the env file; stack running; operators from make console-user; WORKERS=<n> runs n workers, each with 1/n of the LLM rate)
+	AGENT_WORKERS=$(WORKERS) $(COMPOSE) --profile console up -d --build --wait --scale agent-worker=$(WORKERS) console agent-worker phoenix
 
-console-stop: env-check  ## Stop the incident console and the agent worker
-	$(COMPOSE) --profile console stop console agent-worker
+console-stop: env-check  ## Stop the incident console, the agent worker and Phoenix
+	$(COMPOSE) --profile console stop console agent-worker phoenix
 
 # Milestone 7: the console (2 replicas) and the agent worker on a local k3d cluster joined to the
 # Compose network (the data services stay in Compose). The cluster is recreated each time, so
