@@ -67,7 +67,7 @@ from correlation.config import Settings, correlator_version, load_settings
 from correlation.group import Incident, group
 from correlation.pipeline import Correlated
 from correlation.rank import EvidenceWindow, Inputs, Ranking, evidence_window, rank
-from producer.topology import Index, Node
+from producer.topology import LINK_COLUMNS, Index, Link, Node
 from streaming import features
 
 log = logging.getLogger("correlation.service")
@@ -472,17 +472,25 @@ def _incident_row(w: Labeled) -> tuple[Any, ...]:
     )
 
 
-def load_index(reader: Any) -> Index:
-    """The SYNTHETIC topology from Postgres `topology_nodes` (`make db-topology`)."""
-    names = [f.name for f in fields(Node)]
+def _select(reader: Any, table: str, columns: Sequence[str]) -> list[dict[str, Any]]:
     rows = reader.execute(
-        sql.SQL("SELECT {} FROM topology_nodes").format(
-            sql.SQL(", ").join(map(sql.Identifier, names))
+        sql.SQL("SELECT {} FROM {}").format(
+            sql.SQL(", ").join(map(sql.Identifier, columns)), sql.Identifier(table)
         )
     ).fetchall()
-    if not rows:
-        raise RuntimeError("topology_nodes is empty: run `make db-topology`")
-    return Index(Node(**dict(zip(names, r, strict=True))) for r in rows)
+    return [dict(zip(columns, r, strict=True)) for r in rows]
+
+
+def load_index(reader: Any) -> Index:
+    """The SYNTHETIC topology from Postgres `topology_nodes` and `topology_links`
+    (`make db-topology`). Refuses (RuntimeError) an empty table of either: without links the
+    correlator would group and rank on the tree and drift from the offline correlator."""
+    nodes = _select(reader, "topology_nodes", [f.name for f in fields(Node)])
+    links = _select(reader, "topology_links", LINK_COLUMNS)
+    for table, rows in (("topology_nodes", nodes), ("topology_links", links)):
+        if not rows:
+            raise RuntimeError(f"{table} is empty: run `make db-topology`")
+    return Index((Node(**r) for r in nodes), (Link(**r) for r in links))
 
 
 def main(argv: list[str] | None = None) -> int:
