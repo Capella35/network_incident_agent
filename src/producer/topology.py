@@ -376,6 +376,9 @@ class Index:
         self._normal = (
             {s: self.route(s) for s in self.of_type(self.site_type)} if self.links else {}
         )
+        self._cells = frozenset(self._by_type.get(self.cell_type, ()))
+        self._lost: dict[frozenset[str], tuple[str, ...]] = {}
+        self._pairs: list[tuple[str, str]] | None = None
 
     def _check(self, link: Link) -> None:
         load_domain().check_link(link.role, link.end_a, link.end_b)
@@ -474,6 +477,35 @@ class Index:
             sorted(c for k in self._children.get(node_id, ()) for c in self.cells_under(k))
         )
 
+    def lost_cells(self, failed: frozenset[str]) -> tuple[str, ...]:
+        """The cells that lose service while `failed` (nodes and links) is down, sorted: those of
+        the sites left without a route to the core, and a failed cell itself. Without links
+        (the tree), the cells under the failed nodes. Cached: the correlator asks for every
+        candidate of every incident."""
+        if (lost := self._lost.get(failed)) is None:
+            if self.links:
+                cells = {c for s in self.isolated_by(failed) for c in self.cells_under(s)}
+                cells |= {n for n in failed if n in self._cells}
+            else:
+                cells = {c for n in failed for c in self.cells_under(n)}
+            lost = self._lost[failed] = tuple(sorted(cells))
+        return lost
+
+    def compound_pairs(self) -> list[tuple[str, str]]:
+        """Link pairs that together cut off a site neither cuts off alone (a compound fault's
+        candidates: e.g. a dual-homed site's two uplinks, two ring links, the core-uplink pair),
+        sorted. Computed once."""
+        if self._pairs is None:
+            links = sorted(self.links)
+            alone = {k: set(self.isolated_by(frozenset({k}))) for k in links}
+            self._pairs = [
+                (a, b)
+                for i, a in enumerate(links)
+                for b in links[i + 1 :]
+                if set(self.isolated_by(frozenset({a, b}))) - alone[a] - alone[b]
+            ]
+        return self._pairs
+
     def cells_by_square(self) -> dict[int, str]:
         """Milan square_id -> Cell node_id."""
         return {
@@ -491,19 +523,6 @@ class Index:
         }
 
 
-def compound_pairs(index: Index) -> list[tuple[str, str]]:
-    """Link pairs that together cut off a site neither cuts off alone (a compound fault's
-    candidates: e.g. a dual-homed site's two uplinks, two ring links, the core-uplink pair)."""
-    links = sorted(index.links)
-    alone = {k: set(index.isolated_by(frozenset({k}))) for k in links}
-    return [
-        (a, b)
-        for i, a in enumerate(links)
-        for b in links[i + 1 :]
-        if set(index.isolated_by(frozenset({a, b}))) - alone[a] - alone[b]
-    ]
-
-
 def split_failures(index: Index) -> list[frozenset[str]]:
     """Failures (one aggregation node, one link, or a `compound_pairs` pair: what one fault
     can fail) whose isolated and rerouted sites are not all joined through the aggregation nodes
@@ -512,7 +531,7 @@ def split_failures(index: Index) -> list[frozenset[str]]:
     a topology with one."""
     failures = [frozenset({n}) for n in index.of_type(load_domain().topology_types()[1].name)]
     failures += [frozenset({k}) for k in sorted(index.links)]
-    failures += [frozenset(pair) for pair in compound_pairs(index)]
+    failures += [frozenset(pair) for pair in index.compound_pairs()]
     return [
         f for f in failures if _parts(index, {*index.isolated_by(f), *index.rerouted_by(f)}) > 1
     ]

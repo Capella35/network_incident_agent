@@ -25,7 +25,7 @@ from datetime import date
 from correlation.pipeline import Correlated
 from evaluation import metrics, report
 from evaluation.ground_truth import Fault
-from producer import milan
+from producer import milan, topology
 from producer.injector import Impact
 
 SEVERAL = 2  # a multi-cell fault
@@ -45,6 +45,18 @@ class Bar:
 
 
 @dataclass(frozen=True)
+class RootCounts:
+    """Multi-cell incidents of impact faults: how many, the true root #1, #1-2 (both strict:
+    exactly what failed), and #1 or a twin with the same footprint (informational: the
+    telemetry cannot tell twins apart; never counted toward the bar)."""
+
+    multi_cell: int = 0
+    first: int = 0
+    top2: int = 0
+    first_or_twin: int = 0
+
+
+@dataclass(frozen=True)
 class MeshBars:
     detection: dict[str, metrics.Summary]  # isolated, degraded, combined
     by_type: dict[tuple[str, str], metrics.Summary]  # (fault type, impact) -> summary
@@ -53,7 +65,7 @@ class MeshBars:
     no_impact_incidents: tuple[tuple[str, str], ...]  # (incident, fault) matching one
     false_by_day: dict[date, int]  # incidents matching no fault
     only_no_impact_by_day: dict[date, int]  # incidents matching only no-impact faults
-    root: dict[str, tuple[int, int, int]]  # impact -> (multi-cell incidents, #1, #1-2)
+    root: dict[str, RootCounts]  # by impact
     compound: int  # compound impact faults with onset in the days
     compound_top: int  # of those, both links in some matching incident's top 3
 
@@ -72,7 +84,10 @@ class MeshBars:
                 f"{false_rate:.2f} ({sum(self.false_by_day.values())} in {days} days)",
                 false_rate <= 1.0,
             ),
-            *(_rate_bar(f"Root #1, {i}", 0.85, self.root[i][1], self.root[i][0]) for i in IMPACTS),
+            *(
+                _rate_bar(f"Root #1, {i}", 0.85, self.root[i].first, self.root[i].multi_cell)
+                for i in IMPACTS
+            ),
             _rate_bar("Compound: both links in the top 3", 0.7, self.compound_top, self.compound),
             Bar("Mislabels, impact faults", "<= 10% per category", "Step 7", None),
         ]
@@ -99,6 +114,7 @@ def measure(
     faults: Sequence[Fault],
     *,
     days: Sequence[date],
+    index: topology.Index,
 ) -> MeshBars:
     """The bars over consecutive local `days`. `outcomes`: the champion's, one per fault with
     onset in the days; `faults`: the split's ground truth."""
@@ -134,7 +150,7 @@ def measure(
             [c for c, found in matched if found and all(f.impact is Impact.NONE for f in found)],
             days,
         ),
-        root=_root(matched),
+        root=_root(matched, index),
         compound=len(compound),
         compound_top=sum(_both_links_top(f, matched) for f in compound),
     )
@@ -148,9 +164,12 @@ def _by_day(incidents: Sequence[Correlated], days: Sequence[date]) -> dict[date,
     return out
 
 
-def _root(matched: Sequence[tuple[Correlated, list[Fault]]]) -> dict[str, tuple[int, int, int]]:
-    """Per impact: multi-cell incidents graded against an impact fault, #1 right, #1-2 right."""
-    out = {str(i): (0, 0, 0) for i in IMPACTS}
+def _root(
+    matched: Sequence[tuple[Correlated, list[Fault]]], index: topology.Index
+) -> dict[str, RootCounts]:
+    """Per impact: the multi-cell incidents graded against an impact fault, and how their
+    ranking did (`RootCounts`)."""
+    out = {str(i): RootCounts() for i in IMPACTS}
     for c, found in matched:
         mattering = [f for f in found if f.impact in IMPACTS]
         if not mattering:
@@ -158,17 +177,23 @@ def _root(matched: Sequence[tuple[Correlated, list[Fault]]]) -> dict[str, tuple[
         graded = metrics.graded_fault(c.incident, mattering)
         if len(graded.cells) < SEVERAL:
             continue
-        ids = [x.node_id for x in c.ranking.candidates]
-        n, first, top2 = out[graded.impact]
-        right = graded.root_node
-        out[graded.impact] = (n + 1, first + (ids[:1] == [right]), top2 + (right in ids[:2]))
+        rank = graded.rank_in(c.ranking.candidates)
+        twin = index.lost_cells(frozenset(c.ranking.root.failed)) == index.lost_cells(graded.failed)
+        n = out[graded.impact]
+        out[graded.impact] = RootCounts(
+            n.multi_cell + 1,
+            n.first + (rank == 1),
+            n.top2 + (rank in (1, 2)),
+            n.first_or_twin + (rank == 1 or twin),
+        )
     return out
 
 
 def _both_links_top(f: Fault, matched: Sequence[tuple[Correlated, list[Fault]]]) -> bool:
-    links = {f.root_node, f.second_root}
+    """Both of `f`'s links among the failures some matching incident's top 3 name (as a pair,
+    or apart)."""
     return any(
-        links <= {x.node_id for x in c.ranking.candidates[:COMPOUND_TOP]}
+        f.failed <= {e for x in c.ranking.candidates[:COMPOUND_TOP] for e in x.failed}
         for c, found in matched
         if f in found
     )
@@ -191,6 +216,16 @@ def render(m: MeshBars) -> list[str]:
             f"{'n/a' if b.met is None else 'yes' if b.met else '**no**'} |"
             for b in m.bars()
         ),
+        "",
+        "Informational, not a bar: root #1 **or a twin** (a failure with the same footprint, "
+        "which the telemetry cannot tell apart: a site's power and its only uplink, an "
+        "aggregation node and the two ring links around it): "
+        + "; ".join(
+            f"{i} {m.root[i].first_or_twin}/{m.root[i].multi_cell}, #1-2 strict "
+            f"{m.root[i].top2}/{m.root[i].multi_cell}"
+            for i in IMPACTS
+        )
+        + ".",
         "",
         "Detection per fault type and impact (observable faults):",
         "",
@@ -228,10 +263,11 @@ def mlflow_metrics(m: MeshBars) -> dict[str, float]:
         out[f"m10.detection.{name}.observable"] = float(s.observable)
         if s.delay.value is not None:
             out[f"m10.delay.{name}"] = float(s.delay.value)
-    for impact, (n, first, top2) in m.root.items():
+    for impact, r in m.root.items():
         out |= {
-            f"m10.root.{impact}.multi_cell": float(n),
-            f"m10.root.{impact}.first": float(first),
-            f"m10.root.{impact}.top2": float(top2),
+            f"m10.root.{impact}.multi_cell": float(r.multi_cell),
+            f"m10.root.{impact}.first": float(r.first),
+            f"m10.root.{impact}.top2": float(r.top2),
+            f"m10.root.{impact}.first_or_twin": float(r.first_or_twin),
         }
     return out

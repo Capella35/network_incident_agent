@@ -377,7 +377,7 @@ def schedule(
     change = load_domain().entity("ChangeEvent")
     placed: list[InjectedFault] = []
     n_changes = 0
-    pairs = topology.compound_pairs(index) if index.links else []
+    pairs = index.compound_pairs() if index.links else []
     for day in splits.days(split):
         slots = milan.day_intervals(day)
         for _ in range(rng.randint(*cfg.faults_per_day)):

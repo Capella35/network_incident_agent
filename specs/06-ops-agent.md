@@ -53,7 +53,7 @@ This keeps reasoning tied to checkable facts instead of free association, and ma
   "fault_type": "backhaul",
   "hypotheses": [
     {"fault_type": "backhaul", "status": "supported",
-     "checks": [{"predicate": "sites_alarming_under_agg >= 0.7", "value": 0.92, "citation": "ALM-…"}]},
+     "checks": [{"predicate": "sites_unreachable >= 0.7", "value": 0.92, "citation": "ALM-…"}]},
     {"fault_type": "site_power", "status": "ruled_out",
      "checks": [{"predicate": "single_site_only", "value": false, "citation": "INC-…"}]}
   ],

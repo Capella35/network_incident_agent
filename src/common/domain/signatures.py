@@ -30,7 +30,7 @@ class Predicate(StrEnum):
 
     CELL_DOWN = "cell_down"
     SITE_CELLS_DOWN = "site_cells_down"
-    SITES_ALARMING = "sites_alarming"
+    SITES_UNREACHABLE = "sites_unreachable"  # milestone 10: reachability over the topology
     OVERLOAD = "overload"
     DEGRADATION_AFTER_CHANGE = "degradation_after_change"
 
@@ -41,7 +41,14 @@ THRESHOLDS: dict[Predicate, frozenset[str]] = {
     Predicate.SITE_CELLS_DOWN: frozenset(
         {"cells_down_share_min", "traffic_ratio_max", "onset_spread_max_intervals"}
     ),
-    Predicate.SITES_ALARMING: frozenset({"sites_alarming_share_min", "onset_spread_max_intervals"}),
+    Predicate.SITES_UNREACHABLE: frozenset(
+        {
+            "sites_down_share_min",
+            "cells_down_share_min",
+            "traffic_ratio_max",
+            "onset_spread_max_intervals",
+        }
+    ),
     Predicate.OVERLOAD: frozenset({"load_ratio_min"}),
     Predicate.DEGRADATION_AFTER_CHANGE: frozenset(
         {"slope_min_intervals", "change_lead_max_intervals", "alarm_lag_max_intervals"}

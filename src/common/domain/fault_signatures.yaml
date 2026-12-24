@@ -27,25 +27,35 @@ signatures:
       traffic_ratio_max: 0.05
       onset_spread_max_intervals: 1
 
+  # Milestone 10: the transport faults are read by reachability over the topology. The sites
+  # the failed node or link(s) leave without a path to the core (its "footprint") are the ones
+  # that go down; rerouted sites keep service, so they are not required to alarm.
   backhaul:
     description: >-
-      At least sites_alarming_share_min of the sites under one aggregation node alarm within
-      onset_spread_max_intervals; sites under other aggregation nodes stay normal.
-    predicate: sites_alarming
+      At least sites_down_share_min of the sites the aggregation node's failure leaves without
+      a path to the core are down (at least cells_down_share_min of their cells below
+      traffic_ratio_max of baseline), losing it within onset_spread_max_intervals.
+    predicate: sites_unreachable
     thresholds:
-      sites_alarming_share_min: 0.7
+      sites_down_share_min: 0.7
+      cells_down_share_min: 0.9
+      # Tuned on validation (Step 5): a cut-off cell's ratio to its baseline is noisy around
+      # its small remaining traffic, up to ~0.07 seen; 0.05 split whole sites into down or not.
+      traffic_ratio_max: 0.1
       onset_spread_max_intervals: 2
 
   link_cut:
-    # Placeholder until Milestone 10 Step 5, which moves backhaul and link_cut to a
-    # reachability predicate: before that the correlator never ranks a link (no candidate is
-    # a Link), so this signature is never evaluated.
     description: >-
-      At least sites_alarming_share_min of the sites a cut link leaves without a path alarm
-      within onset_spread_max_intervals.
-    predicate: sites_alarming
+      At least sites_down_share_min of the sites the cut link (or two links) leave without a
+      path to the core are down (at least cells_down_share_min of their cells below
+      traffic_ratio_max of baseline), losing it within onset_spread_max_intervals.
+    predicate: sites_unreachable
     thresholds:
-      sites_alarming_share_min: 0.7
+      sites_down_share_min: 0.7
+      cells_down_share_min: 0.9
+      # Tuned on validation (Step 5): a cut-off cell's ratio to its baseline is noisy around
+      # its small remaining traffic, up to ~0.07 seen; 0.05 split whole sites into down or not.
+      traffic_ratio_max: 0.1
       onset_spread_max_intervals: 2
 
   congestion:
