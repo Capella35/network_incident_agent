@@ -116,11 +116,17 @@ def gaps(at: tuple[tuple[str, int], ...] = GAP_AT) -> pl.DataFrame:
     )
 
 
+def _candidate(failed: str) -> Candidate:
+    """A candidate naming `failed`: a node or link, or a compound pair as `LNK-1+LNK-2`."""
+    first, *second = failed.split("+")
+    return Candidate(first, "", 0.0, None, (), 0.0, 0.0, second[0] if second else None)
+
+
 def correlated(
     name: str, cells: tuple[str, ...], alarms: int, span: tuple[int, int], ranked: tuple[str, ...]
 ) -> Correlated:
     """An incident with `alarms` alarms on `cells` over `span`, its candidates `ranked` (only
-    what `measure` reads is meaningful)."""
+    what `measure` reads is meaningful; a compound pair as `LNK-1+LNK-2`)."""
     incident = Incident(
         incident_id=f"INC-{name}",
         replay_run_id=RUN,
@@ -133,7 +139,7 @@ def correlated(
         detector_model_version="detector/1",
         correlator_version="correlation/test",
     )
-    candidates = tuple(Candidate(n, "", 0.0, None, (), 0.0, 0.0) for n in ranked)
+    candidates = tuple(_candidate(n) for n in ranked)
     return Correlated(incident, Ranking(candidates, ()))
 
 

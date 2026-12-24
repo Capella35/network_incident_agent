@@ -195,15 +195,15 @@ def measure(
 
 
 def _incident_counts(c: Correlated, graded: Fault, *, merge: bool) -> Counts:
-    candidates = [x.node_id for x in c.ranking.candidates]
+    rank = graded.rank_in(c.ranking.candidates)
     multi = len(graded.cells) >= SEVERAL
     return Counts(
         incidents=1,
         alarms=len(c.incident.alarm_ids),
         merges=int(merge),
         multi_cell=int(multi),
-        root_first=int(multi and c.ranking.root.node_id == graded.root_node),
-        root_top2=int(multi and graded.root_node in candidates[:2]),
+        root_first=int(multi and rank == 1),
+        root_top2=int(multi and rank in (1, 2)),
     )
 
 
@@ -213,7 +213,7 @@ def _fault_counts(
     """A matched fault's row: one fault, maybe split, and, on >= 2 cells, whether every
     incident matching it ranks its root #1."""
     multi = len(f.cells) >= SEVERAL
-    first = all(c.ranking.root.node_id == f.root_node for c, found in matched if f in found)
+    first = all(f.rank_in(c.ranking.candidates) == 1 for c, found in matched if f in found)
     return Counts(
         faults=1,
         splits=int(splits),
@@ -235,7 +235,8 @@ def _misrank(
     all of the fault's cells present: the other fault's cells raise the candidates' common
     ancestor, so grouping changed what could rank first."""
     top = c.ranking.root
-    if len(graded.cells) < SEVERAL or top.node_id == graded.root_node:
+    rank = graded.rank_in(c.ranking.candidates)
+    if len(graded.cells) < SEVERAL or rank == 1:
         return None
     missing = set(graded.cells) - set(c.incident.affected_cells)
     if len(found) >= SEVERAL:
@@ -246,16 +247,15 @@ def _misrank(
         cause = Cause.MISSED
     else:
         cause = Cause.SCORING
-    ids = [x.node_id for x in c.ranking.candidates]
     return Misrank(
         incident_id=c.incident.incident_id,
         fault_id=graded.fault_id,
         fault_type=graded.fault_type,
         cause=cause,
-        true_root=graded.root_node,
+        true_root="+".join(sorted(graded.failed)),
         true_level=graded.root_level,
-        true_rank=ids.index(graded.root_node) + 1 if graded.root_node in ids else None,
-        top=top.node_id,
+        true_rank=rank,
+        top="+".join(top.failed),
         top_level=top.level,
         top_signature=top.signature,
         split=hits[graded.fault_id] >= SEVERAL,
@@ -266,7 +266,8 @@ def _misrank(
 def _predicates(x: Candidate) -> str:
     """`node: fault=match, ...; coverage; purity -> score` for one candidate."""
     sigs = ", ".join(f"{f}={m:.2f}" for f, m in x.matches) or "no signature applies"
-    return f"{x.node_id}: {sigs}; coverage {x.coverage:.2f}; purity {x.purity:.2f} -> {x.score:.2f}"
+    terms = f"coverage {x.coverage:.2f}; purity {x.purity:.2f} -> {x.score:.2f}"
+    return f"{'+'.join(x.failed)}: {sigs}; {terms}"
 
 
 TITLE = "# Milestone 3 correlation report: incidents and root ranking (validation)"
@@ -484,7 +485,7 @@ def run(data_dir: Path) -> str:
     version = correlator_version(settings)
     correlated = incidents_with(p, settings)
     result = measure(correlated, p.faults, days=p.days)
-    bars = mesh_bars.measure(p.outcomes, correlated, p.faults, days=p.days)
+    bars = mesh_bars.measure(p.outcomes, correlated, p.faults, days=p.days, index=p.inputs.index)
     md = render(
         result, {**provenance(p), "Correlator": version}, m2_false_per_day=p.m2_false_per_day
     ) + "\n".join(["", *mesh_bars.render(bars), ""])

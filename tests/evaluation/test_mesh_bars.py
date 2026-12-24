@@ -7,6 +7,7 @@ from evaluation import mesh_bars
 from evaluation.ground_truth import Fault
 from evaluation.metrics import FaultOutcome
 from producer.injector import Impact
+from tests.correlation.conftest import MESH
 from tests.evaluation.conftest import DAY, correlated, fault, t
 
 
@@ -31,14 +32,14 @@ OUTCOMES = (
 )
 INCIDENTS = (
     correlated("A", ("CELL-1-1", "CELL-1-2"), 4, (1, 5), ("SITE-1", "AGG-1")),  # I1: #1
-    correlated("B", ("CELL-1-1", "CELL-2-1"), 3, (40, 45), ("AGG-1", "LNK-1", "LNK-2")),  # I2
+    correlated("B", ("CELL-1-1", "CELL-2-1"), 3, (40, 45), ("AGG-1", "LNK-1+LNK-2")),  # I2
     correlated("C", ("CELL-2-1",), 2, (121, 123), ("SITE-2",)),  # only the no-impact N1
     correlated("E", ("CELL-3-1",), 1, (100, 101), ("SITE-3",)),  # no fault: false
 )
 
 
 def _bars() -> mesh_bars.MeshBars:
-    return mesh_bars.measure(OUTCOMES, INCIDENTS, FAULTS, days=[DAY])
+    return mesh_bars.measure(OUTCOMES, INCIDENTS, FAULTS, days=[DAY], index=MESH)
 
 
 def test_every_number_matches_the_hand_count() -> None:
@@ -54,7 +55,11 @@ def test_every_number_matches_the_hand_count() -> None:
     assert m.no_impact_incidents == (("INC-C", "N1"),)
     assert m.false_by_day == {DAY: 1}  # E
     assert m.only_no_impact_by_day == {DAY: 1}  # C: in neither rate
-    assert m.root == {"isolated": (2, 1, 2), "degraded": (0, 0, 0)}  # B: LNK-1 is #2
+    # B: the pair is #2 (strict), but its #1 AGG-1 is a twin on MESH: both cut off SITE-1 only
+    assert m.root == {
+        "isolated": mesh_bars.RootCounts(multi_cell=2, first=1, top2=2, first_or_twin=2),
+        "degraded": mesh_bars.RootCounts(),
+    }
     assert (m.compound, m.compound_top) == (1, 1)  # B holds LNK-1 and LNK-2 in its top 3
 
 

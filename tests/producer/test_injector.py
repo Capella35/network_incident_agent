@@ -366,7 +366,7 @@ def test_a_longer_reroute_adds_latency_and_degrades_when_large(cfg: inj.Config) 
 
 
 def test_compound_pairs_cut_off_a_site_neither_link_does_alone(cfg: inj.Config) -> None:
-    pairs = topology.compound_pairs(INDEX)
+    pairs = INDEX.compound_pairs()
     assert ("LNK-2", "LNK-4") in pairs  # SITE-2's two uplinks
     assert ("LNK-6", "LNK-7") in pairs  # the core-uplink pair: everything
     assert ("LNK-1", "LNK-2") not in pairs  # SITE-1's cut alone already isolates SITE-1
@@ -379,9 +379,7 @@ def test_schedule_draws_link_cuts_compound_pairs_and_every_impact(cfg: inj.Confi
     cuts = [f for f in faults if f.fault_type == "link_cut"]
     assert cuts and all(f.root_node in INDEX.links and f.root_level == "Link" for f in cuts)
     pairs = [f for f in cuts if f.second_root is not None]
-    assert pairs and all(
-        (f.root_node, f.second_root) in topology.compound_pairs(INDEX) for f in pairs
-    )
+    assert pairs and all((f.root_node, f.second_root) in INDEX.compound_pairs() for f in pairs)
     assert {f.impact for f in faults} == set(inj.Impact)
     for f in faults:  # a fault's cells are exactly where its effects land
         assert set(f.cells) == {c for per in inj._per_cell(f, INDEX, FLAT, CFG) for c in per}

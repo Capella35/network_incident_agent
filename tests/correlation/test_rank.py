@@ -19,6 +19,7 @@ from tests.correlation.conftest import (
     each,
     evidence,
     ranked,
+    ranked_on_mesh,
     t,
 )
 from tests.factories import INDEX
@@ -48,8 +49,8 @@ def test_site_power_ranks_the_site_first() -> None:
 
 
 def test_backhaul_ranks_the_aggregation_node_first() -> None:
-    cells = ["CELL-1-1", "CELL-1-2", "CELL-2-1"]
-    r = ranked(alarms(cells, (0, 1)), {})
+    cells = ["CELL-1-1", "CELL-1-2", "CELL-2-1"]  # every site under AGG-1 loses its traffic
+    r = ranked(alarms(cells, (0, 1)), each(cells, (0, 1), traffic_ratio=0.0))
     assert (r.root.node_id, r.root.signature) == ("AGG-1", "backhaul")
     assert r.violations == ()
 
@@ -128,7 +129,7 @@ def test_constraints_on_a_given_root() -> None:
         "CELL-3-1", CELL, 1.0, "cell_outage", matches=(), coverage=1.0, purity=1.0
     )
     assert violations(elsewhere, incident, inputs) == (
-        "affected cells not under root CELL-3-1: ['CELL-1-1', 'CELL-1-2']",
+        "affected cells not cut off by root CELL-3-1: ['CELL-1-1', 'CELL-1-2']",
     )
     after = Inputs(INDEX, evidence({}), (ChangeEvent("CHG-1", "SITE-1", t(-1)),), SETTINGS)
     assert violations(no_change, incident, after) == ()
@@ -143,3 +144,46 @@ def test_alarms_must_be_the_incidents() -> None:
     (incident,) = correlate(alarms)
     with pytest.raises(ValueError, match="not the incident's alarms"):
         rank(incident, [alarm("CELL-1-2", 0)], Inputs(INDEX, evidence({}), (), SETTINGS))
+
+
+# --- Milestone 10: transport candidates on MESH ------------------------------------------
+
+
+def test_twins_tie_and_the_simplest_explanation_ranks_first() -> None:
+    # SITE-1 down: its power, its only uplink LNK-1, AGG-1 (SITE-2 reroutes over its backup)
+    # and the pair LNK-5 + LNK-6 (AGG-1 cut off) all cut off exactly SITE-1's cells
+    cells = ["CELL-1-1", "CELL-1-2"]
+    r = ranked_on_mesh(alarms(cells, (0, 1)), each(cells, (0, 1), traffic_ratio=0.0))
+    top = [(c.failed, c.signature) for c in r.candidates[:4]]
+    assert top == [
+        (("SITE-1",), "site_power"),  # a node before a link, the deeper node first
+        (("AGG-1",), "backhaul"),
+        (("LNK-1",), "link_cut"),
+        (("LNK-5", "LNK-6"), "link_cut"),  # one element before a pair
+    ]
+    assert len({c.score for c in r.candidates[:4]}) == 1  # the telemetry cannot tell them apart
+    assert "LNK-3" not in {c.node_id for c in r.candidates}  # cuts off none of its cells
+
+
+def test_a_compound_cut_with_no_single_explanation_ranks_the_pair_first() -> None:
+    cells = ["CELL-1-1", "CELL-1-2", "CELL-2-1", "CELL-3-1"]  # both core uplinks cut
+    r = ranked_on_mesh(alarms(cells, (0, 1)), each(cells, (0, 1), traffic_ratio=0.0))
+    assert (r.root.failed, r.root.level, r.root.signature) == (
+        ("LNK-6", "LNK-7"),
+        "Link",
+        "link_cut",
+    )
+    assert r.root.as_json()["also"] == "LNK-7"
+    assert r.violations == ()
+    assert "also" not in r.candidates[1].as_json()  # a single node or link: no second link
+
+
+def test_rerouted_sites_need_not_alarm_but_cut_off_ones_must_be_down() -> None:
+    # AGG-1 fails: SITE-1 down, SITE-2 rerouted (normal traffic, no alarm)
+    down = each(["CELL-1-1", "CELL-1-2"], (0, 1), traffic_ratio=0.0)
+    r = ranked_on_mesh(alarms(["CELL-1-1", "CELL-1-2"], (0, 1)), down)
+    agg = next(c for c in r.candidates if c.node_id == "AGG-1")
+    assert dict(agg.matches)["backhaul"] == 1.0
+    # the same alarms with traffic kept: nothing was cut off
+    kept = ranked_on_mesh(alarms(["CELL-1-1", "CELL-1-2"], (0, 1)), {})
+    assert dict(next(c for c in kept.candidates if c.node_id == "AGG-1").matches)["backhaul"] == 0.0

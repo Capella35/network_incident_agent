@@ -1,17 +1,26 @@
 """Root-node ranking for one incident (milestone 3, step 3; specs/04-correlation.md).
 
 Candidates are the affected cells' lowest common ancestor and every ancestor up to the core of
-the SYNTHETIC topology (for a single-cell incident: the cell, its site, ...). Each candidate's
-score is `weights.signature * match + weights.coverage * coverage + weights.purity * purity`:
+the SYNTHETIC topology (for a single-cell incident: the cell, its site, ...) and, with transport
+links (milestone 10), every aggregation node, link and compound link pair (`Index.
+compound_pairs`) whose failure cuts off one of the incident's cells. A candidate's **footprint**
+is the cells its failure cuts off (`Index.lost_cells`; on a tree, the cells under it). Each
+candidate's score is `weights.signature * match + weights.coverage * coverage + weights.purity *
+purity`:
 - match: the best of the signatures whose fault type may have the candidate's level as root
   (`common.domain` root levels), in [0, 1]. "At least" thresholds are met or not (`_at_least`);
   the share of cells that fit and the onset spread are graded;
-- coverage: the share of the candidate's cells that alarm in the incident;
-- purity: the share of the incident's cells under the candidate (1 for every candidate of this
-  rule).
-Ties go to the deeper candidate. The consistency constraints (`specs/01-domain-model.md` §4) are
-checked on the top candidate; violations are recorded, never hidden. Severity and team are the
-classifier's (M4). Predicates read `evidence.COLUMNS` over the incident's span.
+- coverage: the share of the footprint's cells that alarm in the incident;
+- purity: the share of the incident's cells in the footprint.
+Two failures with the same footprint ("twins": a site's power and its only uplink; an
+aggregation node and the two ring links around it) look the same in the telemetry, so they rank
+together, by their best score: first those a signature matches, then the simplest explanation:
+one element before a pair, a node before a link, then the deeper candidate (DECISIONS.md
+2026-12-24, Step 5). Other ties go the same way.
+
+The consistency constraints (`specs/01-domain-model.md` §4) are checked on the top candidate;
+violations are recorded, never hidden. Severity and team are the classifier's (M4). Predicates
+read `evidence.COLUMNS` over the incident's span.
 """
 
 from __future__ import annotations
@@ -20,7 +29,7 @@ import dataclasses
 import itertools
 import math
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -45,19 +54,26 @@ class Candidate:
     # Every signature that applies to the level: (fault type, match in [0, 1]), by fault type.
     matches: tuple[tuple[str, float], ...]
     # The score's other two terms, kept for diagnosis (Step 5): the share of the candidate's
-    # cells alarming, and the share of the incident's cells under it.
+    # footprint alarming, and the share of the incident's cells in it.
     coverage: float
     purity: float
+    also: str | None = None  # a compound cut's second link (milestone 10; `node_id`: the first)
+
+    @property
+    def failed(self) -> tuple[str, ...]:
+        """What the candidate says failed: its node or link, or both links of a pair."""
+        return (self.node_id,) if self.also is None else (self.node_id, self.also)
 
     def as_json(self) -> dict[str, Any]:
         """One entry of `incidents.root_candidates`, with each signature's match: the checks
         behind the ranking, shown by the console."""
-        return {
+        out: dict[str, Any] = {
             "node_id": self.node_id,
             "score": self.score,
             "signature": self.signature,
             "matches": dict(self.matches),
         }
+        return out if self.also is None else {**out, "also": self.also}
 
 
 @dataclass(frozen=True)
@@ -101,10 +117,33 @@ class _Case:
     stats: dict[str, _Stats]  # cell -> its statistics over the span; missing if no rows
     index: Index
     changes: tuple[ChangeEvent, ...]
+    span: pl.DataFrame  # the evidence rows `stats` summarize
+    _drops: dict[float, dict[str, datetime]] = field(default_factory=dict)
 
     def down(self, cell: str, traffic_ratio_max: float) -> bool:
         s = self.stats.get(cell)
         return s is not None and s.min_traffic < traffic_ratio_max
+
+    def drops(self, traffic_ratio_max: float) -> dict[str, datetime]:
+        """Cell -> the first interval of the span its traffic is below `traffic_ratio_max`:
+        when it lost service, which its first alarm may follow by the detector's delay."""
+        if (found := self._drops.get(traffic_ratio_max)) is None:
+            first = (
+                self.span.filter(pl.col("traffic_ratio") < traffic_ratio_max)
+                .group_by("cell_id")
+                .agg(pl.col("interval_start").min())
+            )
+            found = self._drops[traffic_ratio_max] = dict(first.iter_rows())
+        return found
+
+
+@dataclass(frozen=True)
+class _Target:
+    """One candidate before scoring: what failed (`Candidate.failed`), its level, footprint."""
+
+    failed: tuple[str, ...]
+    level: str
+    lost: tuple[str, ...]
 
 
 def evidence_lookback() -> timedelta:
@@ -176,12 +215,31 @@ def rank(incident: Incident, alarms: Sequence[AlarmMessage], inputs: Inputs) -> 
         pl.col("interval_start").is_between(incident.opened_at, incident.updated_at),
         pl.col("cell_id").is_in(_cells_under(incident, inputs.index)),
     )
-    case = _Case(incident, onsets, inputs.evidence, _stats(span), inputs.index, inputs.changes)
-    nodes = inputs.index.common_ancestors(incident.affected_cells)  # deepest first
-    # A stable sort: equal scores keep the deeper candidate first.
-    candidates = sorted(
-        (_candidate(n, case, inputs.settings) for n in nodes), key=lambda c: -c.score
+    case = _Case(
+        incident, onsets, inputs.evidence, _stats(span), inputs.index, inputs.changes, span
     )
+    targets = _targets(incident, inputs.index)
+    scored = [(x.lost, _candidate(x, case, inputs.settings)) for x in targets]
+    # Twins (one footprint) rank as one: by their best score, then those a signature matches
+    # (no fault type is rooted at the core, the twin of its uplinks), then the simplest. A
+    # stable sort from `_targets`' order (deeper first) breaks the remaining ties.
+    best: dict[tuple[str, ...], float] = {}
+    for lost, c in scored:
+        best[lost] = max(c.score, best.get(lost, c.score))
+    link = load_domain().transport_type().name
+    candidates = [
+        c
+        for _, c in sorted(
+            scored,
+            key=lambda lc: (
+                -best[lc[0]],
+                lc[0],
+                lc[1].signature is None,
+                len(lc[1].failed),
+                lc[1].level == link,
+            ),
+        )
+    ]
     return Ranking(tuple(candidates), violations(candidates[0], incident, inputs))
 
 
@@ -195,8 +253,9 @@ def violations(top: Candidate, incident: Incident, inputs: Inputs) -> tuple[str,
         found.append(f"root {top.node_id} ({top.level}) matches no fault type's signature")
     elif top.level not in fault.root_levels:
         found.append(f"root {top.node_id} is a {top.level}, not a root level of {fault.name}")
-    if outside := sorted(set(incident.affected_cells) - set(inputs.index.cells_under(top.node_id))):
-        found.append(f"affected cells not under root {top.node_id}: {outside}")
+    lost = inputs.index.lost_cells(frozenset(top.failed))
+    if outside := sorted(set(incident.affected_cells) - set(lost)):
+        found.append(f"affected cells not cut off by root {'+'.join(top.failed)}: {outside}")
     if fault is not None and fault.needs_change_event:
         sites = {inputs.index.parent(c) for c in incident.affected_cells}
         if not any(
@@ -220,32 +279,66 @@ def _stats(span: pl.DataFrame) -> dict[str, _Stats]:
     }
 
 
-def _candidate(node: str, case: _Case, settings: Settings) -> Candidate:
-    level = case.index.nodes[node].node_type
-    matches = {
-        sig.fault: PREDICATES[sig.predicate](node, case, sig.thresholds)
+def _targets(incident: Incident, index: Index) -> list[_Target]:
+    """The candidates' failures, in tie order: the tree ancestors deepest first (always: on a
+    tree the core explains anything), then the transport failures whose footprint holds one of
+    the incident's cells (aggregation nodes, links, compound pairs)."""
+    link = load_domain().transport_type().name
+    tree = [(n,) for n in index.common_ancestors(incident.affected_cells)]
+    transport: list[tuple[str, ...]] = []
+    if index.links:
+        transport = [(n,) for n in _reachability_nodes(index) if (n,) not in tree]
+        transport += [(k,) for k in sorted(index.links)] + list(index.compound_pairs())
+    affected = set(incident.affected_cells)
+    out = []
+    for failed in tree + transport:
+        lost = index.lost_cells(frozenset(failed))
+        if failed in tree or not affected.isdisjoint(lost):
+            level = index.nodes[failed[0]].node_type if failed[0] in index.nodes else link
+            out.append(_Target(failed, level, lost))
+    return out
+
+
+def _reachability_nodes(index: Index) -> list[str]:
+    """The nodes a reachability fault (`Predicate.SITES_UNREACHABLE`) may be rooted at, sorted:
+    those whose failure cuts sites off wherever their cells are (e.g. aggregation nodes)."""
+    domain = load_domain()
+    levels = {
+        level
         for sig in load_signatures().values()
-        if level in load_domain().fault(sig.fault).root_levels
+        if sig.predicate == Predicate.SITES_UNREACHABLE
+        for level in domain.fault(sig.fault).root_levels
+    }
+    return sorted(n for n, node in index.nodes.items() if node.node_type in levels)
+
+
+def _candidate(target: _Target, case: _Case, settings: Settings) -> Candidate:
+    matches = {
+        sig.fault: PREDICATES[sig.predicate](target, case, sig.thresholds)
+        for sig in load_signatures().values()
+        if target.level in load_domain().fault(sig.fault).root_levels
     }
     best = max(matches, key=lambda f: (matches[f], f), default=None)
     match = matches[best] if best is not None else 0.0
-    cells = case.index.cells_under(node)
     affected = case.incident.affected_cells
-    coverage = sum(c in case.onsets for c in cells) / len(cells)
-    purity = sum(c in cells for c in affected) / len(affected)
+    lost = target.lost
+    coverage = sum(c in case.onsets for c in lost) / len(lost) if lost else 0.0
+    purity = sum(c in set(lost) for c in affected) / len(affected)
     w = settings.weights
+    first, *second = target.failed
     return Candidate(
-        node_id=node,
-        level=level,
+        node_id=first,
+        level=target.level,
         score=w.signature * match + w.coverage * coverage + w.purity * purity,
         signature=best if match > 0 else None,
         matches=tuple(sorted(matches.items())),
         coverage=coverage,
         purity=purity,
+        also=second[0] if second else None,
     )
 
 
-# --- Predicates: (candidate node, case, thresholds) -> match in [0, 1] -------------------
+# --- Predicates: (candidate, case, thresholds) -> match in [0, 1] ------------------------
 
 
 def _at_least(part: float, needed: float) -> float:
@@ -262,9 +355,10 @@ def _spread_score(times: Sequence[datetime], max_intervals: float) -> float:
     return 1.0 if spread <= max_intervals else max_intervals / spread
 
 
-def _cell_down(node: str, case: _Case, t: dict[str, float]) -> float:
+def _cell_down(target: _Target, case: _Case, t: dict[str, float]) -> float:
     """The cell's traffic below `traffic_ratio_max`, times the share of its site's other cells
     that are not."""
+    node = target.failed[0]
     if not case.down(node, t["traffic_ratio_max"]):
         return 0.0
     site = case.index.parent(node) or node
@@ -274,34 +368,44 @@ def _cell_down(node: str, case: _Case, t: dict[str, float]) -> float:
     return sum(not case.down(c, t["traffic_ratio_max"]) for c in siblings) / len(siblings)
 
 
-def _site_cells_down(node: str, case: _Case, t: dict[str, float]) -> float:
+def _site_cells_down(target: _Target, case: _Case, t: dict[str, float]) -> float:
     """At least `cells_down_share_min` of the site's cells down, times their onset spread."""
-    cells = case.index.cells_under(node)
+    cells = case.index.cells_under(target.failed[0])
     down = [c for c in cells if case.down(c, t["traffic_ratio_max"])]
     onsets = [case.onsets[c] for c in down if c in case.onsets]
     share = _at_least(len(down) / len(cells), t["cells_down_share_min"])
     return share * _spread_score(onsets, t["onset_spread_max_intervals"])
 
 
-def _sites_alarming(node: str, case: _Case, t: dict[str, float]) -> float:
-    """At least `sites_alarming_share_min` of the node's sites alarming, times the spread of
-    their first alarms. The incident holds one aggregation node's alarms, so "sites under other
-    aggregation nodes normal" is not seen here."""
-    sites = {case.index.parent(c) for c in case.index.cells_under(node)}
-    first: dict[str, datetime] = {}
-    for cell, at in case.onsets.items():
-        site = case.index.parent(cell)
-        if site is not None and site in sites:
-            first[site] = min(at, first.get(site, at))
-    share = _at_least(len(first) / len(sites), t["sites_alarming_share_min"])
-    return share * _spread_score(list(first.values()), t["onset_spread_max_intervals"])
+def _sites_unreachable(target: _Target, case: _Case, t: dict[str, float]) -> float:
+    """At least `sites_down_share_min` of the sites in the footprint (those the failure leaves
+    without a path to the core) down, each with at least `cells_down_share_min` of its cells
+    below `traffic_ratio_max`, times the spread of when their down cells lost traffic (not their
+    first alarms: the detector's delay spreads those). Rerouted sites keep service: not required
+    to alarm. An empty footprint (the failure cuts nothing off) is 0."""
+    by_site: dict[str, list[str]] = {}
+    for cell in target.lost:
+        by_site.setdefault(case.index.parent(cell) or cell, []).append(cell)
+    if not by_site:
+        return 0.0
+    down = {
+        site: [c for c in cells if case.down(c, t["traffic_ratio_max"])]
+        for site, cells in by_site.items()
+    }
+    sites_down = [
+        s for s, cells in down.items() if len(cells) / len(by_site[s]) >= t["cells_down_share_min"]
+    ]
+    share = _at_least(len(sites_down) / len(by_site), t["sites_down_share_min"])
+    drops = case.drops(t["traffic_ratio_max"])
+    onsets = [drops[c] for s in sites_down for c in down[s] if c in drops]
+    return share * _spread_score(onsets, t["onset_spread_max_intervals"])
 
 
-def _overload(node: str, case: _Case, t: dict[str, float]) -> float:
+def _overload(target: _Target, case: _Case, t: dict[str, float]) -> float:
     """The product of three shares of the candidate's cells: peak load above `load_ratio_min`,
     peak load above its baseline (MODELED latency and drops follow load), and median traffic at
     least its baseline (traffic not dropping)."""
-    stats = [case.stats.get(c) for c in case.index.cells_under(node)]
+    stats = [case.stats.get(c) for c in case.index.cells_under(target.failed[0])]
 
     def share(test: Callable[[_Stats], bool]) -> float:
         return sum(s is not None and test(s) for s in stats) / len(stats)
@@ -315,14 +419,19 @@ def _overload(node: str, case: _Case, t: dict[str, float]) -> float:
     )
 
 
-def _degradation_after_change(node: str, case: _Case, t: dict[str, float]) -> float:
+def _degradation_after_change(target: _Target, case: _Case, t: dict[str, float]) -> float:
     """A change on the site, at most `alarm_lag_max_intervals` before the first alarm, after
     which the site's mean traffic starts falling within `change_lead_max_intervals` and keeps
     falling for at least `slope_min_intervals`. A gradual degradation alarms partway down, often
     long after its change, so the decline is read from the change on, not from the first
     alarm."""
     declines = _change_declines(
-        node, case.incident, t, evidence=case.evidence, index=case.index, changes=case.changes
+        target.failed[0],
+        case.incident,
+        t,
+        evidence=case.evidence,
+        index=case.index,
+        changes=case.changes,
     )
     return max((match for _, match in declines), default=0.0)
 
@@ -404,10 +513,10 @@ def _run(falls: Sequence[bool]) -> int:
 
 
 # Every `Predicate` has one (tests/correlation/test_rank.py).
-PREDICATES: dict[Predicate, Callable[[str, _Case, dict[str, float]], float]] = {
+PREDICATES: dict[Predicate, Callable[[_Target, _Case, dict[str, float]], float]] = {
     Predicate.CELL_DOWN: _cell_down,
     Predicate.SITE_CELLS_DOWN: _site_cells_down,
-    Predicate.SITES_ALARMING: _sites_alarming,
+    Predicate.SITES_UNREACHABLE: _sites_unreachable,
     Predicate.OVERLOAD: _overload,
     Predicate.DEGRADATION_AFTER_CHANGE: _degradation_after_change,
 }

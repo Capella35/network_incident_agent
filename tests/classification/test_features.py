@@ -57,19 +57,20 @@ CASES: dict[str, tuple[Any, Override, tuple[ChangeEvent, ...], dict[str, float]]
             "match_site_power": 1.0,
         },
     ),
-    "backhaul": (
+    "backhaul": (  # every site under AGG-1 loses its traffic
         alarms([*TWO_CELLS, "CELL-2-1"], (0, 1)),
-        {},
+        each([*TWO_CELLS, "CELL-2-1"], (0, 1), traffic_ratio=0.0),
         (),
         {
             "n_alarms": 6,
             "n_cells": 3,
             "n_sites": 2,
             "duration_intervals": 2,
-            "min_traffic_ratio": 1.0,
-            "median_traffic_ratio": 1.0,
+            "min_traffic_ratio": 0.0,
+            "median_traffic_ratio": 0.0,
             "max_load_ratio": 0.5,
             "max_load_vs_baseline": 1.0,
+            "onset_traffic_drop": 1.0,
             "root_is_AggregationNode": 1.0,
             "match_backhaul": 1.0,
         },
@@ -139,8 +140,8 @@ def test_each_fault_type_gives_its_expected_row(fault_type: str) -> None:
 
 def test_every_real_fault_type_has_a_case_and_a_match_column() -> None:
     matches = {c.removeprefix("match_") for c in col.columns() if c.startswith("match_")}
-    # link_cut (milestone 10) has no case until Step 5: before it, no correlator candidate is a
-    # link, so its match column is always 0
+    # link_cut (milestone 10) has no case until Step 7, which adds the classifier's mesh
+    # features: this tree fixture has no links, so no candidate is one
     assert matches == {*CASES, "link_cut"}
 
 

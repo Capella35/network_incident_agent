@@ -9,6 +9,7 @@ scores from `evaluation.metrics` as numbers.
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -16,6 +17,7 @@ from pathlib import Path
 import polars as pl
 
 from common import splits
+from correlation.rank import Candidate
 from producer import injector
 
 
@@ -33,6 +35,18 @@ class Fault:
     root_level: str  # the root node's topology entity type
     impact: injector.Impact  # milestone 10: what the fault did (isolated, degraded, none)
     second_root: str | None  # a compound fault's second link (milestone 10)
+
+    @property
+    def failed(self) -> frozenset[str]:
+        """What failed: the root node or link, and a compound fault's second link."""
+        return frozenset({self.root_node} | ({self.second_root} if self.second_root else set()))
+
+    def rank_in(self, candidates: Sequence[Candidate]) -> int | None:
+        """The 1-based position of the candidate naming exactly what failed (a compound fault:
+        both links, as one pair), or None. Strict: a twin with the same footprint is wrong."""
+        return next(
+            (i for i, c in enumerate(candidates, 1) if frozenset(c.failed) == self.failed), None
+        )
 
 
 @dataclass(frozen=True)
