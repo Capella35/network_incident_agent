@@ -18,6 +18,14 @@ together, by their best score: first those a signature matches, then the simples
 one element before a pair, a node before a link, then the deeper candidate (DECISIONS.md
 2026-12-24, Step 5). Other ties go the same way.
 
+Milestone 11: when a site whose cells lost service in the evidence window (below the
+`power_loss` signature's `traffic_ratio_max`: a cut or a power loss) ties with the link(s) whose
+cut has its footprint, the site goes first only if it sent a SYNTHETIC dying gasp
+(`common.power`) as it lost service (at that interval or the one before); if it is silent, the
+links go before every node of that footprint (a site whose uplinks are cut stays powered and
+sends nothing). A site that only degraded (a config push) sends no gasp either way, so its
+silence says nothing.
+
 The consistency constraints (`specs/01-domain-model.md` §4) are checked on the top candidate;
 violations are recorded, never hidden. Severity and team are the classifier's (M4). Predicates
 read `evidence.COLUMNS` over the incident's span.
@@ -39,6 +47,7 @@ from common.alarms import AlarmMessage
 from common.changes import ChangeEvent
 from common.domain import load_domain
 from common.domain.signatures import Predicate, load_signatures
+from common.power import PowerEvent
 from common.telemetry import INTERVAL
 from correlation.config import Settings
 from correlation.group import Incident
@@ -89,12 +98,14 @@ class Ranking:
 @dataclass(frozen=True)
 class Inputs:
     """What ranking reads besides the incident: the topology, `evidence.frame` rows (which ones:
-    `correlation.evidence`), the run's change log, and the settings."""
+    `correlation.evidence`), the run's change log, the settings, and the run's power events
+    (milestone 11)."""
 
     index: Index
     evidence: pl.DataFrame
     changes: tuple[ChangeEvent, ...]
     settings: Settings
+    power: tuple[PowerEvent, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -220,21 +231,77 @@ def rank(incident: Incident, alarms: Sequence[AlarmMessage], inputs: Inputs) -> 
     )
     targets = _targets(incident, inputs.index)
     scored = [(x.lost, _candidate(x, case, inputs.settings)) for x in targets]
-    candidates = ranked(scored)
+    candidates = ranked(scored, silent=_silent_sites(incident, scored, inputs))
     return Ranking(tuple(candidates), violations(candidates[0], incident, inputs))
 
 
-def ranked(scored: Sequence[tuple[tuple[str, ...], Candidate]]) -> list[Candidate]:
+def _silent_sites(
+    incident: Incident, scored: Sequence[tuple[tuple[str, ...], Candidate]], inputs: Inputs
+) -> frozenset[str]:
+    """The site candidates that lost service in the incident's evidence window (`_lost_at`)
+    and sent no dying gasp for it: none at that interval or the one before (a gasp is sent as
+    the power fails, so one hours earlier reports something else)."""
+    window = evidence_window(incident, inputs.index)
+    silent = set()
+    for site in {c.node_id for _, c in scored if c.level == inputs.index.site_type}:
+        if (lost := _lost_at(site, incident, window, inputs)) is None:
+            continue  # only degraded (a config push): no gasp either way
+        if not any(
+            e.site_id == site and lost - INTERVAL <= e.sent_at <= lost for e in inputs.power
+        ):
+            silent.add(site)
+    return frozenset(silent)
+
+
+def _lost_at(
+    site: str, incident: Incident, window: EvidenceWindow, inputs: Inputs
+) -> datetime | None:
+    """When `site` lost service in the outage the incident reports: the start of the run of
+    intervals, in its evidence window (offline evidence covers whole days), with a cell of the
+    site below a power-loss signature's `traffic_ratio_max` that is nearest the incident's
+    opening (the last one begun by then, else the first after). A cut and a power loss both lose
+    service, a degradation does not: None if it never did."""
+    domain = load_domain()
+    floors = [
+        s.thresholds["traffic_ratio_max"]
+        for s in load_signatures().values()
+        if domain.fault(s.fault).power_loss
+    ]
+    if not floors:
+        return None
+    down = set(
+        inputs.evidence.filter(
+            pl.col("cell_id").is_in(inputs.index.cells_under(site)),
+            pl.col("interval_start").is_between(window.start, window.end),
+            pl.col("traffic_ratio") < max(floors),
+        )["interval_start"].to_list()
+    )
+    if not down:
+        return None
+    before = [d for d in down if d <= incident.opened_at]
+    at = max(before) if before else min(down)
+    while at - INTERVAL in down:
+        at -= INTERVAL
+    return at  # type: ignore[no-any-return]
+
+
+def ranked(
+    scored: Sequence[tuple[tuple[str, ...], Candidate]], *, silent: frozenset[str] = frozenset()
+) -> list[Candidate]:
     """`scored` (each candidate with its footprint, in `_targets`' order), best first. Twins
     (one footprint) rank as one: by their best score, then those a signature matches (no fault
-    type is rooted at the core, the twin of its uplinks), then the simplest. Footprints that tie
-    on score keep `_targets`' order (deeper first), as do the remaining ties (a stable sort)."""
+    type is rooted at the core, the twin of its uplinks), then, where a `silent` site (no dying
+    gasp) ties with links, the links before every node (its uplinks were cut, not its power),
+    then the simplest. Footprints that tie on score keep `_targets`' order (deeper first), as do
+    the remaining ties (a stable sort)."""
+    link = load_domain().transport_type().name
     best: dict[tuple[str, ...], float] = {}
     first: dict[tuple[str, ...], int] = {}
     for i, (lost, c) in enumerate(scored):
         best[lost] = max(c.score, best.get(lost, c.score))
         first.setdefault(lost, i)
-    link = load_domain().transport_type().name
+    with_link = {lost for lost, c in scored if c.level == link}
+    cut = {lost for lost, c in scored if c.node_id in silent and lost in with_link}
     return [
         c
         for _, c in sorted(
@@ -243,6 +310,7 @@ def ranked(scored: Sequence[tuple[tuple[str, ...], Candidate]]) -> list[Candidat
                 -best[lc[0]],
                 first[lc[0]],
                 lc[1].signature is None,
+                lc[0] in cut and lc[1].level != link,
                 len(lc[1].failed),
                 lc[1].level == link,
             ),

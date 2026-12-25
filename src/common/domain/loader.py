@@ -190,6 +190,10 @@ class Fault(FrozenModel):
     severities: tuple[Severity, ...]
     team: str | None
     needs_change_event: bool = False
+    # A loss of power (milestone 11): its root sends a dying gasp (`common.power`), so a root
+    # that lost service and sent none points to another cause of the same footprint (a cut;
+    # `correlation.rank`), whose notion of lost service is this fault's signature's.
+    power_loss: bool = False
     # Required when there is more than one severity: the severity for each root level.
     severity_by_level: Mapping[str, Severity] = Field(default_factory=dict)
 
@@ -210,8 +214,9 @@ class Fault(FrozenModel):
     def _real_or_label(self) -> Fault:
         if self.is_real != bool(self.severities) or self.is_real != (self.team is not None):
             raise ValueError(f"fault {self.name!r}: root_levels, severities, team: all or none")
-        if self.needs_change_event and not self.is_real:
-            raise ValueError(f"fault {self.name!r}: needs_change_event only for a real fault")
+        for flag in ("needs_change_event", "power_loss"):
+            if getattr(self, flag) and not self.is_real:
+                raise ValueError(f"fault {self.name!r}: {flag} only for a real fault")
         for field in ("root_levels", "severities"):
             if dupes := _dupes(map(str, getattr(self, field))):
                 raise ValueError(f"fault {self.name!r}: duplicate {field} {dupes}")

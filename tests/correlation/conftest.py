@@ -12,6 +12,7 @@ import polars as pl
 
 from common.alarms import AlarmMessage
 from common.changes import ChangeEvent
+from common.power import PowerEvent
 from common.telemetry import INTERVAL
 from correlation.config import Settings
 from correlation.evidence import COLUMNS
@@ -77,18 +78,22 @@ def ranked(
 MESH = topology.Index(INDEX.nodes.values(), MESH_LINKS)
 
 
-def mesh_inputs(overrides: Override) -> Inputs:
-    return Inputs(MESH, evidence(overrides), (), SETTINGS)
+def mesh_inputs(overrides: Override, power: tuple[PowerEvent, ...] = ()) -> Inputs:
+    return Inputs(MESH, evidence(overrides), (), SETTINGS, power)
 
 
-def correlated_on_mesh(alarms: list[AlarmMessage], overrides: Override) -> Correlated:
-    """The one incident `alarms` form on MESH, ranked on `evidence(overrides)`."""
+def correlated_on_mesh(
+    alarms: list[AlarmMessage], overrides: Override, power: tuple[PowerEvent, ...] = ()
+) -> Correlated:
+    """The one incident `alarms` form on MESH, ranked on `evidence(overrides)` and `power`."""
     (incident,) = group(alarms, MESH, settings=SETTINGS, until=t(100))
-    return Correlated(incident, rank(incident, alarms, mesh_inputs(overrides)))
+    return Correlated(incident, rank(incident, alarms, mesh_inputs(overrides, power)))
 
 
-def ranked_on_mesh(alarms: list[AlarmMessage], overrides: Override) -> Ranking:
-    return correlated_on_mesh(alarms, overrides).ranking
+def ranked_on_mesh(
+    alarms: list[AlarmMessage], overrides: Override, power: tuple[PowerEvent, ...] = ()
+) -> Ranking:
+    return correlated_on_mesh(alarms, overrides, power).ranking
 
 
 def each(cells: Iterable[str], intervals: Iterable[int], **values: float) -> Override:

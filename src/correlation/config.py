@@ -59,8 +59,10 @@ def load_settings() -> Settings:
 # Bump when grouping or ranking code changes what incidents it makes from the same settings.
 # 2: milestone 10, grouping by transport segment. 3: milestone 10, ranking by reachability
 # (transport candidates, twins ranked as one). 4: milestone 10 review, footprints tied on score
-# keep the candidates' order (deeper first) instead of sorting by cell ID.
-REVISION = 4
+# keep the candidates' order (deeper first) instead of sorting by cell ID. 8: milestone 11, a site
+# that lost service and sent no dying gasp as it did ranks after the links it ties with (5 to 7:
+# local builds of this rule, never committed; DECISIONS.md 2026-12-25).
+REVISION = 8
 
 
 def correlator_version(settings: Settings) -> str:

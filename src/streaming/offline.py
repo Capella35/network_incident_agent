@@ -18,6 +18,7 @@ import polars as pl
 
 from common import splits
 from common.changes import ChangeEvent
+from common.power import PowerEvent
 from common.reports import FieldReport
 from producer import data_prep, replay
 from streaming import baseline, features
@@ -46,6 +47,7 @@ class WithHistory:
     change_events: tuple[ChangeEvent, ...] = ()
     field_reports: tuple[FieldReport, ...] = ()
     fault_schedule: str | None = None  # the injected schedule's fingerprint (None: clean)
+    power_events: tuple[PowerEvent, ...] = ()  # milestone 11
 
 
 def history_days(data_dir: Path, first: date, cfg: features.Config | None = None) -> list[date]:
@@ -89,6 +91,7 @@ def telemetry_with_history(
         loaded.change_events,
         loaded.field_reports,
         loaded.schedule_fingerprint,
+        loaded.power_events,
     )
 
 

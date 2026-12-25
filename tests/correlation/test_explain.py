@@ -3,17 +3,20 @@ stored ranking on the MESH fixture (milestone 10, step 7)."""
 
 from __future__ import annotations
 
+from common.power import PowerEvent
 from correlation import explain
-from tests.correlation.conftest import MESH, alarms, each, ranked_on_mesh
+from tests.correlation.conftest import MESH, alarms, each, ranked_on_mesh, t
 
 
-def _stored(cells: list[str]) -> list[dict[str, object]]:
-    ranking = ranked_on_mesh(alarms(cells, (0, 1)), each(cells, (0, 1), traffic_ratio=0.0))
+def _stored(cells: list[str], power: tuple[PowerEvent, ...] = ()) -> list[dict[str, object]]:
+    rows = each(cells, (0, 1), traffic_ratio=0.0)
+    ranking = ranked_on_mesh(alarms(cells, (0, 1)), rows, power)
     return [c.as_json() for c in ranking.candidates]
 
 
 def test_a_sites_power_shows_its_twins_and_cuts_off_that_site_alone() -> None:
-    view = explain.root_view(MESH, _stored(["CELL-1-1", "CELL-1-2"]))
+    gasp = (PowerEvent("PWR-1", "SITE-1", t(0)),)  # its power failed: it said so
+    view = explain.root_view(MESH, _stored(["CELL-1-1", "CELL-1-2"], gasp))
     assert view is not None
     assert view.failed == ("SITE-1",)
     # its aggregation node (SITE-2 reroutes), its only uplink, the pair cutting AGG-1 off
