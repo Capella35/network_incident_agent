@@ -17,6 +17,7 @@ faults:
     root_levels: [Site]
     severities: [major]
     team: field_ops
+    power_loss: true  # milestone 11: the site sends a dying gasp as it goes down
 
   backhaul:
     # Milestone 10: on the meshed topology, a site behind the node that has a backup path is

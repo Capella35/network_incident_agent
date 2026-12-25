@@ -19,6 +19,7 @@ from classification.label import Labeled, Labeler, label
 from classification.model import ClassifierModel
 from common.alarms import AlarmMessage
 from common.changes import ChangeEvent
+from common.power import PowerEvent
 from common.reports import FieldReport
 from common.telemetry import INTERVAL, ROW_SCHEMA, TRAFFIC_FIELDS
 from correlation import evidence
@@ -75,6 +76,7 @@ class FakeStore:
     unstored: set[str] = field(default_factory=set)  # consumed, not yet in Postgres `alarms`
     events: list[str] = field(default_factory=list)
     field_reports: list[FieldReport] = field(default_factory=list)
+    power_events: list[PowerEvent] = field(default_factory=list)
 
     def _done(self) -> set[str]:
         return {a for w in self.written for a in w.correlated.incident.alarm_ids}
@@ -100,6 +102,9 @@ class FakeStore:
 
     def changes(self, run: str) -> tuple[ChangeEvent, ...]:
         return ()
+
+    def power(self, run: str) -> tuple[PowerEvent, ...]:
+        return tuple(self.power_events)
 
     def reports(self, run: str) -> tuple[FieldReport, ...]:
         return tuple(self.field_reports)
@@ -150,6 +155,23 @@ def test_an_incident_is_written_once_settled_at_the_watermark() -> None:
     assert w.correlated.incident.affected_cells == ("CELL-1-1",) and w.correlated.incident.settled
     assert c.pending() == 1  # the CELL-3-1 alarm waits
     assert c.due(CFG) == []  # written once
+
+
+def test_the_run_s_power_events_reach_the_ranking(monkeypatch: pytest.MonkeyPatch) -> None:
+    store, clock = FakeStore(), Clock()
+    store.power_events = [PowerEvent("PWR-1", "SITE-1", t(0))]
+    seen: list[tuple[PowerEvent, ...]] = []
+    real = svc.rank
+
+    def spy(inc: Any, members: Any, inputs: Inputs) -> Any:
+        seen.append(inputs.power)
+        return real(inc, members, inputs)
+
+    monkeypatch.setattr(svc, "rank", spy)
+    c = _correlator(store, clock)
+    c.add([alarm("CELL-1-1", i) for i in range(3)])
+    c.add([alarm("CELL-3-1", 20)])
+    assert c.due(CFG) and seen == [tuple(store.power_events)]
 
 
 def test_a_quiet_run_is_finished_and_a_later_alarm_starts_a_new_incident() -> None:

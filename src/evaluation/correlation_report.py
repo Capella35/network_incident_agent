@@ -438,6 +438,7 @@ def context_for(
             evidence=evidence.frame(telemetry.rows, reference, features.load_config()),
             changes=tuple(telemetry.change_events),
             settings=load_settings(),
+            power=telemetry.power_events,
         ),
         field_reports=telemetry.field_reports,
         fault_schedule=telemetry.schedule_fingerprint,

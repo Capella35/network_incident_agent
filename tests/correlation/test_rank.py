@@ -8,10 +8,13 @@ import pytest
 
 from common.changes import ChangeEvent
 from common.domain.signatures import Predicate, load_signatures
+from common.power import PowerEvent
 from correlation import rank as rank_module
+from correlation.group import group
 from correlation.rank import PREDICATES, Candidate, Inputs, rank, violations
 from tests.correlation.conftest import (
     CELL,
+    MESH,
     SETTINGS,
     SITE,
     alarm,
@@ -154,16 +157,77 @@ def test_twins_tie_and_the_simplest_explanation_ranks_first() -> None:
     # SITE-1 down: its power, its only uplink LNK-1, AGG-1 (SITE-2 reroutes over its backup)
     # and the pair LNK-5 + LNK-6 (AGG-1 cut off) all cut off exactly SITE-1's cells
     cells = ["CELL-1-1", "CELL-1-2"]
-    r = ranked_on_mesh(alarms(cells, (0, 1)), each(cells, (0, 1), traffic_ratio=0.0))
+    gasp = PowerEvent("PWR-1", "SITE-1", t(0))
+    r = ranked_on_mesh(alarms(cells, (0, 1)), each(cells, (0, 1), traffic_ratio=0.0), (gasp,))
     top = [(c.failed, c.signature) for c in r.candidates[:4]]
     assert top == [
-        (("SITE-1",), "site_power"),  # a node before a link, the deeper node first
+        (("SITE-1",), "site_power"),  # its gasp arrived: a node before a link, the deeper first
         (("AGG-1",), "backhaul"),
         (("LNK-1",), "link_cut"),
         (("LNK-5", "LNK-6"), "link_cut"),  # one element before a pair
     ]
     assert len({c.score for c in r.candidates[:4]}) == 1  # the telemetry cannot tell them apart
     assert "LNK-3" not in {c.node_id for c in r.candidates}  # cuts off none of its cells
+    just_before = (PowerEvent("PWR-1", "SITE-1", t(-1)),)  # sent the interval before: counts
+    rows = each(cells, (0, 1), traffic_ratio=0.0)
+    assert ranked_on_mesh(alarms(cells, (0, 1)), rows, just_before).root.node_id == "SITE-1"
+
+
+def test_a_silent_site_ranks_after_the_links_it_ties_with() -> None:
+    cells = ["CELL-1-1", "CELL-1-2"]
+    rows = each(cells, (0, 1), traffic_ratio=0.0)
+    late = PowerEvent("PWR-1", "SITE-1", t(1))  # after it lost service: not its gasp
+    early = PowerEvent("PWR-3", "SITE-1", t(-2))  # two intervals before: reports something else
+    other = PowerEvent("PWR-2", "SITE-2", t(0))  # another site's gasp says nothing of SITE-1
+    for power in [(), (late, early, other)]:
+        r = ranked_on_mesh(alarms(cells, (0, 1)), rows, power)
+        assert [c.failed for c in r.candidates[:4]] == [
+            ("LNK-1",),  # its uplink was cut: the links before every node
+            ("LNK-5", "LNK-6"),
+            ("SITE-1",),
+            ("AGG-1",),
+        ]
+
+
+def test_a_gasp_for_an_earlier_outage_of_the_site_does_not_count() -> None:
+    # SITE-1 lost power at -2 (and said so), came back at -1, and is cut off from 0
+    cells = ["CELL-1-1", "CELL-1-2"]
+    rows = {**each(cells, (-2,), traffic_ratio=0.0), **each(cells, (0, 1), traffic_ratio=0.0)}
+    earlier = (PowerEvent("PWR-1", "SITE-1", t(-2)),)
+    order = [c.node_id for c in ranked_on_mesh(alarms(cells, (0, 1)), rows, earlier).candidates]
+    assert order.index("LNK-1") < order.index("SITE-1")
+
+
+def test_a_loss_of_service_before_the_incident_counts() -> None:
+    # a follow-on incident: the cells were down just before it opened, back now
+    cells = ["CELL-1-1", "CELL-1-2"]
+    rows = {
+        **each(cells, (-3, -2, -1), traffic_ratio=0.0),
+        **each(cells, (0, 1), traffic_ratio=1.3),
+    }
+    r = ranked_on_mesh(alarms(cells, (0, 1)), rows)
+    order = [c.node_id for c in r.candidates]
+    assert order.index("LNK-1") < order.index("SITE-1")
+
+
+def test_a_loss_of_service_outside_the_evidence_window_does_not_count() -> None:
+    cells = ["CELL-1-1", "CELL-1-2"]  # degraded now; down a day earlier (offline evidence)
+    rows = {**each(cells, (-200,), traffic_ratio=0.0), **each(cells, (0, 1), traffic_ratio=0.6)}
+    storm = alarms(cells, (0, 1))
+    (incident,) = group(storm, MESH, settings=SETTINGS, until=t(100))
+    whole_days = Inputs(MESH, evidence(rows, range(-200, 8)), (), SETTINGS)
+    order = [c.node_id for c in rank(incident, storm, whole_days).candidates]
+    assert order.index("SITE-1") < order.index("LNK-1")
+
+
+def test_silence_says_nothing_about_a_site_that_only_degraded() -> None:
+    cells = ["CELL-1-1", "CELL-1-2"]  # degraded, not down: no lost service, no gasp expected
+    r = ranked_on_mesh(alarms(cells, (0, 1)), each(cells, (0, 1), traffic_ratio=0.6))
+    site = next(c for c in r.candidates if c.node_id == "SITE-1")
+    assert site.signature is None
+    assert [c.node_id for c in r.candidates].index("SITE-1") < [
+        c.node_id for c in r.candidates
+    ].index("LNK-1")  # no gasp expected, so the old order: a node before a link
 
 
 def test_footprints_tied_on_score_keep_the_deeper_first_order() -> None:

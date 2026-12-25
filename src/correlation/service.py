@@ -60,6 +60,7 @@ from common.alarms import AlarmMessage
 from common.changes import ChangeEvent
 from common.db import DbConfigError, DbSettings, Role, insert_into
 from common.domain.loader import FrozenModel, read_config
+from common.power import PowerEvent
 from common.reports import FieldReport
 from common.telemetry import INTERVAL
 from correlation import evidence
@@ -119,6 +120,7 @@ class Store(Protocol):
         ...
 
     def changes(self, run: str) -> tuple[ChangeEvent, ...]: ...
+    def power(self, run: str) -> tuple[PowerEvent, ...]: ...
     def reports(self, run: str) -> tuple[FieldReport, ...]: ...
 
     def last_interval(self, run: str) -> datetime | None:
@@ -235,14 +237,14 @@ class Correlator:
         waited = state.waiting_since is not None and now - state.waiting_since >= timedelta(
             seconds=cfg.evidence_wait_seconds
         )
-        changes = self.store.changes(run)
+        changes, power = self.store.changes(run), self.store.power(run)
         ranked: list[tuple[Correlated, Inputs]] = []
         for inc, frame, gap in zip(incidents, frames, gaps, strict=True):
             if gap and not waited:
                 continue  # its evidence may still come
             spec = self._spec_of(inc.detector_model_version)
             ev = evidence.frame(frame, spec.reference, spec.config)
-            inputs = Inputs(self.index, ev, changes, self.settings)
+            inputs = Inputs(self.index, ev, changes, self.settings, power)
             ranked.append((Correlated(inc, self._rank(inc, state, inputs, gap)), inputs))
         # Labeled before the state changes: a failed report read or prediction leaves the
         # alarms pending, as Postgres has them.
@@ -416,6 +418,12 @@ class PgStore:
             (run,),
         )
         return tuple(ChangeEvent(*r) for r in rows)
+
+    def power(self, run: str) -> tuple[PowerEvent, ...]:
+        rows = self.reader.execute(
+            "SELECT event_id, site_id, sent_at FROM power_events WHERE replay_run_id = %s", (run,)
+        )
+        return tuple(PowerEvent(*r) for r in rows)
 
     def reports(self, run: str) -> tuple[FieldReport, ...]:
         rows = self.reader.execute(

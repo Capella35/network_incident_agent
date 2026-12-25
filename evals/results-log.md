@@ -36,6 +36,20 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-25 | validation | mesh schedule f76096d0 (seed 20131210; links 6be4f925, transport calibration 1ac6196b) | **M10 Step 8** after the milestone review (tie order fix, `REVISION` 4; code db4c25b + review changes) | `detector` v1 + `correlation/4-4f645de4`, report run **0890902f** | isolated 32/32; 42/51 (82.4%); no-impact 7/7 | isolated 0 [0, 0]; degraded 14 [9, n/a] | 0.43 (6 in 14 days) | 2013-12-02 → 12-15 (14) | isolated 21/26 (80.8%; twin 25/26); degraded 9/10; compound 3/3: identical to e53b8d64 | – |
 | 2026-12-25 | validation | mesh schedule f76096d0 (seed 20131210; links 6be4f925, transport calibration 1ac6196b); training 55ff746e | **M10 Step 8** classification report on `correlation/4-4f645de4` (study c08732a2) | `classifier` v6, run **e00f3fce** | – | – | – | 2013-12-02 → 12-15 (14) | – | **30.6% (15/49)**; baseline 32.7% (16/49); twin excused 9/49 vs 12/49; violations 9/49: identical to v5 |
 
+## Milestone 11 Step 3: the gasp tie-break, mechanism checks (2026-12-25)
+
+**Not the judgment** (that is Step 7, on the hold-out). `correlation/8-4f645de4`, `detector` v1. Rates fixed (P(gasp | site power failure) 0.8, 1 false gasp per fault). Rule versions 5 to 7 were local builds while the rule was defined (`DECISIONS.md` 2026-12-25); only 8 is committed.
+
+| Check | Old order (`REVISION` 4) | Gasp tie-break (`REVISION` 8) |
+|---|---|---|
+| Training weeks (55ff746e), root #1 of multi-cell incidents, link_cut isolated | 3/18 | **17/18** |
+| Training weeks, site_power isolated | 17/19 | **13/19** (the 0.8 rate: about 4 in 19 silent) |
+| Training weeks, every other type (backhaul 23/23, cell_outage 0/2, config_push 5/6, link_cut degraded 0/1) | as beside | unchanged |
+| Tuning validation (f76096d0), root #1 isolated (run 0890902f vs **9a2cde23**) | 21/26 | **20/26**: the 4 link-cut twins fixed (000, 016, 030, 045); 3 power failures whose gasp was lost (004, 020, 039; 3 of 8 lost on this schedule) lose 5 incidents |
+| Tuning validation, root #1 degraded | 9/10 | 9/10 |
+| Tuning validation, the other M10 bars | as in run 0890902f | unchanged (detection 32/32, 42/51; false 0.43/day; compound 3/3) |
+| `make correlate-check --day 2013-12-03` | MATCH on 4 | **MATCH** (189 alarms, 8 = 8; run `correlate-check-2013-12-03-83ea65ce`, 15 power events) |
+
 ## Milestone 11 hold-out baseline (validation weeks, hold-out schedule, 2026-12-25)
 
 The Milestone 10 code (`detector` v1, `correlation/4-4f645de4`, `classifier` v6; code 3ffcda6 plus the hold-out switch and the M11 bar measurement, no model or correlator change) on the **hold-out schedule**: seed 20131211, fingerprint **0a02cdb8**, 54 SYNTHETIC faults (45 impact: 32 `isolated`, 13 `degraded`; 9 `none`), the same 14 validation days as the tuning schedule (f76096d0). Read for bar lines only (the misrank list and per-fault rows were not read); what Milestone 11's fixes are judged against (specs/00-overview.md, Milestone 11). Runs **27529147** (correlation report) and **f027e322** (classification report); an earlier read (c29ff689, 8a2765a0) gave the same numbers before the M11 bars could be measured (`DECISIONS.md` 2026-12-25).

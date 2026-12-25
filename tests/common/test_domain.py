@@ -149,6 +149,7 @@ def test_fault_types_load_with_roots_severities_teams() -> None:
     )
     assert d.fault("congestion").root_levels == ("Cell", "Site")
     assert d.fault("config_push").needs_change_event
+    assert [f.name for f in d.faults.values() if f.power_loss] == ["site_power"]
     none = d.fault("no_fault")
     assert (none.root_levels, none.severities, none.team, none.is_real) == ((), (), None, False)
     assert list(Severity) == ["minor", "major", "critical"]  # ordered, lowest first
@@ -179,6 +180,7 @@ def test_unknown_fault_raises() -> None:
         ("severities: [minor, major]", "severities: [major, major]", "duplicate severities"),
         ("  backhaul:\n", "  backhaul:\n    name: cell_outage\n", "must not set 'name'"),
         ("    team: null", "    team: null\n    needs_change_event: true", "only for a real fault"),
+        ("    team: null", "    team: null\n    power_loss: true", "only for a real fault"),
         ("severity_by_level: {Cell: minor, Site: major}", "", "severity_by_level must map"),
         ("{Cell: minor, Site: major}", "{Cell: minor, Site: minor}", "severity_by_level must map"),
         ("{Cell: minor, Site: major}", "{Cell: minor, Core: major}", "severity_by_level must map"),

@@ -205,6 +205,7 @@ def offline_incidents(
         evidence=evidence.frame(rows, spec.reference, spec.config),
         changes=loaded.change_events,
         settings=load_settings(),
+        power=loaded.power_events,
     )
     reports = loaded.field_reports
     del loaded, rows
