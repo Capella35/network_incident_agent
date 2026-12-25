@@ -1,6 +1,7 @@
 """SYNTHETIC fault injection (milestone 2, step 2).
 
     python -m producer.injector --split validation      # or: make inject ARGS="--split validation"
+    python -m producer.injector --split validation --holdout   # the hold-out schedule (M11)
 
 Builds a seeded fault **schedule** per split from `injector_config.yaml`: fault type (by
 weight), root node at one of the type's root levels (`faults.yaml`), onset, duration, severity,
@@ -22,18 +23,25 @@ under `degraded_latency_min`).
 (+ a `.meta.json` with its fingerprint) for `src/evaluation/` only (Rule 6). The injector also
 produces the **change events** (operational data: one before each config push, plus harmless
 decoys), which the replay writes to Postgres for its run.
+
+Milestone 11: a second validation schedule, the **hold-out** (`holdout_seed`: the same days,
+other faults), judges fixes that were built against the tuning one. It is chosen only inside
+`with holdout():`, which only the reports' and this module's `--holdout` enter, so no tuning
+program can read it (`specs/milestones/milestone-11.md`).
 """
 
 from __future__ import annotations
 
 import argparse
+import contextvars
 import hashlib
 import json
 import logging
 import random
 import sys
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
 from enum import StrEnum
@@ -112,6 +120,7 @@ class ImpactParams(FrozenModel):
 
 class Config(FrozenModel):
     seeds: dict[splits.Split, int]
+    holdout_seed: int  # the hold-out validation schedule's (`holdout`)
     faults_per_day: tuple[int, int]
     decoy_changes_per_fault: int = Field(ge=0)
     change_lead_intervals: tuple[int, int]
@@ -126,11 +135,37 @@ class Config(FrozenModel):
             raise ValueError(f"types must be exactly the real fault types {sorted(real)}")
         if set(self.seeds) != set(splits.Split):
             raise ValueError("one seed per split")
+        if self.holdout_seed in self.seeds.values():
+            raise ValueError("the hold-out seed must differ from every split's")
         return self
 
 
+_HOLDOUT = contextvars.ContextVar("holdout", default=False)
+
+
+@contextmanager
+def holdout(on: bool = True) -> Iterator[None]:
+    """Within this block, the validation weeks carry the hold-out schedule if `on`, else the
+    tuning one (`load_config`)."""
+    token = _HOLDOUT.set(on)
+    try:
+        yield
+    finally:
+        _HOLDOUT.reset(token)
+
+
+def holdout_selected() -> bool:
+    return _HOLDOUT.get()
+
+
 def load_config(path: Path | None = None) -> Config:
-    return read_config(Config, path or files("producer").joinpath("injector_config.yaml"))
+    """The injector config; inside `holdout()`, with the hold-out seed for the validation weeks."""
+    cfg = read_config(Config, path or files("producer").joinpath("injector_config.yaml"))
+    if not _HOLDOUT.get():
+        return cfg
+    return cfg.model_copy(
+        update={"seeds": {**cfg.seeds, splits.Split.VALIDATION: cfg.holdout_seed}}
+    )
 
 
 # --- Schedule --------------------------------------------------------------------------------
@@ -676,23 +711,34 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--data-dir", type=Path, default=Path("data"))
     ap.add_argument("--split", type=splits.Split, required=True, choices=list(splits.Split))
     ap.add_argument("--final-eval", action="store_true", help="allow the test split (Rule 7)")
+    ap.add_argument("--holdout", action="store_true", help="the hold-out validation schedule")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    processed = args.data_dir / "processed"
+    if args.holdout and args.split is not splits.Split.VALIDATION:
+        log.error("--holdout is a validation schedule: use it with --split validation")
+        return 1
+    if args.holdout:
+        with holdout():
+            return _write(args.data_dir, args.split, final_eval=False)
+    return _write(args.data_dir, args.split, final_eval=args.final_eval)
+
+
+def _write(data_dir: Path, split: splits.Split, *, final_eval: bool) -> int:
+    processed = data_dir / "processed"
     try:
         cfg = load_config()
         index = topology.load_index(processed)
-        loads = split_loads(args.data_dir, args.split, index, cfg, final_eval=args.final_eval)
-        faults = schedule(args.split, index, cfg, loads=loads, final_eval=args.final_eval)
+        loads = split_loads(data_dir, split, index, cfg, final_eval=final_eval)
+        faults = schedule(split, index, cfg, loads=loads, final_eval=final_eval)
     except (InjectorError, FileNotFoundError, ValueError) as exc:  # ValueError: bad config
         log.error("%s", exc)
         return 1
-    path = write_ground_truth(faults, args.split, cfg, processed, sources=made_from(processed))
+    path = write_ground_truth(faults, split, cfg, processed, sources=made_from(processed))
     counts = dict(sorted(Counter(f.fault_type for f in faults).items()))
     impacts = dict(sorted(Counter(str(f.impact) for f in faults).items()))
     log.info(
         "%s: %d SYNTHETIC faults %s, impact %s -> %s",
-        args.split,
+        split,
         len(faults),
         counts,
         impacts,

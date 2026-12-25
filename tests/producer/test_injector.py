@@ -63,9 +63,28 @@ def test_config_covers_exactly_the_real_fault_types(cfg: inj.Config) -> None:
     assert set(cfg.seeds) == set(splits.Split)
 
 
+def test_the_holdout_swaps_only_the_validation_seed_and_only_inside_its_block() -> None:
+    tuning = inj.load_config()
+    with inj.holdout():
+        held = inj.load_config()
+        assert inj.holdout_selected()
+        with inj.holdout(False):  # what models were gated on, from inside the hold-out
+            assert inj.load_config().seeds == tuning.seeds
+    assert not inj.holdout_selected() and inj.load_config().seeds == tuning.seeds
+    assert held.seeds == {**tuning.seeds, VAL: tuning.holdout_seed}
+    path = inj.ground_truth_path(Path("p"), VAL, held)
+    assert path.name == f"validation-{tuning.holdout_seed}.parquet"  # never over the tuning one
+
+
+def test_the_holdout_is_a_validation_schedule_only(caplog: pytest.LogCaptureFixture) -> None:
+    assert inj.main(["--split", "train", "--holdout"]) == 1
+    assert "--split validation" in caplog.text
+
+
 @pytest.mark.parametrize(
     ("old", "new"),
     [
+        ("holdout_seed: 20131211", "holdout_seed: 20131210"),  # a split's seed
         ("duration: [3, 36]", "duration: [36, 3]"),  # low > high
         ("ramp: [3, 6]", "ramp: [0, 6]"),  # ramp below 1
         ("  backhaul:", "  fibre_cut:"),  # not a real fault type

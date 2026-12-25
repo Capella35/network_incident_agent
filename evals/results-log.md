@@ -36,6 +36,25 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-25 | validation | mesh schedule f76096d0 (seed 20131210; links 6be4f925, transport calibration 1ac6196b) | **M10 Step 8** after the milestone review (tie order fix, `REVISION` 4; code db4c25b + review changes) | `detector` v1 + `correlation/4-4f645de4`, report run **0890902f** | isolated 32/32; 42/51 (82.4%); no-impact 7/7 | isolated 0 [0, 0]; degraded 14 [9, n/a] | 0.43 (6 in 14 days) | 2013-12-02 → 12-15 (14) | isolated 21/26 (80.8%; twin 25/26); degraded 9/10; compound 3/3: identical to e53b8d64 | – |
 | 2026-12-25 | validation | mesh schedule f76096d0 (seed 20131210; links 6be4f925, transport calibration 1ac6196b); training 55ff746e | **M10 Step 8** classification report on `correlation/4-4f645de4` (study c08732a2) | `classifier` v6, run **e00f3fce** | – | – | – | 2013-12-02 → 12-15 (14) | – | **30.6% (15/49)**; baseline 32.7% (16/49); twin excused 9/49 vs 12/49; violations 9/49: identical to v5 |
 
+## Milestone 11 hold-out baseline (validation weeks, hold-out schedule, 2026-12-25)
+
+The Milestone 10 code (`detector` v1, `correlation/4-4f645de4`, `classifier` v6; code 3ffcda6 plus the hold-out switch and the M11 bar measurement, no model or correlator change) on the **hold-out schedule**: seed 20131211, fingerprint **0a02cdb8**, 54 SYNTHETIC faults (45 impact: 32 `isolated`, 13 `degraded`; 9 `none`), the same 14 validation days as the tuning schedule (f76096d0). Read for bar lines only (the misrank list and per-fault rows were not read); what Milestone 11's fixes are judged against (specs/00-overview.md, Milestone 11). Runs **27529147** (correlation report) and **f027e322** (classification report); an earlier read (c29ff689, 8a2765a0) gave the same numbers before the M11 bars could be measured (`DECISIONS.md` 2026-12-25).
+
+| Bar (specs/00-overview.md, Milestone 11) | Hold-out baseline | Met |
+|---|---|---|
+| Detection, isolated (>= 90%) | 32/32 (100%) | yes |
+| Detection, isolated + degraded (>= 70%) | 38/45 (84.4%) | yes |
+| KM delay from full effect, per fault type (<= 2) | backhaul, cell_outage, link_cut, site_power 0; **config_push 5 [4, n/a]** (from onset 10 [9, n/a]; 6/7 detected); **congestion not reached** (0/6 detected) | **no** (config_push, congestion) |
+| No incident, no-impact faults (>= 90%) | 9/9 | yes |
+| False incidents per day (<= 1.0) | 0.36 (5 in 14 days) | yes |
+| Root #1, isolated (>= 85%) | **21/27 (77.8%)** | **no** |
+| Root #1, degraded (>= 85%) | 5/5 | yes |
+| Compound: both links in the top 3 (>= 70%) | 3/3 | yes |
+| Mislabels, categories of >= 10 incidents (<= 10%) | **site_power 4/11 (36.4%)**, backhaul 0/11 | **no** (site_power) |
+| Mislabels, pooled smaller categories (<= 10%) | **10/23 (43.5%, 95% CI 25.6-63.2%)**: cell_outage 1/8, link_cut 3/5, config_push 1/5, no_fault 5/5 | **no** |
+
+Also (not bars): KM delay degraded combined 19 [10, n/a] (the M10 bar); mislabels overall 14/45 (31.1%) vs the signature baseline's 17/45 (37.8%), pool 11/23; constraint violations 9/45. Run 27529147 prints congestion's delay bar as `n/a`: a median never reached is **not met** (fixed in the code after that run; no number changes).
+
 ## Milestone 10 meshed topology (validation, 2026-12-25)
 
 SYNTHETIC transport links beside the tree (79: 48 main, 24 backup, 5 ring, 2 core uplinks); a fresh validation schedule (seed 20131210, fingerprint f76096d0): 58 faults, **51 impact faults** (32 `isolated`, 19 `degraded`) and **7 no-impact faults** (`none`), 3 compound. `detector` v1 and its threshold unchanged. Validation only: no test week touched (Rule 7). Not comparable with the tree numbers above (new schedule, new fault types, rerouted faults matter less by design).

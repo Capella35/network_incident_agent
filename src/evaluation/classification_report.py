@@ -40,8 +40,9 @@ from classification import columns, model
 from common import process, splits
 from common.domain import load_domain
 from correlation.service import load_labeler
-from evaluation import ground_truth, labels, report
+from evaluation import ground_truth, labels, m11_bars, report
 from models import classify, cli, detectors, tracking
+from producer import injector
 
 log = logging.getLogger("evaluation.classification_report")
 
@@ -113,6 +114,11 @@ def render(
             "",
             *labels.mislabel_table(baseline.mislabels, classifier.mislabels),
             "",
+            *m11_bars.render(
+                "Milestone 11 mislabel bars (classifier)",
+                m11_bars.mislabel_bars(classifier.mislabels),
+            ),
+            "",
             "## Constraint violations (incidents whose label breaks a domain constraint)",
             "",
             f"- Signature baseline: {baseline.violations.text()}",
@@ -147,7 +153,11 @@ def incidents_csv(labeled: pl.DataFrame, classifier: Scored, baseline: Scored) -
 def metrics_of(scored: Scored) -> dict[str, float]:
     """`labels.Mislabels.mlflow_metrics` and the violation count and rate (with incidents)."""
     v = scored.violations
-    out = {**scored.mislabels.mlflow_metrics(), "violations": float(v.wrong)}
+    out = {
+        **scored.mislabels.mlflow_metrics(),
+        **m11_bars.mislabel_metrics(scored.mislabels),
+        "violations": float(v.wrong),
+    }
     if v.rate is not None:
         out["violation_rate"] = v.rate
     return out
@@ -189,7 +199,7 @@ def require_current(data_dir: Path, client: MlflowClient, champion: ModelVersion
     tags = classify.scored_on(
         data_dir,
         train_schedule=ground_truth.fingerprint(data_dir, splits.Split.TRAIN),
-        validation_schedule=ground_truth.fingerprint(data_dir, splits.Split.VALIDATION),
+        validation_schedule=ground_truth.tuning_fingerprint(data_dir),
         detector_version=_detector_version(client),
     )
     if not classify.scored_where(champion, tags):  # refused before the costly labeling
@@ -220,32 +230,47 @@ def run(data_dir: Path) -> str:
     tags = require_current(data_dir, client, champion)
     validation = labels.labeled(data_dir, splits.Split.VALIDATION)
     labeled_from = (validation.champion_version, validation.fault_schedule)
-    if labeled_from != (tags["detector_version"], tags["fault_schedule_fingerprint"]):
+    read = ground_truth.fingerprint(data_dir, splits.Split.VALIDATION)  # the hold-out's, or tags'
+    if labeled_from != (tags["detector_version"], read):
         raise ValueError("the champion detector or the fault schedule changed: run again")
     frame = validation.frame
     classifier, baseline, labeler_version = scored(client, champion, frame)
-    require_gated(champion, classifier, baseline)
+    if read == tags["fault_schedule_fingerprint"]:  # the hold-out's incidents are not the gate's
+        require_gated(champion, classifier, baseline)
     md = render(
         classifier,
         baseline,
         frame,
         {
-            "Split": f"{report.VALIDATION_SPLIT} ({frame.height} incidents)",
+            "Split": f"{report.VALIDATION_SPLIT}, {ground_truth.schedule_name()} schedule "
+            f"({frame.height} incidents)",
             "Faults and field reports": "SYNTHETIC; validation report templates, "
             "unseen by the fit (training weeks), seen by the tuning",
             "Classifier": f"{labeler_version} (`{tracking.CLASSIFIER}@{tracking.ALIAS}`), "
             f"study {champion.tags.get('study', 'unknown')}",
             "Detector / correlator": f"{tracking.MODEL} v{tags['detector_version']} / "
             f"{tags['correlator_version']}",
-            "Fault schedule": f"validation {tags['fault_schedule_fingerprint'][:8]}, "
-            f"training {tags['train_fault_schedule'][:8]}",
+            "Fault schedule": f"validation {read[:8]}, training {tags['train_fault_schedule'][:8]}"
+            + (
+                ""
+                if read == tags["fault_schedule_fingerprint"]
+                else f"; classifier tuned on validation {tags['fault_schedule_fingerprint'][:8]}"
+            ),
             "Code": f"classifier fitted at {champion.tags.get('code_version', 'unknown')}, "
             f"this report at {tags['code_version']}",
         },
     )
     peak = process.check_budget(ROLE, detectors.load_config().memory_budget_mib)
     with tracking.start_run(report.EXPERIMENT, run_name=ROLE):
-        mlflow.set_tags({**tags, "role": ROLE, "classifier_version": str(champion.version)})
+        mlflow.set_tags(
+            {
+                **tags,
+                ground_truth.SCHEDULE_TAG: ground_truth.schedule_name(),
+                "read_fault_schedule": read,
+                "role": ROLE,
+                "classifier_version": str(champion.version),
+            }
+        )
         mlflow.log_metrics(
             {
                 **metrics_of(classifier),
@@ -261,10 +286,12 @@ def run(data_dir: Path) -> str:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("--data-dir", type=Path, default=Path("data"))
+    ap.add_argument("--holdout", action="store_true", help=ground_truth.HOLDOUT_HELP)
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     try:
-        md = run(args.data_dir)
+        with injector.holdout(args.holdout):
+            md = run(args.data_dir)
     except cli.RUN_ERRORS as exc:
         log.error("%s", exc)
         return 1
