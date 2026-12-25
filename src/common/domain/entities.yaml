@@ -39,6 +39,9 @@ entities:
   FieldReport:   # a SYNTHETIC human-style trouble ticket (milestone 4): operational data
     id_pattern: '^RPT-[0-9]+$'
     id_template: 'RPT-{n}'
+  PowerEvent:    # a SYNTHETIC dying gasp (milestone 11): operational data, some false
+    id_pattern: '^PWR-[0-9]+$'
+    id_template: 'PWR-{n}'
 
 relations:
   - {name: parent_of, src: Core, dst: AggregationNode}
@@ -47,6 +50,7 @@ relations:
   - {name: raised_on, src: Alarm, dst: Cell}
   - {name: grouped_into, src: Alarm, dst: Incident}
   - {name: applied_to, src: ChangeEvent, dst: Site}
+  - {name: sent_from, src: PowerEvent, dst: Site}
   - {name: connects, src: Link, dst: Site}
   - {name: connects, src: Link, dst: AggregationNode}
   - {name: connects, src: Link, dst: Core}

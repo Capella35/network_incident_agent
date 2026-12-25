@@ -22,7 +22,8 @@ under `degraded_latency_min`).
 `write_ground_truth` saves the schedule to `data/processed/ground_truth/<split>-<seed>.parquet`
 (+ a `.meta.json` with its fingerprint) for `src/evaluation/` only (Rule 6). The injector also
 produces the **change events** (operational data: one before each config push, plus harmless
-decoys), which the replay writes to Postgres for its run.
+decoys) and, since milestone 11, the **power events** (SYNTHETIC dying gasps from failed sites,
+some lost, plus false ones), which the replay writes to Postgres for its run.
 
 Milestone 11: a second validation schedule, the **hold-out** (`holdout_seed`: the same days,
 other faults), judges fixes that were built against the tuning one. It is chosen only inside
@@ -57,6 +58,7 @@ from common import splits, telemetry
 from common.changes import ChangeEvent
 from common.domain import load_domain
 from common.domain.loader import FrozenModel, read_config, require_ordered
+from common.power import PowerEvent
 from common.reports import FieldReport
 from producer import integrity, manifest, milan, reports, topology, transport_load
 
@@ -65,6 +67,7 @@ log = logging.getLogger("producer.injector")
 INTERVAL = telemetry.INTERVAL
 GROUND_TRUTH_DIR = "ground_truth"  # under data/processed/; read only by src/evaluation/
 CHANGE_DESCRIPTION = "Configuration change (SYNTHETIC)"
+POWER_DESCRIPTION = "Dying gasp: mains power lost (SYNTHETIC)"
 _MAX_TRIES = 200  # placement attempts per fault before giving up on that slot
 
 
@@ -90,6 +93,7 @@ class TypeParams(FrozenModel):
     latency_factor: tuple[float, float] = (1.0, 1.0)
     ramp: tuple[int, int] = (1, 1)
     transport: bool = False  # effect from reachability over the transport links (milestone 10)
+    dying_gasp: float = Field(default=0.0, ge=0, le=1)  # P(the failed site's gasp arrives) (M11)
 
     @model_validator(mode="after")
     def _ordered(self) -> TypeParams:
@@ -123,6 +127,7 @@ class Config(FrozenModel):
     holdout_seed: int  # the hold-out validation schedule's (`holdout`)
     faults_per_day: tuple[int, int]
     decoy_changes_per_fault: int = Field(ge=0)
+    false_gasps_per_fault: int = Field(ge=0)  # milestone 11
     change_lead_intervals: tuple[int, int]
     transport: TransportParams
     impact: ImpactParams
@@ -458,6 +463,37 @@ def change_events(
     return sorted(events, key=lambda e: (e.applied_at, e.change_id))
 
 
+def power_events(
+    faults: Sequence[InjectedFault], index: topology.Index, cfg: Config, split: splits.Split
+) -> list[PowerEvent]:
+    """A dying gasp at onset from each failed site, with its type's `dying_gasp` probability,
+    plus `false_gasps_per_fault` false ones at random sites and intervals (milestone 11).
+    InjectorError if a gasping type's fault is not rooted at a site."""
+    # own stream, so gasps never shift the schedule; seeded simulation, not cryptography
+    rng = random.Random(cfg.seeds[split] + 2)  # noqa: S311
+    real: list[tuple[str, datetime]] = []
+    for f in faults:
+        p = cfg.types[f.fault_type].dying_gasp
+        if p and f.root_level != index.site_type:
+            raise InjectorError(
+                f"{f.fault_type} has a dying gasp but is rooted at a {f.root_level}"
+            )
+        if p and rng.random() < p:
+            real.append((f.root_node, f.onset))
+    sites = index.of_type(index.site_type)
+    slots = [t for day in splits.days(split) for t in milan.day_intervals(day)]
+    false = [
+        (rng.choice(sites), rng.choice(slots))
+        for _ in range(len(faults) * cfg.false_gasps_per_fault)
+    ]
+    entity = load_domain().entity("PowerEvent")
+    events = [
+        PowerEvent(entity.make_id(n=n), site, at)
+        for n, (site, at) in enumerate((*real, *false), start=1)
+    ]
+    return sorted(events, key=lambda e: (e.sent_at, e.event_id))
+
+
 @dataclass(frozen=True)
 class Injection:
     """What injecting a day range brings: its faults (ground truth: src/evaluation/ only), the
@@ -468,6 +504,7 @@ class Injection:
     change_events: tuple[ChangeEvent, ...] = ()
     field_reports: tuple[FieldReport, ...] = ()
     fingerprint: str = ""  # "": nothing injected
+    power_events: tuple[PowerEvent, ...] = ()  # milestone 11
 
 
 def for_days(
@@ -489,7 +526,8 @@ def for_days(
         whole, index, report_cfg or reports.load_config(), split, cfg.seeds[split]
     )
     logged = tuple(r for r in made if start <= r.reported_at < end)
-    return Injection(faults, tuple(events), logged, fingerprint(whole))
+    gasps = tuple(e for e in power_events(whole, index, cfg, split) if start <= e.sent_at < end)
+    return Injection(faults, tuple(events), logged, fingerprint(whole), gasps)
 
 
 def in_window(
@@ -703,6 +741,20 @@ def write_change_events(
                 (replay_run_id, e.change_id, e.site_id, e.applied_at, CHANGE_DESCRIPTION)
                 for e in events
             ],
+        )
+
+
+def write_power_events(
+    conn: psycopg.Connection[Any], replay_run_id: str, events: Sequence[PowerEvent]
+) -> None:
+    """Upsert a run's power events (operational data, not ground truth)."""
+    with conn.transaction(), conn.cursor() as cur:
+        cur.executemany(
+            "INSERT INTO power_events (replay_run_id, event_id, site_id, sent_at, description)"
+            " VALUES (%s, %s, %s, %s, %s) ON CONFLICT (replay_run_id, event_id)"
+            " DO UPDATE SET site_id = EXCLUDED.site_id, sent_at = EXCLUDED.sent_at,"
+            " description = EXCLUDED.description",
+            [(replay_run_id, e.event_id, e.site_id, e.sent_at, POWER_DESCRIPTION) for e in events],
         )
 
 

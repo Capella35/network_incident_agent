@@ -31,6 +31,7 @@ Postgres: `topology_nodes(node_id, node_type, parent_id, lat, lon, square_id)` (
 Core ──parent_of──► AggregationNode ──parent_of──► Site ──parent_of──► Cell
                                                                         │
                     ChangeEvent ──applied_to──► Site                    │ emits
+                    PowerEvent ──sent_from──► Site                      │
                                                                         ▼
                           Incident ◄──grouped_into── Alarm ◄──raised_on── Cell
                              │
@@ -49,6 +50,7 @@ Core ──parent_of──► AggregationNode ──parent_of──► Site ─�
 | ChangeEvent | `CHG-<n>` | site(s), time, description |
 | Link | `LNK-<n>` | role, its two end nodes (SYNTHETIC transport link, Milestone 10; see below) |
 | FieldReport | `RPT-<n>` | site, time, text (SYNTHETIC trouble ticket; never names a fault) |
+| PowerEvent | `PWR-<n>` | site, time (SYNTHETIC dying gasp, Milestone 11: sent as a site's power fails, with the failing type's `dying_gasp` probability, plus false ones; a cut link sends none) |
 | Team | enum | RAN, Field Ops, Transport, RAN Capacity, Core/Config |
 
 **Transport links (Milestone 10, SYNTHETIC).** A `Link` joins two topology nodes beside the parent chain, which stays unchanged: every Core, AggregationNode, Site and Cell ID is the same as in v1. `Link ──connects──► Site | AggregationNode | Core`. Its **role** (`entities.yaml` `link_roles`) fixes the two end types, in order:

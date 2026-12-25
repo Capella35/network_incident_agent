@@ -23,6 +23,8 @@ holdout_seed: 20131211  # M11: the hold-out validation schedule, read only with 
 faults_per_day: [3, 5]        # inclusive; uniform per day
 decoy_changes_per_fault: 2    # harmless change events, so a change alone is never a label
 change_lead_intervals: [1, 2] # a config push's change event comes this many intervals earlier
+false_gasps_per_fault: 1      # M11: dying gasps from sites that did not fail (a mains flicker the
+                              # battery rides through), so a gasp alone is never a label
 
 transport:                    # MODELED reroute effects (specs/milestones/milestone-10.md)
   hop_latency: 0.1            # a rerouted site's latency x (1 + this x extra hops)
@@ -42,6 +44,8 @@ types:  # keys must be the real fault types in common/domain/faults.yaml
     weight: 1
     duration: [3, 36]
     traffic_factor: [0.0, 0.05]
+    dying_gasp: 0.8            # M11: the failed site's last message arrives (lost: no support,
+                               # a slow brownout, dropped); fixed from domain knowledge, never tuned
   backhaul:                    # milestone 10: the node fails; effects by reachability
     weight: 1
     duration: [3, 24]

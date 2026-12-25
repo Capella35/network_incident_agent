@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import dataclasses
 import json
 import zlib
 from collections.abc import Callable
@@ -13,6 +14,7 @@ import polars as pl
 import pytest
 
 from common import kafka, telemetry
+from common.power import PowerEvent
 from common.telemetry import TelemetryMessage
 from producer import kpi_model, replay, topology
 from tests.factories import T0, telemetry_message
@@ -291,3 +293,21 @@ def test_cell_sites_loaded_from_topology(data_dir: Path) -> None:
     sites = topology.load_cell_sites(data_dir / "processed" / "topology_nodes.csv")
     assert sites == SITES
     assert pl.Series(list(sites)).str.starts_with("CELL-").all()
+
+
+def test_power_events_alone_are_logged_as_operational_data(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gasp = PowerEvent("PWR-1", "SITE-1", T0)
+    real = replay.telemetry_for
+
+    def with_gasp(*a: Any, **k: Any) -> replay.Telemetry:
+        return dataclasses.replace(real(*a, **k), power_events=(gasp,))
+
+    monkeypatch.setattr(replay, "telemetry_for", with_gasp)
+    logged: list[tuple[str, tuple[PowerEvent, ...]]] = []
+    options = replay.ReplayOptions(
+        replay_run_id="run-g", log_operational=lambda run, d: logged.append((run, d.power_events))
+    )
+    replay.run(data_dir, DAY, DAY, FakeProducer(), fast(), options=options)
+    assert logged == [("run-g", (gasp,))]

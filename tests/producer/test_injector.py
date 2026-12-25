@@ -180,6 +180,56 @@ def test_change_events_precede_config_pushes_and_include_decoys(
     assert len(events) == len(pushes) + len(faults) * cfg.decoy_changes_per_fault
 
 
+def _gasping(cfg: inj.Config, p: float) -> inj.Config:
+    """`cfg` with every gasping type's probability set to `p` and no false gasps."""
+    types = {
+        n: tp.model_copy(update={"dying_gasp": p}) if tp.dying_gasp else tp
+        for n, tp in cfg.types.items()
+    }
+    return cfg.model_copy(update={"types": types, "false_gasps_per_fault": 0})
+
+
+def test_power_events_are_the_configured_gasps_plus_false_ones(
+    index: topology.Index, cfg: inj.Config
+) -> None:
+    faults = inj.schedule(VAL, index, cfg, loads=FLAT)
+    gasping = {n for n, tp in cfg.types.items() if tp.dying_gasp}
+    failed = [f for f in faults if f.fault_type in gasping]
+    assert failed, "the small schedule needs a fault of a gasping type"
+    every = inj.power_events(faults, index, _gasping(cfg, 1.0), VAL)
+    assert sorted((e.site_id, e.sent_at) for e in every) == sorted(
+        (f.root_node, f.onset) for f in failed
+    )
+    assert inj.power_events(faults, index, _gasping(cfg, 0.0), VAL) == []
+    events = inj.power_events(faults, index, cfg, VAL)
+    pattern = load_domain().entity("PowerEvent")
+    assert all(pattern.matches(e.event_id) for e in events)
+    assert len({e.event_id for e in events}) == len(events)
+    no_false = cfg.model_copy(update={"false_gasps_per_fault": 0})
+    real = {(e.site_id, e.sent_at) for e in inj.power_events(faults, index, no_false, VAL)}
+    assert real <= {(e.site_id, e.sent_at) for e in events}  # false ones drawn after the real
+    assert len(events) == len(real) + len(faults) * cfg.false_gasps_per_fault
+    assert events == inj.power_events(faults, index, cfg, VAL)  # seeded: the same every time
+
+
+def test_gasps_never_shift_the_schedule(index: topology.Index, cfg: inj.Config) -> None:
+    quiet = _gasping(cfg, 0.0)
+    assert inj.schedule(VAL, index, quiet, loads=FLAT) == inj.schedule(VAL, index, cfg, loads=FLAT)
+
+
+def test_a_gasp_from_a_type_not_rooted_at_a_site_is_refused(
+    index: topology.Index, cfg: inj.Config
+) -> None:
+    faults = inj.schedule(VAL, index, cfg, loads=FLAT)
+    other = next(f for f in faults if f.root_level != index.site_type)
+    types = {
+        **cfg.types,
+        other.fault_type: cfg.types[other.fault_type].model_copy(update={"dying_gasp": 0.5}),
+    }
+    with pytest.raises(inj.InjectorError, match="dying gasp"):
+        inj.power_events(faults, index, cfg.model_copy(update={"types": types}), VAL)
+
+
 def test_for_days_keeps_exactly_the_faults_touching_the_days(
     index: topology.Index, cfg: inj.Config
 ) -> None:
@@ -193,6 +243,9 @@ def test_for_days_keeps_exactly_the_faults_touching_the_days(
         inside = any(start <= f.onset + k * inj.INTERVAL <= end for k in range(f.duration))
         assert (f in got.faults) == inside
     assert got.change_events and all(start <= e.applied_at <= end for e in got.change_events)
+    gasps = inj.power_events(whole, index, cfg, VAL)
+    assert got.power_events == tuple(e for e in gasps if start <= e.sent_at <= end)
+    assert got.power_events
     # the reports logged on these days: those of the whole schedule's reports that fall in them
     every = reports.generate(whole, index, report_cfg, VAL, cfg.seeds[VAL])
     assert got.field_reports == tuple(r for r in every if start <= r.reported_at <= end)
