@@ -59,7 +59,9 @@ Search before you write (`CLAUDE.md` → Code quality). Existing helpers, by mod
 - `correlation.explain.root_view` / `failed` (M10: a stored ranking's root, its twins and its PREDICTED cut-off and rerouted sites; the console and the agent)
 - `evaluation.labels.twins_of` / `with_truth` (M10: a fault's twin types; a frame with `LABEL` and `TWINS`, informational "twin excused" mislabels)
 - `producer.topology.Index.uplink_nodes` (M10: a site's transport segment, the correlator's grouping key); `Index.compound_pairs` (the link pairs one fault can cut); `Index.lost_cells` (M10: the cells a failure of nodes and links cuts off, its footprint; cached); `Index.failures` (what one fault can fail, with its level: nodes, links, pairs; ranking, twins, `split_failures`); `Index.normal_routes` (each site's route with nothing failed); `Index.aggregation_type`; `topology.roles` (the link roles in order); `topology.split_failures` (failures the grouping would split)
-- `evaluation.mesh_bars.measure` / `render` (M10: every bar with both denominators; impact and no-impact faults never merged)
+- `evaluation.mesh_bars.measure` / `render` (M10: every bar with both denominators; impact and no-impact faults never merged); `bar_table` for any list of bars
+- `evaluation.m11_bars` (M11: KM delay per type from full effect, `delay_by_type`; mislabels judged alone at >= 10 incidents, the rest pooled with `wilson`)
+- `producer.injector.holdout()` / `holdout_selected` and `evaluation.ground_truth.tuning_fingerprint` / `schedule_name` (M11: the hold-out validation schedule, entered only by `--holdout`; tuning programs never enter it)
 - `evaluation.ground_truth.made_from` (M10: the topology-links and transport-calibration hashes a schedule was made with, for every report)
 - `producer.transport_load.congestion` / `load` (M10, injector only: MODELED transport capacity and the congestion a failure causes; never import outside `producer`)
 - `tests/console/conftest.py` (`FakeConn`: a `console_writer` connection)

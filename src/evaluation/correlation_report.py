@@ -50,10 +50,10 @@ from correlation import evidence
 from correlation.config import Settings, correlator_version, load_settings
 from correlation.pipeline import Correlated, correlate
 from correlation.rank import Candidate, Inputs
-from evaluation import ground_truth, mesh_bars, metrics, report, validation_report
+from evaluation import ground_truth, m11_bars, mesh_bars, metrics, report, validation_report
 from evaluation.ground_truth import Fault
 from models import cli, detectors, tracking
-from producer import milan, replay, topology
+from producer import injector, milan, replay, topology
 from streaming import features, scoring
 
 log = logging.getLogger("evaluation.correlation_report")
@@ -457,7 +457,7 @@ def correlated_with(p: Prepared, settings: Settings) -> CorrelationResult:
 
 def provenance(p: Prepared) -> dict[str, str]:
     return {
-        "Split": report.VALIDATION_SPLIT,
+        "Split": f"{report.VALIDATION_SPLIT}, {ground_truth.schedule_name()} schedule",
         "Fault schedule": f"SYNTHETIC, fingerprint {p.fault_schedule[:8]}",
         **{f"Made from: {k}": v[:8] for k, v in sorted(p.sources.items())},
         "Champion": f"{tracking.MODEL} v{p.champion_version}, promoted on fault schedule "
@@ -472,6 +472,7 @@ def run_tags(p: Prepared, role: str) -> dict[str, str]:
     return {
         **tracking.validation_tags(p.snapshot, p.fault_schedule),
         **p.sources,
+        ground_truth.SCHEDULE_TAG: ground_truth.schedule_name(),
         "role": role,
         "champion_version": p.champion_version,
     }
@@ -486,9 +487,20 @@ def run(data_dir: Path) -> str:
     correlated = incidents_with(p, settings)
     result = measure(correlated, p.faults, days=p.days)
     bars = mesh_bars.measure(p.outcomes, correlated, p.faults, days=p.days, index=p.inputs.index)
+    delays = m11_bars.delay_by_type(p.outcomes, p.faults)
     md = render(
         result, {**provenance(p), "Correlator": version}, m2_false_per_day=p.m2_false_per_day
-    ) + "\n".join(["", *mesh_bars.render(bars), ""])
+    ) + "\n".join(
+        [
+            "",
+            *mesh_bars.render(bars),
+            "",
+            *m11_bars.render(
+                "Milestone 11 delay bars (per fault type)", m11_bars.delay_bars(delays)
+            ),
+            "",
+        ]
+    )
     peak = process.check_budget(ROLE, detectors.load_config().memory_budget_mib)
     with tracking.start_run(report.EXPERIMENT, run_name=ROLE):
         mlflow.set_tags({**run_tags(p, ROLE), "grouping": version})
@@ -497,6 +509,7 @@ def run(data_dir: Path) -> str:
             {
                 **mlflow_metrics(result),
                 **mesh_bars.mlflow_metrics(bars),
+                **m11_bars.delay_metrics(delays),
                 "m2.false_per_day": p.m2_false_per_day,
                 "peak_rss_mib": peak,
             }
@@ -509,10 +522,12 @@ def run(data_dir: Path) -> str:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("--data-dir", type=Path, default=Path("data"))
+    ap.add_argument("--holdout", action="store_true", help=ground_truth.HOLDOUT_HELP)
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     try:
-        md = run(args.data_dir)
+        with injector.holdout(args.holdout):
+            md = run(args.data_dir)
     except cli.RUN_ERRORS as exc:
         log.error("%s", exc)
         return 1

@@ -18,6 +18,7 @@ seeds:            # one schedule per split; same seed -> same schedule
   train: 20131111  # M10 Step 7: a fresh seed, so v1's train-20131104 file stays as it was
   validation: 20131210  # M10: a fresh seed, so v1's validation-20131202 file stays as it was
   test: 20131216  # generated only with --final-eval (Rule 7)
+holdout_seed: 20131211  # M11: the hold-out validation schedule, read only with --holdout
 
 faults_per_day: [3, 5]        # inclusive; uniform per day
 decoy_changes_per_fault: 2    # harmless change events, so a change alone is never a label

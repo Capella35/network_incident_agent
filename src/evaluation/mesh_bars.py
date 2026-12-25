@@ -204,6 +204,19 @@ def _both_links_top(f: Fault, matched: Sequence[tuple[Correlated, list[Fault]]])
     )
 
 
+def bar_table(bars: Sequence[Bar]) -> list[str]:
+    """Bars as a Markdown table."""
+    return [
+        "| Bar | Required | Measured | Met |",
+        "|---|---|---|---|",
+        *(
+            f"| {b.name} | {b.required} | {b.measured} | "
+            f"{'n/a' if b.met is None else 'yes' if b.met else '**no**'} |"
+            for b in bars
+        ),
+    ]
+
+
 def render(m: MeshBars) -> list[str]:
     """The bars as Markdown lines, each with its denominator."""
     return [
@@ -214,13 +227,7 @@ def render(m: MeshBars) -> list[str]:
         "less by design, the schedule is new, and the fault types differ. Impact faults "
         "(`isolated`, `degraded`) and no-impact faults (`none`) are never added into one rate.",
         "",
-        "| Bar | Required | Measured | Met |",
-        "|---|---|---|---|",
-        *(
-            f"| {b.name} | {b.required} | {b.measured} | "
-            f"{'n/a' if b.met is None else 'yes' if b.met else '**no**'} |"
-            for b in m.bars()
-        ),
+        *bar_table(m.bars()),
         "",
         "Informational, not a bar: root #1 **or a twin** (a failure with the same footprint, "
         "which the telemetry cannot tell apart: a site's power and its only uplink, an "

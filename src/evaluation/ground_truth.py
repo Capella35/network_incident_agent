@@ -3,7 +3,8 @@
 `make inject` writes one SYNTHETIC schedule per split to
 `data/processed/ground_truth/<split>-<seed>.parquet` with a `.meta.json` sidecar holding its
 fingerprint. Detectors, the correlator, the classifier, and the agent never see it; they get
-scores from `evaluation.metrics` as numbers.
+scores from `evaluation.metrics` as numbers. Inside `injector.holdout()` the validation weeks
+read the hold-out schedule (milestone 11).
 """
 
 from __future__ import annotations
@@ -20,6 +21,16 @@ from common import splits
 from correlation.rank import Candidate
 from producer import injector
 
+SCHEDULE_TAG = "validation_schedule"  # MLflow: which validation schedule a report read
+
+
+HOLDOUT_HELP = "the hold-out validation schedule (milestone 11: read twice only)"
+
+
+def schedule_name() -> str:
+    """`holdout` inside `injector.holdout()`, else `tuning`: tagged on every report run."""
+    return "holdout" if injector.holdout_selected() else "tuning"
+
 
 @dataclass(frozen=True)
 class Fault:
@@ -35,6 +46,7 @@ class Fault:
     root_level: str  # the root node's topology entity type
     impact: injector.Impact  # milestone 10: what the fault did (isolated, degraded, none)
     second_root: str | None  # a compound fault's second link (milestone 10)
+    ramp: int = 1  # intervals to full effect (milestone 11: the delay bar counts from there)
 
     @property
     def failed(self) -> frozenset[str]:
@@ -70,6 +82,13 @@ def fingerprint(data_dir: Path, split: splits.Split) -> str:
     return str(json.loads(meta.read_text(encoding="utf-8"))["fingerprint"])
 
 
+def tuning_fingerprint(data_dir: Path) -> str:
+    """The tuning validation schedule's fingerprint, also inside `injector.holdout()`: what
+    models were gated on."""
+    with injector.holdout(False):
+        return fingerprint(data_dir, splits.Split.VALIDATION)
+
+
 def made_from(data_dir: Path, split: splits.Split) -> dict[str, str]:
     """The hashes of the files the split's schedule was made from (`injector.made_from`):
     what every M10 report records next to the schedule's fingerprint."""
@@ -92,6 +111,7 @@ def read(data_dir: Path, split: splits.Split) -> GroundTruth:
         "root_level",
         "impact",
         "second_root",
+        "ramp",
     ]
     frame = pl.read_parquet(path, columns=columns)
     faults = tuple(
@@ -105,6 +125,7 @@ def read(data_dir: Path, split: splits.Split) -> GroundTruth:
             r["root_level"],
             injector.Impact(r["impact"]),
             r["second_root"],
+            r["ramp"],
         )
         for r in frame.sort("onset", "fault_id").iter_rows(named=True)
     )

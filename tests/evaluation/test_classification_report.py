@@ -4,6 +4,7 @@ step 8)."""
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,6 +18,7 @@ from common import splits
 from evaluation import classification_report as cr
 from evaluation import labels, report
 from models import classify, tracking
+from producer import injector
 from tests.classification.conftest import TRAIN_TYPES
 from tests.evaluation.conftest import labeled_incidents, labeler_output
 from tests.models.labeled import NOTHING, fake_labels, validation_frame
@@ -90,6 +92,7 @@ def test_a_run_logs_the_report_from_the_registered_champion(champion: None) -> N
     assert m["violations"] == 0.0 and m["violation_rate"] == 0.0
     assert run.data.tags["classifier_version"] == "1"
     assert run.data.tags["fault_schedule_fingerprint"] == "val-fp"
+    assert run.data.tags["validation_schedule"] == "tuning"
     md = mlflow.artifacts.load_text(f"runs:/{run.info.run_id}/report.md")
     assert "| **overall** | 4/5 (80.0%) | 0/5 (0.0%) |" in md
     assert "## Confusion matrix: classifier" in md
@@ -97,6 +100,38 @@ def test_a_run_logs_the_report_from_the_registered_champion(champion: None) -> N
     header = [col.KEY, labels.LABEL, col.CATEGORY, col.CONFIDENCE, col.VIOLATIONS]
     assert lines[0] == ",".join([*header, "baseline_category"])
     assert len(lines) == 1 + len(TRAIN_TYPES) + 1
+
+
+def test_the_holdout_is_labeled_while_the_champion_is_checked_on_its_tuning_schedule(
+    champion: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tuning = {splits.Split.TRAIN: "train-fp", splits.Split.VALIDATION: "val-fp"}
+    monkeypatch.setattr(
+        cr.ground_truth,
+        "fingerprint",
+        lambda _d, split: (
+            "hold-fp"
+            if injector.holdout_selected() and split is splits.Split.VALIDATION
+            else tuning[split]
+        ),
+    )
+    tuned = cr.labels.labeled
+    monkeypatch.setattr(
+        cr.labels,
+        "labeled",
+        lambda d, split: dataclasses.replace(tuned(d, split), fault_schedule="hold-fp"),
+    )
+    MlflowClient().set_model_version_tag(tracking.CLASSIFIER, "1", classify.MISLABELS, "3")
+    assert cr.main(["--holdout"]) == 0  # other incidents than the gate's: not compared with it
+    (run,) = mlflow.search_runs(experiment_names=[report.EXPERIMENT], output_format="list")
+    tags = run.data.tags
+    assert tags["validation_schedule"] == "holdout"
+    assert (tags["read_fault_schedule"], tags["fault_schedule_fingerprint"]) == (
+        "hold-fp",
+        "val-fp",
+    )
+    md = mlflow.artifacts.load_text(f"runs:/{run.info.run_id}/report.md")
+    assert "holdout schedule" in md and "classifier tuned on validation val-fp" in md
 
 
 def test_a_champion_scored_on_other_data_is_refused(

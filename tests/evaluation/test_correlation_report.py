@@ -188,3 +188,12 @@ def test_misranks_csv_has_a_header_when_nothing_is_misranked() -> None:
     r = cr.measure(CORRELATED[:1], FAULTS, days=[DAY])  # I1 ranks its root first
     assert r.misranks == ()
     assert cr.misranks_csv(r).startswith("incident_id,fault_id,fault_type,cause,")
+
+
+def test_holdout_runs_the_report_inside_the_holdout_block(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(cr, "run", lambda _d: f"{cr.ground_truth.schedule_name()}\n")
+    assert cr.main(["--holdout"]) == 0
+    assert cr.main([]) == 0
+    assert capsys.readouterr().out == "holdout\ntuning\n"
