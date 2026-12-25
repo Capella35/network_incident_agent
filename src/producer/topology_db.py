@@ -16,7 +16,7 @@ import csv
 import json
 import logging
 import sys
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -57,7 +57,7 @@ def read_topology(processed: Path) -> TopologyRows:
     """Read and check the generator output; nothing is written anywhere."""
     nodes_path = processed / "topology_nodes.csv"
     edges_path = processed / "topology_edges.csv"
-    links_path = processed / "topology_links.csv"
+    links_path = processed / topology.LINKS_FILE
     meta_path = processed / "topology_meta.json"
     for p in (nodes_path, edges_path, links_path, meta_path):
         if not p.exists():
@@ -100,11 +100,11 @@ def read_topology(processed: Path) -> TopologyRows:
     try:
         topology.Index(topology.load_nodes(nodes_path), links)
     except ValueError as exc:
-        raise TopologyFileError(f"topology_links.csv: {exc}") from exc
+        raise TopologyFileError(f"{topology.LINKS_FILE}: {exc}") from exc
     return TopologyRows(
         nodes=nodes,
         edges=edges,
-        links=[(k.link_id, k.role, k.end_a, k.end_b) for k in links],
+        links=[astuple(k) for k in links],
         meta=meta,
     )
 

@@ -220,6 +220,14 @@ def test_a_compound_cut_counts_the_other_cited_link() -> None:
     assert _link_problems(_link_answer("LNK-5", "LNK-6"), ["LNK-5", "LNK-6"]) == []
 
 
+def test_a_cited_link_outside_a_compound_pair_does_not_widen_the_root() -> None:
+    # LNK-1 (SITE-1's only uplink) is cited as context; with LNK-2 it is no compound pair, so
+    # LNK-2 still explains nothing of SITE-1
+    assert _link_problems(_link_answer("LNK-2", "LNK-1"), ["LNK-2", "LNK-1"]) == [
+        f"affected cells not under root_node LNK-2: ['{CELL}']"
+    ]
+
+
 def test_an_unknown_link_is_neither_a_root_nor_a_citation() -> None:
     assert _link_problems(_link_answer("LNK-99"), []) == ["root_node LNK-99 does not exist"]
     found = problems(answer(citations=[INCIDENT, "LNK-99"]))

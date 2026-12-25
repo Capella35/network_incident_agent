@@ -166,6 +166,11 @@ class InjectedFault:
     noticed_cells: tuple[str, ...] = ()
 
     @property
+    def failed(self) -> frozenset[str]:
+        """What the fault fails: its root, and a compound fault's second link."""
+        return _failed(self.root_node, self.second_root)
+
+    @property
     def end(self) -> datetime:
         """Exclusive end of the fault window."""
         return self.onset + self.duration * INTERVAL
@@ -177,6 +182,10 @@ class InjectedFault:
         same_time = self.onset < other.end and other.onset < self.end
         both_transport = self.transport and other.transport
         return same_time and (both_transport or not set(self.cells).isdisjoint(other.cells))
+
+
+def _failed(root: str, second: str | None) -> frozenset[str]:
+    return frozenset({root} if second is None else {root, second})
 
 
 def _roots(index: topology.Index, level: str) -> list[str]:
@@ -268,17 +277,18 @@ def _transport_effect(
         min_effect=cfg.transport.min_effect,
     )
     isolated = index.isolated_by(failed)
+    dip = cfg.transport.min_effect  # a smaller traffic loss shows in no KPI (`_steps`)
     affected = sorted({s for per in steps for s in per})
     congested = sorted(
         {
             s
             for per in steps
             for s, (tm, lm) in per.items()
-            if s not in isolated and (tm < 1 or lm > hops.get(s, 1.0))
+            if s not in isolated and (tm < 1 - dip or lm > hops.get(s, 1.0))
         }
     )
     serious = any(
-        tm < 1 or lm >= cfg.impact.degraded_latency_min
+        tm < 1 - dip or lm >= cfg.impact.degraded_latency_min
         for per in steps
         for s, (tm, lm) in per.items()
         if s not in isolated
@@ -327,7 +337,7 @@ def _draw(
     if params.transport:
         where = _transport_effect(
             index,
-            frozenset({root} | ({second} if second else set())),
+            _failed(root, second),
             cfg,
             loads=loads,
             window=_window(onset, duration),
@@ -342,21 +352,15 @@ def _draw(
         fault_type=ftype,
         root_node=root,
         root_level=level,
-        cells=where.cells,
         onset=onset,
         duration=duration,
         severity=str(rng.choice(fault.severities)),
         traffic_factor=traffic_factor,
         latency_factor=rng.uniform(*params.latency_factor),
         ramp=rng.randint(*params.ramp),
-        impact=where.impact,
         transport=params.transport,
         second_root=second,
-        isolated_sites=where.isolated_sites,
-        rerouted_sites=where.rerouted_sites,
-        reroute_latency=where.reroute_latency,
-        congested_sites=where.congested_sites,
-        noticed_cells=where.noticed_cells,
+        **asdict(where),
     )
 
 
@@ -377,7 +381,7 @@ def schedule(
     change = load_domain().entity("ChangeEvent")
     placed: list[InjectedFault] = []
     n_changes = 0
-    pairs = index.compound_pairs() if index.links else []
+    pairs = index.compound_pairs()
     for day in splits.days(split):
         slots = milan.day_intervals(day)
         for _ in range(rng.randint(*cfg.faults_per_day)):
@@ -540,7 +544,7 @@ def _per_cell(
     """A fault's full (traffic, latency) multipliers per affected cell, per interval."""
     if not f.transport:
         return [dict.fromkeys(f.cells, (f.traffic_factor, f.latency_factor))] * f.duration
-    failed = frozenset({f.root_node} | ({f.second_root} if f.second_root else set()))
+    failed = f.failed
     hops = dict(zip(f.rerouted_sites, f.reroute_latency, strict=True))
     steps = _steps(
         index,
@@ -628,9 +632,12 @@ def write_ground_truth(
     sources: dict[str, str],
 ) -> Path:
     """Write the schedule for src/evaluation/ (Rule 6), with a sidecar of what made it:
-    `sources` are the input files' hashes (`made_from`)."""
+    `sources` are the input files' hashes (`made_from`). Never over a test schedule: it is
+    generated once, for the final numbers (Rule 7; InjectorError)."""
     seed = cfg.seeds[split]
     path = ground_truth_path(processed, split, cfg)
+    if split is splits.Split.TEST and path.exists():
+        raise InjectorError(f"{path.name} exists: the test schedule is written once (Rule 7)")
     path.parent.mkdir(parents=True, exist_ok=True)
     _ground_truth_frame(faults).write_parquet(path)
     manifest.save(

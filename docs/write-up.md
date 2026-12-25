@@ -74,6 +74,31 @@ The bars were fixed before the build. The test weeks (2013-12-16 → 2014-01-01,
 - **Labels are right on real faults, wrong on false alarms.** On incidents that match a real fault, the classifier mislabels 10.1% (vs 24.6% for the signature baseline). But it labels every false incident as some fault, so its overall rate (35.4%) is worse than the baseline's (24.0%). In practice that means a false alarm is routed to a team instead of being dismissed.
 - **The assistant held up on unseen incidents.** 23/25 answers right, no unverified answers, no invented IDs, and it ignored an injected instruction in a field report.
 
+### Meshed topology (Milestone 10, after v1; validation only)
+
+**Why it was added.** On the tree, the root was the deepest common ancestor of the alarming cells in ~94% of incidents, so the classifier and the assistant were handed a root that was nearly always right. Real transport networks have backup paths: a failure's effect depends on whether traffic can reroute, and a rerouted site may only slow down. That is what makes the root and the fault type genuinely ambiguous, and it is the case a NOC most needs help with.
+
+**What changed.** The SYNTHETIC network gained 79 transport links beside the unchanged tree (every cell, site and node ID kept): main uplinks, backup uplinks for half the sites, a ring of the 5 aggregation nodes, and 2 core uplinks. A new `link_cut` fault, compound faults (two links that cut a site off only together), and an impact per fault from the injector's own MODELED routing and load (`isolated`, `degraded`, or `none` when fully rerouted around). The correlator now ranks nodes, links and link pairs by how well their predicted footprint matches the alarming cells. The console and the assistant show the root's **twins** together (failures that cut off exactly the same cells, such as a site's power and its only uplink), and the sites the root would cut off or reroute, predicted from the topology and never read from the injected faults. A seventh read-only tool, `transport_paths`, gives a site's routes and their predicted state.
+
+**Results, validation weeks only** (58 new SYNTHETIC faults: 32 `isolated`, 19 `degraded`, 7 `none`; the test weeks were not touched again). Bars were fixed before the first report:
+
+| Bar (Milestone 10) | Validation | Met |
+|---|---|---|
+| Detection, isolated ≥ 90% / isolated + degraded ≥ 70% | 32/32 / 42/51 (82.4%) | yes / yes |
+| KM median delay ≤ 2 intervals | isolated 0, degraded 14 | yes / no |
+| No incident for no-impact faults ≥ 90% | 7/7 | yes |
+| False incidents ≤ 1 per day | 0.43 | yes |
+| Root #1 ≥ 85%, isolated / degraded | 21/26 (80.8%) / 9/10 | no / yes |
+| Compound faults, both links in the top 3 ≥ 70% | 3/3 | yes |
+| Mislabels ≤ 10% per category | worst: link_cut 3/5, site_power 4/10 | no |
+
+**Reading them for an operator:**
+- **Twins are the honest limit.** Four of the five isolated-root misses put a site's power above the cut of its uplinks. Both cut off exactly the same cells, so no telemetry-only system can choose. Counting a twin as right gives 25/26. The customer agreed to keep the bar strict and show twins side by side, so an engineer checks both (a site visit versus a transport ticket).
+- **Rerouted faults stay quiet, as they should:** none of the 7 no-impact faults opened an incident.
+- **Congestion is still the detection gap** (0/8): the delay bar for degraded faults fails on it, the same weakness as on the tree.
+- **Labels:** the retrained classifier beats the signature baseline only narrowly (15 vs 16 of 49 incidents). Its misses are mostly twins, and every false incident still gets a fault label.
+- **Not comparable with the tree numbers:** the schedule, the fault types and what counts as a fault (rerouted faults) all differ.
+
 ## 6. Limits
 
 - **Circularity:** the project injects the faults it detects. Time splits, a separate test seed, new fault locations and unseen report templates limit this, but real faults will be messier.
@@ -81,6 +106,7 @@ The bars were fixed before the build. The test weeks (2013-12-16 → 2014-01-01,
 - **Small sample:** 73 test faults and 6 test incidents for the assistant (25 questions). The confidence intervals are wide; one 17-day window is one sample.
 - **Old, coarse data:** 2013–2014 voice, SMS and internet activity, not 5G RAN counters.
 - **One assistant model measured** on test.
+- **The meshed topology is measured on validation weeks only;** its test numbers would need a fresh held-out window.
 - **Local only:** scaling was shown on a one-node laptop cluster (replicas, a load balancer, queue-based autoscaling); no failover across machines, load testing at NOC scale or multi-tenant testing.
 
 ## 7. Next steps (as proposed to the customer)

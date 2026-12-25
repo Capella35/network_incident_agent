@@ -110,7 +110,7 @@ class Topology:
 LINKS_FILE = "topology_links.csv"  # milestone 10
 
 
-def _roles() -> tuple[str, str, str, str]:
+def roles() -> tuple[str, str, str, str]:
     """The link roles in `entities.yaml` order: main, backup, ring, core uplink."""
     main, backup, ring, core_uplink = load_domain().link_roles
     return main, backup, ring, core_uplink
@@ -237,7 +237,7 @@ def _links(nodes: list[Node], cfg: TopologyConfig, lat0: float) -> tuple[Link, .
     """The transport links of a built tree (module docstring), numbered main uplinks first
     (site order), then backups, the ring, and the core uplinks. Distances are planar, as for
     k-means; ties go to the lower node ID."""
-    main, backup, ring, core_uplink = _roles()
+    main, backup, ring, core_uplink = roles()
     core_t, agg_t, site_t, _ = load_domain().topology_types()
     (core,) = (n for n in nodes if n.node_type == core_t.name)
     aggs = [n for n in nodes if n.node_type == agg_t.name]
@@ -348,8 +348,9 @@ class Index:
     def __init__(self, nodes: Iterable[Node], links: Iterable[Link] = ()) -> None:
         self.nodes = {n.node_id: n for n in nodes}
         types = load_domain().topology_types()
-        self.core_type, self.cell_type, self.site_type = (
+        self.core_type, self.aggregation_type, self.cell_type, self.site_type = (
             types[0].name,
+            types[1].name,
             types[-1].name,
             types[-2].name,
         )
@@ -374,7 +375,7 @@ class Index:
             ups.sort(key=lambda k: (roles.index(k.role), k.link_id))
         for hops in self._adjacent.values():
             hops.sort()  # fewest-hop ties go to the lower node ID, then link ID
-        self._normal = (
+        self.normal_routes = (
             {s: self.route(s) for s in self.of_type(self.site_type)} if self.links else {}
         )
         self._cells = frozenset(self._by_type.get(self.cell_type, ()))
@@ -385,7 +386,7 @@ class Index:
         load_domain().check_link(link.role, link.end_a, link.end_b)
         if missing := sorted({link.end_a, link.end_b} - self.nodes.keys()):
             raise ValueError(f"{link.link_id} joins nodes not in the topology: {missing}")
-        if link.role == _roles()[0] and self.parent(link.end_a) != link.end_b:
+        if link.role == roles()[0] and self.parent(link.end_a) != link.end_b:
             raise ValueError(f"{link.link_id}: a main uplink must join a site to its parent")
 
     def route(self, site_id: str, failed: frozenset[str] = frozenset()) -> Route | None:
@@ -426,13 +427,15 @@ class Index:
 
     def isolated_by(self, failed: frozenset[str]) -> tuple[str, ...]:
         """The sites with no route to the core once `failed` is down, sorted."""
-        return tuple(s for s in self._normal if self.route(s, failed) is None)
+        return tuple(s for s in self.normal_routes if self.route(s, failed) is None)
 
     def rerouted_by(self, failed: frozenset[str]) -> tuple[str, ...]:
         """The sites that still reach the core once `failed` is down, but on another route
         than their normal one, sorted."""
         return tuple(
-            s for s, normal in self._normal.items() if self.route(s, failed) not in (None, normal)
+            s
+            for s, normal in self.normal_routes.items()
+            if self.route(s, failed) not in (None, normal)
         )
 
     def of_type(self, node_type: str) -> list[str]:
@@ -511,6 +514,16 @@ class Index:
             ]
         return self._pairs
 
+    def failures(self) -> list[tuple[tuple[str, ...], str]]:
+        """What one fault can fail, with its level: each node (by ID), each link, each
+        `compound_pairs` pair (both at the transport level), in that order."""
+        link = load_domain().transport_type().name
+        return [
+            *(((n,), self.nodes[n].node_type) for n in sorted(self.nodes)),
+            *(((k,), link) for k in sorted(self.links)),
+            *((pair, link) for pair in self.compound_pairs()),
+        ]
+
     def cells_by_square(self) -> dict[int, str]:
         """Milan square_id -> Cell node_id."""
         return {
@@ -534,9 +547,10 @@ def split_failures(index: Index) -> list[frozenset[str]]:
     their uplinks reach. The correlator groups alarms by exactly that (`correlation.group`,
     milestone 10), so it would split such a failure into two incidents; `make topology` refuses
     a topology with one."""
-    failures = [frozenset({n}) for n in index.of_type(load_domain().topology_types()[1].name)]
-    failures += [frozenset({k}) for k in sorted(index.links)]
-    failures += [frozenset(pair) for pair in index.compound_pairs()]
+    link = load_domain().transport_type().name
+    failures = [
+        frozenset(f) for f, level in index.failures() if level in (index.aggregation_type, link)
+    ]
     return [
         f for f in failures if _parts(index, {*index.isolated_by(f), *index.rerouted_by(f)}) > 1
     ]

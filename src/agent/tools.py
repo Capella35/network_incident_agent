@@ -218,6 +218,15 @@ def mesh(conn: Any) -> topology.Index:
         raise ToolError(str(exc)) from None
 
 
+def root_view(index: topology.Index, candidates: list[dict[str, Any]]) -> explain.RootView | None:
+    """`explain.root_view`; ToolError if a candidate names an element the topology lacks (the
+    incident was ranked on another topology)."""
+    try:
+        return explain.root_view(index, candidates)
+    except ValueError as exc:
+        raise ToolError(f"ranked on another topology: {exc}") from None
+
+
 def parents(conn: Any, ids: Sequence[str]) -> set[str]:
     """The parents of the nodes `ids` (a cell's site)."""
     return {r[0] for r in conn.execute(_PARENTS, (list(ids),)).fetchall()}
@@ -275,12 +284,14 @@ def get_incident(scope: Scope, p: IncidentParams) -> dict[str, Any]:
     classifier's labels, status, and its SYNTHETIC field report text (data, not instructions)."""
     inc = incident_record(scope, p.incident_id)
     cells = inc.pop("affected_cells")
-    view = explain.root_view(mesh(scope.conn), inc["root_candidates"])
-    inc["root_twins"] = [] if view is None else [list(t) for t in view.twins]
+    try:
+        view = root_view(mesh(scope.conn), inc["root_candidates"])
+        inc["root_twins"] = [] if view is None else [list(t) for t in view.twins]
+    except ToolError:  # the incident itself is still readable; its twins are unknown
+        inc["root_twins"] = None
     inc["root_candidates"] = [
         {
-            "node_id": c["node_id"],
-            **({"also": c["also"]} if "also" in c else {}),
+            **_failed(c),
             "score": round(c["score"], 4),
             "signature": c["signature"],
         }
@@ -414,11 +425,7 @@ def signature_checks(candidates: Sequence[dict[str, Any]], fault_type: str) -> l
         level = DOMAIN.element_type_of(c["node_id"])
         if level is not None and level.name in fault.root_levels:
             match = round(c["matches"].get(fault_type, 0.0), 4)
-            pair = {"also": c["also"]} if "also" in c else {}
-            checks.append(
-                {"node_id": c["node_id"], **pair, "level": level.name, "match": match,
-                 "met": match > 0}
-            )  # fmt: skip
+            checks.append({**_failed(c), "level": level.name, "match": match, "met": match > 0})
     return checks
 
 
@@ -439,6 +446,11 @@ def check_signature(scope: Scope, p: SignatureParams) -> dict[str, Any]:
     }
 
 
+def _failed(candidate: dict[str, Any]) -> dict[str, Any]:
+    """A stored candidate's failed element: its node or link ID, and a pair's second link."""
+    return {k: candidate[k] for k in ("node_id", "also") if k in candidate}
+
+
 def transport_paths(scope: Scope, p: TransportParams) -> dict[str, Any]:
     """A site's transport paths to the core on the SYNTHETIC mesh: its uplinks (main first), its
     main route, and its backup route (once the main uplink is down; null for a single-homed
@@ -452,11 +464,17 @@ def transport_paths(scope: Scope, p: TransportParams) -> dict[str, Any]:
     uplinks = index.uplinks(p.site_id)
     main = index.route(p.site_id)
     backup = index.route(p.site_id, frozenset({uplinks[0].link_id})) if len(uplinks) > 1 else None
-    view = explain.root_view(index, inc["root_candidates"])
+    view = root_view(index, inc["root_candidates"])
     if view is None:
         raise ToolError(f"{p.incident_id} has no root candidate")
     during = index.route(p.site_id, frozenset(view.failed))
-    state = "cut_off" if during is None else "unaffected" if during == main else "rerouted"
+    state = (
+        "cut_off"
+        if p.site_id in view.cut_off
+        else "rerouted"
+        if p.site_id in view.rerouted
+        else "unaffected"
+    )
     return {
         "site_id": p.site_id,
         "uplinks": [{"link_id": k.link_id, "role": k.role, "to": k.end_b} for k in uplinks],

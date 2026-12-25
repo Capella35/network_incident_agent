@@ -473,6 +473,14 @@ def test_the_root_is_shown_with_its_twins_and_predicted_effect(store: Store) -> 
     assert "Cut off: SITE-1" in shown and "Rerouted: none" in shown
 
 
+def test_an_incident_ranked_on_another_topology_shows_no_transport_view(store: Store) -> None:
+    store.topology = topology_rows(MESH)
+    store.incident["root_candidates"] = [{**SITE_DOWN[0], "node_id": "LNK-99"}]
+    at = _logged_in()
+    assert not at.exception
+    assert any("unavailable: ranked on another topology" in i.value for i in at.info)
+
+
 def test_without_a_loaded_topology_the_transport_view_says_so(store: Store) -> None:
     at = _logged_in()
     assert not at.exception

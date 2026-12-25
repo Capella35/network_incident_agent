@@ -312,7 +312,19 @@ def test_transport_paths_predict_a_reroute_and_refuse_a_non_site() -> None:
 def test_without_a_loaded_topology_the_mesh_tools_say_so() -> None:
     sc, db = scope({"FROM incidents i": [incident_row()]})
     db.answers.pop('"topology_links"')
-    assert "topology_links is empty" in refused(sc, "get_incident", incident_id=INCIDENT)
+    assert ok(sc, "get_incident", incident_id=INCIDENT)["root_twins"] is None  # still readable
+    assert "topology_links is empty" in refused(
+        sc, "transport_paths", incident_id=INCIDENT, site_id="SITE-1"
+    )
+
+
+def test_an_incident_ranked_on_another_topology_has_unknown_twins() -> None:
+    gone = [{"node_id": "LNK-99", "score": 0.9, "signature": "link_cut", "matches": {}}]
+    sc, _ = scope({"FROM incidents i": [incident_row(root_candidates=gone)]})
+    assert ok(sc, "get_incident", incident_id=INCIDENT)["root_twins"] is None
+    assert "ranked on another topology" in refused(
+        sc, "transport_paths", incident_id=INCIDENT, site_id="SITE-1"
+    )
 
 
 # --- The registry -------------------------------------------------------------------------

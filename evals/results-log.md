@@ -29,6 +29,34 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-07 | validation | 80c52048 (fault schedule 62d292f4) | **M6 Step 3 review check** (`make final-eval --split validation` after `/simplify` + `/code-review`, commit bcad894) | same models; MLflow `final-evaluation` run **3fa4ebc3** | 71.9% (41/57) | 1 [0, 9] | 0.29 | 2013-12-02 → 12-15 (14) | 94.7% (36/38) | 10.3% (6/58): identical to c23ec5d2 |
 | 2026-12-07 | **test** (once) | ab44b818 (fault schedule 6b66f8f9, injector seed 20131216) | **M6 Step 3 final evaluation** (`make final-eval --split test --final-eval`, clean commit bcad894; peak 1,105 MiB) | `detector` v1, `correlation/1-6ac0818d`, `classifier` v4; MLflow `final-evaluation` run **427c9f77** | **83.6% (61/73; bar ≥ 90%, not met)**; z-score 44/73 | **1 [0, 6] (bar ≤ 2, met)** | **1.59 correlator incidents (27 in 17 days; bar ≤ 1, not met)**; M2 grouping 5.94 | 2013-12-16 → 2014-01-01 (17) | **94.0% (47/50; bar ≥ 80%, met)** | **35.4% (34/96; bar ≤ 10%, not met)**; signature baseline 24.0% (23/96) |
 | 2026-12-07 | **test** (once) | replay runs correlate-check-2013-12-16-0bc059e4, -2013-12-17-2c6c3637 (fault schedule 6b66f8f9) | **M6 Step 3 agent eval** (`make agent-eval --final-eval`, commit 171324c): frozen set `evals/cases/agent/test.jsonl` (de2384ca), 25 questions on 7 investigations | `gpt-6-luna`, MLflow run **cd7938d7** (`detector-evaluation`) | – | – | – | 2013-12-16 → 12-17 (2) | – | **agent score 92.0% (23/25; bar ≥ 80%, met)**; 0 unverified, 0 failed, 0/7 hallucinated |
+| 2026-12-24 | validation | mesh schedule before the standby ring fix (seed 20131210) | **M10 Step 4** grouping by transport segment, re-tuned (run 9d48cc63) | `detector` v1 + `correlation/2-ca9f3760`, report run **c2761ff7** | isolated 32/32; isolated + degraded 42/51 (82.4%); no-impact 7/7 quiet | isolated 0; degraded 14 | 0.43 | 2013-12-02 → 12-15 (14) | isolated 16/25; degraded 9/10; compound 0/3 | – |
+| 2026-12-24 | validation | mesh schedule before the standby ring fix (seed 20131210) | **M10 Step 5** ranking by reachability | `correlation/3-4f645de4`, report run **606f291a** | as c2761ff7 | as c2761ff7 | 0.43 | 2013-12-02 → 12-15 (14) | isolated 18/25 (72.0%; #1 or a twin 22/25); degraded 9/10; compound 3/3 | – |
+| 2026-12-24 | validation | mesh schedule f76096d0 (seed 20131210; links 6be4f925, transport calibration 1ac6196b) | **M10 standby ring capacity fix** (schedule rewritten, same seed) | `correlation/3-4f645de4`, report run **e53b8d64** | isolated 32/32; 42/51 (82.4%); no-impact 7/7 | isolated 0; degraded 14 | 0.43 | 2013-12-02 → 12-15 (14) | isolated 21/26 (80.8%; twin 25/26); degraded 9/10; compound 3/3 | – |
+| 2026-12-24 | validation | mesh schedule f76096d0 (seed 20131210; links 6be4f925, transport calibration 1ac6196b); training 55ff746e (seed 20131111) | **M10 Step 7** classification report: features revision 3, rule-off first trial | `classifier` v5, run **50e6c1cc** | – | – | – | 2013-12-02 → 12-15 (14) | – | **30.6% (15/49)**; baseline 32.7% (16/49); twin excused 9/49 vs 12/49; per category not met |
+| 2026-12-25 | validation | mesh schedule f76096d0 (seed 20131210; links 6be4f925, transport calibration 1ac6196b) | **M10 Step 8** after the milestone review (tie order fix, `REVISION` 4; code db4c25b + review changes) | `detector` v1 + `correlation/4-4f645de4`, report run **0890902f** | isolated 32/32; 42/51 (82.4%); no-impact 7/7 | isolated 0 [0, 0]; degraded 14 [9, n/a] | 0.43 (6 in 14 days) | 2013-12-02 → 12-15 (14) | isolated 21/26 (80.8%; twin 25/26); degraded 9/10; compound 3/3: identical to e53b8d64 | – |
+| 2026-12-25 | validation | mesh schedule f76096d0 (seed 20131210; links 6be4f925, transport calibration 1ac6196b); training 55ff746e | **M10 Step 8** classification report on `correlation/4-4f645de4` (study c08732a2) | `classifier` v6, run **e00f3fce** | – | – | – | 2013-12-02 → 12-15 (14) | – | **30.6% (15/49)**; baseline 32.7% (16/49); twin excused 9/49 vs 12/49; violations 9/49: identical to v5 |
+
+## Milestone 10 meshed topology (validation, 2026-12-25)
+
+SYNTHETIC transport links beside the tree (79: 48 main, 24 backup, 5 ring, 2 core uplinks); a fresh validation schedule (seed 20131210, fingerprint f76096d0): 58 faults, **51 impact faults** (32 `isolated`, 19 `degraded`) and **7 no-impact faults** (`none`), 3 compound. `detector` v1 and its threshold unchanged. Validation only: no test week touched (Rule 7). Not comparable with the tree numbers above (new schedule, new fault types, rerouted faults matter less by design).
+
+| Bar (specs/00-overview.md, Milestone 10) | Validation (run 0890902f / e00f3fce) | Met |
+|---|---|---|
+| Detection, isolated ≥ 90% | 32/32 impact faults (isolated) | yes |
+| Detection, isolated + degraded ≥ 70% | 42/51 (82.4%) | yes |
+| KM median delay ≤ 2 intervals | isolated 0 [0, 0]; degraded 14 [9, n/a] | isolated yes; degraded **no** |
+| No incident, no-impact faults ≥ 90% | 7/7 no-impact faults | yes |
+| False incidents per day ≤ 1.0 | 0.43 (6 in 14 days); matching only no-impact faults: 0 | yes |
+| Root #1, isolated ≥ 85% | 21/26 (80.8%) | **no** |
+| Root #1, degraded ≥ 85% | 9/10 (90.0%) | yes |
+| Compound: both links in the top 3 ≥ 70% | 3/3 compound faults | yes |
+| Mislabels ≤ 10% per category | cell_outage 0/7, site_power 4/10, backhaul 0/11, link_cut 3/5, config_push 2/10, no_fault 6/6 | **no** |
+
+- **Root #1, isolated:** 4 of the 5 misses are twins (a site's power ranked above its uplink cut: 000, 016, 030, 045), the fifth a detection miss (003). Informational: #1 or a twin 25/26; #1-2 strict 26/26. The bar stays strict (the user's decision, DECISIONS.md 2026-12-24).
+- **Degraded delay:** congestion 0/8 detected (detector v1, as on the tree).
+- **Mislabels:** `classifier` v6 15/49 vs the signature baseline 16/49 (twin excused 9/49 vs 12/49, informational); all 6 false incidents get a fault label (`no_fault` rule off, DECISIONS.md 2026-11-30); constraint violations 9/49 vs 0/49.
+- **Parity:** `make correlate-check` MATCHed on 2013-12-03, 12-04 and 12-06 (the last with a SIGKILL) on `correlation/3` (Step 6, 2026-12-24), and on 2013-12-03 again on `correlation/4-4f645de4` with `classifier/6` after the review (189 alarms, 8 = 8 incidents; run `correlate-check-2013-12-03-45b49a07`; correlator peak ~327 of 448 MiB).
+- **Agent on the mesh:** one real draft on the LNK-78 + LNK-79 compound cut (run `a4ba2884`, 2026-12-25): verified, root LNK-78, `link_cut`, both links cited, twin CORE-1 named. No mesh eval cases yet: the agent score above is v1's (tree).
 
 ## Milestone 6 test weeks (2026-12-07): touched once (Rule 7)
 

@@ -12,7 +12,7 @@ incidents, graded against the SYNTHETIC ground truth (Rule 6):
   only no-impact faults;
 - **root #1** (and #1-2) of multi-cell incidents of impact faults, by impact;
 - **compound faults** with both links in some matching incident's top 3.
-Mislabels are measured once the classifier knows the mesh (Step 7).
+Mislabels are measured by `make classification-report` (per category, with twins).
 """
 
 from __future__ import annotations
@@ -89,7 +89,12 @@ class MeshBars:
                 for i in IMPACTS
             ),
             _rate_bar("Compound: both links in the top 3", 0.7, self.compound_top, self.compound),
-            Bar("Mislabels, impact faults", "<= 10% per category", "Step 7", None),
+            Bar(
+                "Mislabels, impact faults",
+                "<= 10% per category",
+                "make classification-report",
+                None,
+            ),
         ]
 
 
@@ -201,7 +206,7 @@ def _both_links_top(f: Fault, matched: Sequence[tuple[Correlated, list[Fault]]])
 
 def render(m: MeshBars) -> list[str]:
     """The bars as Markdown lines, each with its denominator."""
-    lines = [
+    return [
         "## Milestone 10 bars (mesh, validation)",
         "",
         "Mesh numbers are **not comparable** with the tree's (v1 validation: 41/57 detected at "
@@ -246,7 +251,6 @@ def render(m: MeshBars) -> list[str]:
         + (", ".join(f"{i} ({f})" for i, f in m.no_impact_incidents) or "none")
         + ".",
     ]
-    return lines
 
 
 def mlflow_metrics(m: MeshBars) -> dict[str, float]:

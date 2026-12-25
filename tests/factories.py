@@ -151,6 +151,19 @@ INDEX = topology.Index(
     ]
 )
 
+# Milestone 10: transport links over INDEX's shape (also `tests/producer/conftest.py`'s): main
+# uplinks LNK-1..3, SITE-2's backup to AGG-2 (LNK-4), the AGG-1 -- AGG-2 ring link (LNK-5), and
+# both nodes' core uplinks (LNK-6, 7).
+MESH_LINKS = (
+    topology.Link("LNK-1", "main", "SITE-1", "AGG-1"),
+    topology.Link("LNK-2", "main", "SITE-2", "AGG-1"),
+    topology.Link("LNK-3", "main", "SITE-3", "AGG-2"),
+    topology.Link("LNK-4", "backup", "SITE-2", "AGG-2"),
+    topology.Link("LNK-5", "ring", "AGG-1", "AGG-2"),
+    topology.Link("LNK-6", "core_uplink", "AGG-1", "CORE-1"),
+    topology.Link("LNK-7", "core_uplink", "AGG-2", "CORE-1"),
+)
+
 # What a ground-truth sidecar records the schedule was made from (`injector.made_from`).
 SOURCES = {"topology_links_sha256": "a" * 64, "transport_calibration_sha256": "b" * 64}
 

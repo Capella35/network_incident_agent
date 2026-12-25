@@ -75,7 +75,7 @@ def test_each_bar_says_met_not_met_or_nothing_to_measure() -> None:
         "Root #1, isolated": False,  # 1/2
         "Root #1, degraded": None,  # no multi-cell incident
         "Compound: both links in the top 3": True,
-        "Mislabels, impact faults": None,  # Step 7
+        "Mislabels, impact faults": None,  # its own report
     }
 
 

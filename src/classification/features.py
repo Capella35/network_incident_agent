@@ -86,7 +86,7 @@ def incident_features(
         "n_alarms": len(incident.alarm_ids),
         "n_cells": len(incident.affected_cells),
         "n_sites": len(sites),
-        "n_aggregation_nodes": len({inputs.index.aggregation_node(s) for s in sites}),
+        "n_aggregation_nodes": len(incident.aggregation_nodes),
         "duration_intervals": (incident.updated_at - incident.opened_at) // INTERVAL + 1,
         **_kpi_deltas(c, inputs, window),
         MINUTES_SINCE_CHANGE: _minutes_since_change(c, inputs),
