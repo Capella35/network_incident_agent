@@ -13,6 +13,8 @@ How each bar in the Definition of done (`00-overview.md`) is measured. Recorded 
 ## Quality bars
 The bars are kept once, in `00-overview.md` → Definition of done (moved there 2026-11-22; this file used to hold a copy). Changing one requires a recorded reason next to it and in `DECISIONS.md` (Rule 5).
 
+*Milestone 11 (2026-12-25):* measured on a **hold-out validation schedule** (seed 20131211), read once for the baseline and once for the judgment. Delay is per fault type, `config_push` counted from full effect (onset + ramp − 1, the ramp read from the ground truth inside `src/evaluation/`); categories under 10 incidents are pooled for the mislabel bar, with a Wilson 95% CI. Details: `00-overview.md` → Definition of done — Milestone 11.
+
 ## Agent eval design (uses the domain model)
 
 ### Questions generated from ground truth + topology

@@ -103,3 +103,24 @@ Every fault's ground truth carries an **impact**: `isolated` (some site has no p
 Also: `make detect-check` and `make correlate-check` on 2013-12-03 MATCH on the meshed topology; every report logs the topology version and the transport calibration in MLflow.
 
 **Not comparable with the tree numbers.** v1 (validation: 41/57 detected at 0.29 false incidents a day, root #1 94.7%; test: 61/73, 1.59 a day, 94.0%) was measured on a tree, where every fault had an effect. On the mesh some faults are rerouted around and matter less **by design**, the fault schedule is new and the fault types differ. M10 rates are therefore not better or worse than v1, only different. Like v1's validation numbers, they are optimistic: the correlator is tuned on the same weeks.
+
+## Definition of done — Milestone 11 (twins, labels and congestion on the mesh, stretch)
+
+*Set on 2026-12-25 by the user, before any Milestone 11 code (Rule 5). Milestone 10's bars and its three misses (root #1 isolated 21/26, KM delay degraded 14, mislabels per category) stay reported as they stand; nothing below rewrites them.*
+
+**Where it is measured.** On a **hold-out validation schedule**: the validation weeks with a fresh injector seed (20131211), generated once and read **twice only**, for the baseline (Milestone 10 code, bar numbers only) and for the judgment (Milestone 11 code). Tuning, the classifier gate and correlator settings keep the Milestone 10 validation schedule (seed 20131210). Test weeks are not touched (Rule 7). Faults, the dying-gasp signal, its rates and the hold-out are SYNTHETIC (Rule 9). Every result is reported beside the baseline on the same hold-out, never beside Milestone 10's numbers on another schedule.
+
+The Milestone 10 bars apply, measured on the hold-out, with two changes:
+
+| Bar | Value | Reported as |
+|---|---|---|
+| Median detection delay (Kaplan–Meier), impact faults | ≤ 2 intervals **per fault type**: instant faults counted from onset; `config_push` counted from **full effect** (onset + ramp − 1) | per type, with 95% CI; the onset-counted delay still printed beside |
+| Mislabels, incidents of impact faults | ≤ 10% per category **with ≥ 10 incidents**; smaller categories (and `no_fault` on false incidents, if under 10) **pooled**, ≤ 10% on the pool | per category as before, plus the pool with its Wilson 95% CI |
+
+*Reasons (`DECISIONS.md` 2026-12-25).* Delay: a config push ramps over 3–6 intervals, so its first interval carries a sixth to a third of its effect and is invisible by design; the Milestone 10 bar mixed 11 ramped pushes with 8 instant congestions, and even with every congestion caught at once its median was 6. Mislabels: at 5–6 incidents a 10% bar per category demands zero errors and turns on a single case.
+
+**Fix criteria, fixed before any code** (each fix judged against the baseline on the hold-out; a fix that fails is removed before the milestone closes):
+- Dying gasp: kept if root #1 on isolated faults gains **≥ 2**.
+- Constraint fallback: kept if overall mislabels fall by **≥ 2** and no category rises by more than 1.
+- Change flag: kept if the classifier passes its gate.
+- Congestion union member: kept if it catches **≥ 2 more** congestion faults, false incidents stay ≤ 1.0 a day, and the detector stays within its memory budget.
