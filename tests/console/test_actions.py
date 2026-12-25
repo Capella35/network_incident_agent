@@ -76,6 +76,13 @@ def test_severity_follows_the_root_level_where_the_fault_has_several() -> None:
         assert Correction(fault.name, NODE[level]).stored()["severity"] == severity
 
 
+def test_a_link_cut_correction_takes_a_link_root() -> None:
+    link = DOMAIN.transport_type()
+    fault = next(f for f in DOMAIN.faults.values() if link.name in f.root_levels)
+    stored = Correction(fault.name, link.make_id(n=3)).stored()
+    assert (stored["root_node_id"], stored["root_node_level"]) == ("LNK-3", link.name)
+
+
 def test_nothing_wrong_takes_no_root() -> None:
     assert Correction(NONE.name, None).stored() == {"fault_category": NONE.name, "note": ""}
 

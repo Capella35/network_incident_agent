@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 
 from producer import grid, topology, topology_db
+from tests.correlation.conftest import MESH
+from tests.fakes import TopologyReader, topology_rows
 from tests.producer.conftest import write_grid
 
 
@@ -91,3 +93,15 @@ def test_rejects_links_changed_after_generation(processed: Path) -> None:
         fh.write("LNK-999,ring,AGG-1,AGG-2\n")
     with pytest.raises(topology_db.TopologyFileError, match="links_sha256"):
         topology_db.read_topology(processed)
+
+
+def test_the_topology_loads_from_postgres_with_its_links() -> None:
+    index = topology.index_from_db(TopologyReader(topology_rows(MESH)))
+    assert index.nodes == MESH.nodes
+    assert index.links == MESH.links
+    assert index.route("SITE-2") == MESH.route("SITE-2")  # the mesh, not the tree
+
+
+def test_a_topology_without_links_is_refused() -> None:
+    with pytest.raises(RuntimeError, match="topology_links is empty"):
+        topology.index_from_db(TopologyReader(topology_rows(MESH, links=False)))

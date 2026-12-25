@@ -19,6 +19,7 @@ _NUMERIC = (
     "n_alarms",
     "n_cells",
     "n_sites",
+    "n_aggregation_nodes",
     "duration_intervals",
     "min_traffic_ratio",
     "median_traffic_ratio",
@@ -32,7 +33,10 @@ _NUMERIC = (
 
 
 def levels() -> list[str]:
-    return [e.name for e in load_domain().topology_types()]
+    """The levels a root candidate can have: the topology types, root first, then the transport
+    type (milestone 10: a link or a pair of links)."""
+    domain = load_domain()
+    return [*(e.name for e in domain.topology_types()), domain.transport_type().name]
 
 
 def match_column(fault: str) -> str:

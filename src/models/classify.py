@@ -69,6 +69,7 @@ class Config(FrozenModel):
     seed: NonNegativeInt
     budget: Budget
     search: dict[str, Range]
+    first_trials: tuple[dict[str, float], ...] = ()  # tried first (`tune.optimize` `first`)
 
     @model_validator(mode="after")
     def _every_param(self) -> Config:
@@ -81,6 +82,12 @@ class Config(FrozenModel):
             n for n, r in ints.items() if not (r.low.is_integer() and r.high.is_integer())
         ]:
             raise ValueError(f"search: whole-number bounds for integer parameters {fractional}")
+        for trial in self.first_trials:
+            if outside := [
+                n for n, v in trial.items() if n not in self.search or not
+                self.search[n].low <= v <= self.search[n].high
+            ]:  # fmt: skip
+                raise ValueError(f"first_trials: not in the search ranges {outside}")
         return self
 
 
@@ -232,7 +239,12 @@ def run(data_dir: Path) -> Decision:
         mlflow.set_tags({**tags, "role": "study"})
         mlflow.log_param("classify", cfg.model_dump_json())
         tune.optimize(
-            objective, direction="minimize", budget=cfg.budget, seed=cfg.seed, label="classify"
+            objective,
+            direction="minimize",
+            budget=cfg.budget,
+            seed=cfg.seed,
+            label="classify",
+            first=cfg.first_trials,
         )
         best = objective.best
         if best is None:

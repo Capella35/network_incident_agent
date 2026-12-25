@@ -24,13 +24,14 @@ import math
 import random
 import sys
 from collections import deque
-from collections.abc import Iterable
-from dataclasses import asdict, astuple, dataclass
+from collections.abc import Iterable, Sequence
+from dataclasses import asdict, astuple, dataclass, fields
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
 import yaml
+from psycopg import sql
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from common.domain import Domain, load_domain
@@ -462,6 +463,10 @@ class Index:
             raise ValueError(f"{site_id} is not a site in the topology (rebuilt?)")
         return node.parent_id
 
+    def uplinks(self, site_id: str) -> tuple[Link, ...]:
+        """A site's uplinks, its main one first; none without links or for another node."""
+        return tuple(self._uplinks.get(site_id, ()))
+
     def uplink_nodes(self, site_id: str) -> tuple[str, ...]:
         """The aggregation nodes a site's uplinks reach, its own first (milestone 10: a site's
         place in the transport segment). Without links, its aggregation node only."""
@@ -561,6 +566,26 @@ def load_index(processed: Path) -> Index:
     if not links_csv.exists():
         raise FileNotFoundError(f"{links_csv} missing: run `make topology` (milestone 10)")
     return Index(load_nodes(nodes_csv), load_links(links_csv))
+
+
+def _select(reader: Any, table: str, columns: Sequence[str]) -> list[dict[str, Any]]:
+    query = sql.SQL("SELECT {} FROM {}").format(
+        sql.SQL(", ").join(map(sql.Identifier, columns)), sql.Identifier(table)
+    )
+    return [dict(zip(columns, r, strict=True)) for r in reader.execute(query).fetchall()]
+
+
+def index_from_db(reader: Any) -> Index:
+    """The SYNTHETIC topology from Postgres `topology_nodes` and `topology_links`
+    (`make db-topology`), through `reader` (a connection). Refuses (RuntimeError) an empty table
+    of either: without links the correlator would group and rank on the tree and drift from the
+    offline correlator, and the console and agent would show no transport paths."""
+    nodes = _select(reader, "topology_nodes", [f.name for f in fields(Node)])
+    links = _select(reader, "topology_links", LINK_COLUMNS)
+    for table, rows in (("topology_nodes", nodes), ("topology_links", links)):
+        if not rows:
+            raise RuntimeError(f"{table} is empty: run `make db-topology`")
+    return Index((Node(**r) for r in nodes), (Link(**r) for r in links))
 
 
 def load_cells(nodes_csv: Path) -> dict[int, str]:

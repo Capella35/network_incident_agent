@@ -83,7 +83,12 @@ def test_a_fabricated_citation_is_caught() -> None:
             [{"change_id": CHANGE, "site_id": SITE, "applied_at": at(-600)}],
             "outside the incident's window",
         ),
-        ("INC-not-an-id", None, None, "not an incident, alarm, change event or topology node ID"),
+        (
+            "INC-not-an-id",
+            None,
+            None,
+            "not an incident, alarm, change event, topology node or link ID",
+        ),
         (
             CELL_2,
             "SELECT node_id FROM topology_nodes",
@@ -142,7 +147,7 @@ def test_the_root_must_fit_the_fault_and_cover_the_cells() -> None:
     )
     assert elsewhere == [f"affected cells not under root_node {CELL_2}: ['{CELL}']"]
     assert problems(answer(root_node=None)) == [
-        f"{CELL_FAULT} needs a root_node (a topology node ID)"
+        f"{CELL_FAULT} needs a root_node (a topology node or link ID)"
     ]
 
 
@@ -177,3 +182,45 @@ def test_parse_reads_fenced_json_and_explains_what_is_wrong() -> None:
         ans.parse("{root: x}")
     with pytest.raises(ValueError, match="fault_type: Field required"):
         ans.parse('{"answer": "x"}')
+
+
+# --- Milestone 10: a link as the root, on the MESH fixture (`conftest.MESH_ROWS`) -----------
+
+LINK_FAULT = "link_cut"
+KNOWN_LINKS = "SELECT link_id FROM topology_links"
+
+
+def _link_answer(root: str, *cited: str) -> ans.Answer:
+    hyp = [{"fault_type": LINK_FAULT, "status": "supported", "checks": []}]
+    return answer(
+        root_node=root, fault_type=LINK_FAULT, hypotheses=hyp, citations=[INCIDENT, *cited]
+    )
+
+
+def _link_problems(a: ans.Answer, links: list[str]) -> list[str]:
+    rows = [{"link_id": k} for k in links]
+    return problems(a, [checked(LINK_FAULT, True)], **{KNOWN_LINKS: rows})
+
+
+def test_a_link_cutting_off_the_affected_site_is_a_valid_root() -> None:
+    # LNK-1: SITE-1's only uplink, so cutting it cuts off CELL's site
+    assert _link_problems(_link_answer("LNK-1", "LNK-1"), ["LNK-1"]) == []
+
+
+def test_a_link_that_cuts_off_no_affected_site_is_refused() -> None:
+    # LNK-2 is SITE-2's main uplink: SITE-2 reroutes, SITE-1 (CELL's site) is untouched
+    assert _link_problems(_link_answer("LNK-2"), ["LNK-2"]) == [
+        f"affected cells not under root_node LNK-2: ['{CELL}']"
+    ]
+
+
+def test_a_compound_cut_counts_the_other_cited_link() -> None:
+    # the ring link alone reroutes nothing; with AGG-1's core uplink, AGG-1 is cut off
+    assert _link_problems(_link_answer("LNK-5"), ["LNK-5"]) != []
+    assert _link_problems(_link_answer("LNK-5", "LNK-6"), ["LNK-5", "LNK-6"]) == []
+
+
+def test_an_unknown_link_is_neither_a_root_nor_a_citation() -> None:
+    assert _link_problems(_link_answer("LNK-99"), []) == ["root_node LNK-99 does not exist"]
+    found = problems(answer(citations=[INCIDENT, "LNK-99"]))
+    assert found == ["citation LNK-99: no such transport link"]

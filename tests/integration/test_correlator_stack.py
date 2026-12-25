@@ -21,6 +21,7 @@ from correlation.config import correlator_version
 from correlation.group import group
 from correlation.pipeline import Correlated
 from correlation.rank import EvidenceWindow, Inputs, rank
+from producer import topology
 from producer.reports import write_field_reports
 from producer.sink import PgWriter
 from streaming import features, job
@@ -131,6 +132,6 @@ def test_field_reports_are_read_for_their_run(writer_conn: psycopg.Connection[An
 
 
 def test_the_topology_loads_from_postgres(writer_conn: psycopg.Connection[Any]) -> None:
-    index = svc.load_index(writer_conn)
+    index = topology.index_from_db(writer_conn)
     assert index.of_type(index.cell_type)  # `make db-topology` ran
     assert index.links  # milestone 10: the mesh, not the tree

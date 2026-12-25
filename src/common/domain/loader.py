@@ -363,6 +363,14 @@ class Domain(FrozenModel):
         """The topology entity type whose ID format `node_id` has; None if it has none."""
         return next((e for e in self.topology_types() if e.matches(node_id)), None)
 
+    def element_type_of(self, element_id: str) -> EntityType | None:
+        """The type of a root candidate's ID: a topology node's, or the transport type for a link
+        (milestone 10); None if it has neither format."""
+        if found := self.topology_type_of(element_id):
+            return found
+        transport = self.transport_type()
+        return transport if transport.matches(element_id) else None
+
     def transport_type(self) -> EntityType:
         """The one transport entity type (Link, milestone 10); ValueError unless exactly one."""
         found = [e for e in self.entities.values() if e.transport]

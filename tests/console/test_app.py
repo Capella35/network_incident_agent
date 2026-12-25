@@ -23,7 +23,9 @@ from console import auth
 from models import tracking
 from streaming import features
 from tests.console.conftest import DOMAIN, NODE, FakeConn, Result
+from tests.correlation.conftest import MESH
 from tests.factories import flat_baseline, telemetry_frame
+from tests.fakes import topology_rows
 
 APP = str(Path(console.app.__file__))
 PASSWORD = "a long enough secret"  # noqa: S105 - a test fixture, never a real login
@@ -72,6 +74,9 @@ class Store(FakeConn):
     roles: list[Role] = field(default_factory=list)  # each connection's role, in order
     drafts: list[dict[str, Any]] = field(default_factory=list)  # `agent_runs` rows, newest first
     steps: list[dict[str, Any]] = field(default_factory=list)  # `agent_steps` rows
+    # `topology_nodes` / `topology_links` rows by table (`tests.fakes.topology_rows`); none: the
+    # topology is not loaded
+    topology: dict[str, list[tuple[object, ...]]] = field(default_factory=dict)
 
     def __enter__(self) -> Store:
         return self
@@ -82,11 +87,19 @@ class Store(FakeConn):
     def cursor(self, row_factory: Any) -> Store:
         return self
 
+    def _tuples(self, query: str) -> _Rows | None:
+        """The reads answered with plain rows: telemetry, and the topology tables."""
+        if "FROM telemetry_raw" in query:
+            return _Rows(TELEMETRY.select(list(telemetry.ROW_SCHEMA)).rows())
+        if '"topology_' in query:  # `producer.topology.index_from_db`
+            return _Rows(self.topology.get(query.rsplit('"', 2)[-2], []))
+        return None
+
     def execute(self, query: Any, params: tuple[Any, ...] = ()) -> Any:
         if not isinstance(query, str):  # composed with psycopg.sql
             query = query.as_string()
-        if "FROM telemetry_raw" in query:
-            return _Rows(TELEMETRY.select(list(telemetry.ROW_SCHEMA)).rows())
+        if (rows := self._tuples(query)) is not None:
+            return rows
         if not query.startswith("SELECT") or query.startswith("SELECT status"):
             return super().execute(query, params)  # the action path
         inc = {**self.incident, "status": self.status}
@@ -436,3 +449,31 @@ def test_a_failed_run_shows_no_draft_yet_with_its_reason(store: Store) -> None:
     at = _logged_in()
     assert any(w.value == "No draft yet." for w in at.warning)
     assert "gave up after 3 retries" in [t.value for t in at.text]
+
+
+# SITE-1 down on the MESH fixture: its only uplink and the pair cutting AGG-1 off are its twins.
+SITE_DOWN = [
+    {"node_id": "SITE-1", "score": 0.9, "signature": "site_power", "matches": {}},
+    {"node_id": "LNK-1", "score": 0.9, "signature": "link_cut", "matches": {}},
+    {"node_id": "LNK-5", "also": "LNK-6", "score": 0.9, "signature": None, "matches": {}},
+]
+
+
+def test_the_root_is_shown_with_its_twins_and_predicted_effect(store: Store) -> None:
+    store.topology = topology_rows(MESH)
+    store.incident["root_candidates"] = SITE_DOWN
+    at = _logged_in()
+    assert not at.exception
+    assert any(
+        w.value == "Twins: SITE-1 (site_power), or LNK-1 (link_cut), or LNK-5 + LNK-6: the "
+        "telemetry cannot tell which (same cells cut off); check each."
+        for w in at.warning
+    )
+    shown = [m.value for m in at.markdown]
+    assert "Cut off: SITE-1" in shown and "Rerouted: none" in shown
+
+
+def test_without_a_loaded_topology_the_transport_view_says_so(store: Store) -> None:
+    at = _logged_in()
+    assert not at.exception
+    assert any("Transport view unavailable: topology_nodes is empty" in i.value for i in at.info)

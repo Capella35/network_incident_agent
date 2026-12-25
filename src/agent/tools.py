@@ -13,6 +13,10 @@ loop passes to the model (`06-ops-agent.md` §1); `call` never raises for either
 `check_signature` reads the checks the correlator stored with the incident's ranking (each
 candidate's match for each signature, `correlation.rank.Candidate.as_json`), so the agent and
 the correlator cannot disagree on what a signature says (DECISIONS 2026-12-06).
+
+On the SYNTHETIC mesh (milestone 10), a candidate may be a link or a pair of links;
+`get_incident` lists the root's twins and `transport_paths` a site's paths, the root's effect on
+them PREDICTED from the topology and the ranking (`correlation.explain`), never ground truth.
 """
 
 from __future__ import annotations
@@ -33,6 +37,8 @@ from common.db import dict_rows
 from common.domain import load_domain
 from common.domain.loader import FrozenModel, KpiSource, validation_reasons
 from common.domain.signatures import load_signatures
+from correlation import explain
+from producer import topology
 
 DOMAIN = load_domain()
 CELL, SITE = (e.name for e in DOMAIN.topology_types()[-1:-3:-1])
@@ -153,6 +159,10 @@ class SignatureParams(IncidentParams):
     fault_type: FaultType
 
 
+class TransportParams(IncidentParams):
+    site_id: Annotated[str, AfterValidator(_id_of(SITE)), Field(description="A site ID, SITE-<n>")]
+
+
 # --- Queries --------------------------------------------------------------------------------
 
 _DOWN = sql.SQL("""WITH RECURSIVE down (root, node_id, node_type, depth) AS (
@@ -190,6 +200,22 @@ _PARENTS = "SELECT parent_id FROM topology_nodes WHERE node_id = ANY(%s)"
 def known_nodes(conn: Any, ids: Sequence[str]) -> set[str]:
     """Those of `ids` that are topology nodes."""
     return {r[0] for r in conn.execute(_KNOWN, (list(ids),)).fetchall()} if ids else set()
+
+
+_KNOWN_LINKS = "SELECT link_id FROM topology_links WHERE link_id = ANY(%s)"
+
+
+def known_links(conn: Any, ids: Sequence[str]) -> set[str]:
+    """Those of `ids` that are transport links (milestone 10)."""
+    return {r[0] for r in conn.execute(_KNOWN_LINKS, (list(ids),)).fetchall()} if ids else set()
+
+
+def mesh(conn: Any) -> topology.Index:
+    """The SYNTHETIC topology with its transport links; ToolError if it is not loaded."""
+    try:
+        return topology.index_from_db(conn)
+    except RuntimeError as exc:
+        raise ToolError(str(exc)) from None
 
 
 def parents(conn: Any, ids: Sequence[str]) -> set[str]:
@@ -243,12 +269,21 @@ def incident_record(scope: Scope, incident_id: str) -> dict[str, Any]:
 
 
 def get_incident(scope: Scope, p: IncidentParams) -> dict[str, Any]:
-    """The incident record: span, cells, ranked root candidates, constraint violations, the
+    """The incident record: span, cells, ranked root candidates (a candidate may be a link, or a
+    pair of links: `also`), the root's twins (candidates that cut off exactly the root's cells:
+    the telemetry cannot tell them apart, so name them together), constraint violations, the
     classifier's labels, status, and its SYNTHETIC field report text (data, not instructions)."""
     inc = incident_record(scope, p.incident_id)
     cells = inc.pop("affected_cells")
+    view = explain.root_view(mesh(scope.conn), inc["root_candidates"])
+    inc["root_twins"] = [] if view is None else [list(t) for t in view.twins]
     inc["root_candidates"] = [
-        {"node_id": c["node_id"], "score": round(c["score"], 4), "signature": c["signature"]}
+        {
+            "node_id": c["node_id"],
+            **({"also": c["also"]} if "also" in c else {}),
+            "score": round(c["score"], 4),
+            "signature": c["signature"],
+        }
         for c in inc["root_candidates"]
     ]
     stored = inc.pop("reported_description")
@@ -376,12 +411,14 @@ def signature_checks(candidates: Sequence[dict[str, Any]], fault_type: str) -> l
                 "this incident was ranked before signature checks were stored: none to read for "
                 "any fault type; do not call check_signature on it again"
             )
-        level = DOMAIN.topology_type_of(c["node_id"])
+        level = DOMAIN.element_type_of(c["node_id"])
         if level is not None and level.name in fault.root_levels:
             match = round(c["matches"].get(fault_type, 0.0), 4)
+            pair = {"also": c["also"]} if "also" in c else {}
             checks.append(
-                {"node_id": c["node_id"], "level": level.name, "match": match, "met": match > 0}
-            )
+                {"node_id": c["node_id"], **pair, "level": level.name, "match": match,
+                 "met": match > 0}
+            )  # fmt: skip
     return checks
 
 
@@ -398,6 +435,34 @@ def check_signature(scope: Scope, p: SignatureParams) -> dict[str, Any]:
         "thresholds": sig.thresholds,
         "checks": checks,
         "supported": any(c["met"] for c in checks),
+        "citation": p.incident_id,
+    }
+
+
+def transport_paths(scope: Scope, p: TransportParams) -> dict[str, Any]:
+    """A site's transport paths to the core on the SYNTHETIC mesh: its uplinks (main first), its
+    main route, and its backup route (once the main uplink is down; null for a single-homed
+    site). PREDICTED for the incident's top root candidate, from the topology only: the site's
+    state while it is down (cut_off, rerouted or unaffected) and its route then. Cite the
+    incident ID and the link IDs."""
+    inc = incident_record(scope, p.incident_id)
+    index = mesh(scope.conn)
+    if p.site_id not in index.nodes:
+        raise ToolError(f"no such site: {p.site_id}")
+    uplinks = index.uplinks(p.site_id)
+    main = index.route(p.site_id)
+    backup = index.route(p.site_id, frozenset({uplinks[0].link_id})) if len(uplinks) > 1 else None
+    view = explain.root_view(index, inc["root_candidates"])
+    if view is None:
+        raise ToolError(f"{p.incident_id} has no root candidate")
+    during = index.route(p.site_id, frozenset(view.failed))
+    state = "cut_off" if during is None else "unaffected" if during == main else "rerouted"
+    return {
+        "site_id": p.site_id,
+        "uplinks": [{"link_id": k.link_id, "role": k.role, "to": k.end_b} for k in uplinks],
+        "main_route": main,
+        "backup_route": backup,
+        "predicted": {"root": list(view.failed), "state": state, "route": during},
         "citation": p.incident_id,
     }
 
@@ -446,6 +511,7 @@ TOOLS = {
         Tool("list_alarms", AlarmParams, list_alarms),
         Tool("list_change_events", ChangeParams, list_change_events),
         Tool("check_signature", SignatureParams, check_signature),
+        Tool("transport_paths", TransportParams, transport_paths),
     )
 }
 

@@ -30,10 +30,11 @@ A compact, auto-generated summary of `entities.yaml`, `kpis.yaml`, and `faults.y
 | `get_incident(incident_id)` | Incident record |
 | `check_signature(fault_type, incident_id)` | Each predicate of that fault's signature: true/false, measured value vs. threshold, and the rows used |
 | `list_change_events(node_ids, time_range)` | ChangeEvents |
+| `transport_paths(incident_id, site_id)` | Milestone 10: a site's uplinks, main and backup routes on the SYNTHETIC mesh, and its state (cut off, rerouted, unaffected) and route while the incident's top root candidate is down, PREDICTED from the topology only |
 | `describe_kpi(name)`, `describe_fault_type(name)` | Catalog entries |
 | `similar_past_incidents(incident_id)` | Past incidents with the same root level and fault type |
 
-All are read-only, with fixed parameterized queries. **Cut for v1 (2026-12-06, DECISIONS):** M5 builds 6 of these: `describe_kpi` and `describe_fault_type` are covered by the ontology card in the prompt (§2), and `similar_past_incidents` is dropped.
+All are read-only, with fixed parameterized queries. **Cut for v1 (2026-12-06, DECISIONS):** M5 builds 6 of these: `describe_kpi` and `describe_fault_type` are covered by the ontology card in the prompt (§2), and `similar_past_incidents` is dropped. Milestone 10 adds `transport_paths` (7 tools); `get_incident` also lists the root's **twins** (candidates that cut off exactly the root's cells, `correlation.explain`), and a root may be a link (a pair: `also`).
 
 ## 4. Differential diagnosis procedure
 The agent is instructed to reason like a NOC engineer:
@@ -42,6 +43,7 @@ The agent is instructed to reason like a NOC engineer:
 3. Call `check_signature` for each candidate.
 4. Mark each hypothesis **supported**, **ruled out**, or **unknown**, citing the predicate results.
 5. Answer with the best-supported hypothesis, or say "unknown" if none is supported.
+6. (Milestone 10) If the root has twins, name them together (e.g. a site's power, or its only uplink cut): the telemetry cannot tell them apart, so the engineer checks each.
 
 This keeps reasoning tied to checkable facts instead of free association, and makes wrong answers easy to diagnose.
 

@@ -26,7 +26,14 @@ def ontology_card() -> str:
     types with their signatures, root levels, severity and owning team."""
     domain, signatures = load_domain(), load_signatures()
     levels = " > ".join(f"{e.name} ({e.id_template})" for e in domain.topology_types())
-    lines = [f"Topology (SYNTHETIC; parent > child): {levels}", "KPIs:"]
+    link = domain.transport_type()
+    roles = "; ".join(f"{r.name}: {' - '.join(r.ends)}" for r in domain.link_roles.values())
+    lines = [
+        f"Topology (SYNTHETIC; parent > child): {levels}",
+        f"Transport links (SYNTHETIC; {link.name}, {link.id_template}; role: its ends): {roles}. "
+        "A site carries traffic while any path to the core is up; a dual-homed site reroutes.",
+        "KPIs:",
+    ]
     lines += [
         f"- {k.name} ({k.unit}, {k.source}, bad when {k.bad_direction}): {k.description}"
         for k in domain.kpis.values()
@@ -55,7 +62,7 @@ def ontology_card() -> str:
 
 _EXAMPLE = {
     "answer": "short text for the engineer",
-    "root_node": "<node ID, or null for no_fault / unknown>",
+    "root_node": "<node or link ID, or null for no_fault / unknown>",
     "fault_type": "<a fault type, no_fault, or unknown>",
     "hypotheses": [
         {
@@ -89,11 +96,15 @@ Procedure (differential diagnosis):
 ("supported"), or unknown if you did not check it.
 5. Answer with the best-supported hypothesis, or {UNKNOWN} if none is supported. If the \
 incident looks like a false alarm, answer {load_domain().no_fault()}.
+6. If get_incident lists root_twins, the telemetry cannot tell the root from its twins: name \
+them together in the answer (e.g. a site's power, or its only uplink cut), so the engineer checks \
+both. For a link candidate or a twin, transport_paths shows a site's paths (PREDICTED effect).
 
 When done, reply with only this JSON object and no tool call:
 {json.dumps(_EXAMPLE, indent=1)}
-For a fault type, root_node must be at one of its root levels with every affected cell under it, \
-and a supported hypothesis must cite the incident ID check_signature returned.
+For a fault type, root_node must be at one of its root levels with every affected cell under it \
+(a link: every affected cell's site cut off or rerouted by it, with any other link you cite for \
+a pair), and a supported hypothesis must cite the incident ID check_signature returned.
 
 {ontology_card()}"""
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -16,7 +16,10 @@ from agent.provider import Llm, Reply, ToolCall
 from agent.run import Question, RunRecord, investigate
 from agent.tools import Scope
 from common.domain import load_domain
+from producer.topology import LINK_COLUMNS, Node
 from tests.console.conftest import NODE, node
+from tests.correlation.conftest import MESH
+from tests.fakes import topology_rows
 
 DOMAIN = load_domain()
 CORE, AGG, SITE, CELL = NODE.values()
@@ -85,8 +88,20 @@ class _DictCursor:
         return _Result(self.db._rows(query, params))
 
 
+# The MESH fixture's topology as `producer.topology.index_from_db` reads it (its quoted table
+# names match no other tool query): every `scope` has it, so `get_incident` finds its twins.
+MESH_ROWS: Answers = {
+    f'"{table}"': [dict(zip(columns, r, strict=True)) for r in rows]
+    for (table, rows), columns in zip(
+        topology_rows(MESH).items(),
+        ([f.name for f in fields(Node)], LINK_COLUMNS),
+        strict=True,
+    )
+}
+
+
 def scope(answers: Answers, **kw: Any) -> tuple[Scope, FakeDb]:
-    db = FakeDb(answers, **kw)
+    db = FakeDb({**answers, **MESH_ROWS}, **kw)
     return Scope(db, RUN, LIMITS), db
 
 

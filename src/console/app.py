@@ -3,10 +3,12 @@
     streamlit run src/console/app.py      # in the console image: make console
 
 A logged-in operator (`console.auth`) reviews a replay run's incidents: labels and confidence,
-constraint violations, the ranked root candidates with their signature checks, the cells'
-evidence against the seasonal baseline, the SYNTHETIC field report (shown as text, never
-rendered or followed), and the ops agent's latest draft with its trace (milestone 5; asked for by
-the operator, shown as a draft: it never changes labels, the root or the status, guardrail A5).
+constraint violations, the ranked root candidates with their signature checks, the root's twins
+and the sites it would cut off or reroute on the SYNTHETIC mesh (PREDICTED from the topology and
+the ranking, `correlation.explain`; milestone 10), the cells' evidence against the seasonal
+baseline, the SYNTHETIC field report (shown as text, never rendered or followed), and the ops
+agent's latest draft with its trace (milestone 5; asked for by the operator, shown as a draft: it
+never changes labels, the root or the status, guardrail A5).
 The only writes are the `lifecycle.yaml` actions, through `console.actions.act` in the operator's
 name, and a finished agent run, inserted by `agent.service` as the insert-only `agent_writer`.
 
@@ -32,6 +34,8 @@ from agent.run import Question
 from common.db import DbSettings, Role
 from common.domain import load_domain
 from console import actions, auth, queries
+from correlation import explain
+from producer import topology
 from streaming import features
 
 log = logging.getLogger("console.app")
@@ -121,15 +125,64 @@ def _labels(inc: dict[str, Any]) -> None:
         st.json(inc["human_correction"])
 
 
-def _candidates(inc: dict[str, Any]) -> None:
+@st.cache_resource(ttl=SPEC_TTL)
+def _mesh(_conn: Any) -> topology.Index | str:
+    """The SYNTHETIC topology with its links, or why it cannot be read (kept `SPEC_TTL`)."""
+    try:
+        return topology.index_from_db(_conn)
+    except (RuntimeError, psycopg.Error) as exc:
+        log.warning("topology unavailable: %s", exc)
+        return str(exc)
+
+
+def _named(failed: tuple[str, ...], candidates: list[dict[str, Any]]) -> str:
+    """`failed` (a node, a link or a pair) with its candidate's best-matching signature."""
+    signature = next((c["signature"] for c in candidates if explain.failed(c) == failed), None)
+    return " + ".join(failed) + (f" ({signature})" if signature else "")
+
+
+def twins_text(view: explain.RootView, candidates: list[dict[str, Any]]) -> str | None:
+    """One line naming the root and its twins together, so the engineer checks each; None if it
+    has none."""
+    if not view.twins:
+        return None
+    names = ", or ".join(_named(f, candidates) for f in (view.failed, *view.twins))
+    return f"{names}: the telemetry cannot tell which (same cells cut off); check each."
+
+
+def _transport(view: explain.RootView | str | None, inc: dict[str, Any]) -> None:
+    st.subheader("Root on the transport mesh (PREDICTED)")
+    if isinstance(view, str):
+        st.info(f"Transport view unavailable: {view}")
+        return
+    if view is None:
+        st.write("No root candidate.")
+        return
+    st.caption(
+        "Predicted from the SYNTHETIC topology and the correlator's top candidate, never from "
+        "the injected faults: which sites it would cut off or put on another route."
+    )
+    if text := twins_text(view, inc["root_candidates"]):
+        st.warning(f"Twins: {text}")
+    st.write(f"Cut off: {', '.join(view.cut_off) or 'none'}")
+    st.write(f"Rerouted: {', '.join(view.rerouted) or 'none'}")
+
+
+def _candidates(inc: dict[str, Any], view: explain.RootView | str | None) -> None:
     st.subheader("Root candidates")
-    st.caption("Ranked by the correlator; `matches`: each signature check, 0 to 1.")
+    st.caption(
+        "Ranked by the correlator; `matches`: each signature check, 0 to 1; `twin`: cuts off "
+        "the same cells as #1."
+    )
+    twins = set() if not isinstance(view, explain.RootView) else set(view.twins)
     st.dataframe(
         [
             {
                 "rank": n,
                 "node": c["node_id"],
-                "level": getattr(load_domain().topology_type_of(c["node_id"]), "name", None),
+                "also": c.get("also"),  # a compound cut's second link
+                "level": getattr(load_domain().element_type_of(c["node_id"]), "name", None),
+                "twin": explain.failed(c) in twins,
                 "score": c["score"],
                 "signature": c["signature"],
                 # Incidents written before milestone 4 step 6 stored no matches.
@@ -350,7 +403,10 @@ def _detail(conn: Any, incident_id: str, operator: str) -> None:
     )
     _labels(inc)
     _actions(conn, inc, operator)
-    _candidates(inc)
+    index = _mesh(conn)
+    view = index if isinstance(index, str) else explain.root_view(index, inc["root_candidates"])
+    _candidates(inc, view)
+    _transport(view, inc)
     _evidence(conn, inc)
     st.subheader("Alarms")
     st.dataframe(queries.alarms(conn, incident_id), hide_index=True)

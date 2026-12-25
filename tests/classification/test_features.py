@@ -14,7 +14,17 @@ from common.changes import ChangeEvent
 from common.reports import ATTACH_MARGIN, FieldReport
 from common.telemetry import INTERVAL
 from correlation.rank import evidence_lookback
-from tests.correlation.conftest import Override, alarm, alarms, correlated, each, inputs, t
+from tests.correlation.conftest import (
+    Override,
+    alarm,
+    alarms,
+    correlated,
+    correlated_on_mesh,
+    each,
+    inputs,
+    mesh_inputs,
+    t,
+)
 
 TWO_CELLS = ["CELL-1-1", "CELL-1-2"]
 FALLING: Override = {(c, i): {"traffic_ratio": 0.9 - 0.1 * i} for c in TWO_CELLS for i in range(5)}
@@ -31,6 +41,7 @@ CASES: dict[str, tuple[Any, Override, tuple[ChangeEvent, ...], dict[str, float]]
             "n_alarms": 3,
             "n_cells": 1,
             "n_sites": 1,
+            "n_aggregation_nodes": 1,
             "duration_intervals": 3,
             "min_traffic_ratio": 0.01,
             "median_traffic_ratio": 0.01,
@@ -49,6 +60,7 @@ CASES: dict[str, tuple[Any, Override, tuple[ChangeEvent, ...], dict[str, float]]
             "n_alarms": 4,
             "n_cells": 2,
             "n_sites": 1,
+            "n_aggregation_nodes": 1,
             "duration_intervals": 2,
             "max_load_ratio": 0.5,
             "max_load_vs_baseline": 1.0,
@@ -65,6 +77,7 @@ CASES: dict[str, tuple[Any, Override, tuple[ChangeEvent, ...], dict[str, float]]
             "n_alarms": 6,
             "n_cells": 3,
             "n_sites": 2,
+            "n_aggregation_nodes": 1,
             "duration_intervals": 2,
             "min_traffic_ratio": 0.0,
             "median_traffic_ratio": 0.0,
@@ -83,6 +96,7 @@ CASES: dict[str, tuple[Any, Override, tuple[ChangeEvent, ...], dict[str, float]]
             "n_alarms": 3,
             "n_cells": 1,
             "n_sites": 1,
+            "n_aggregation_nodes": 1,
             "duration_intervals": 3,
             "min_traffic_ratio": 1.3,
             "median_traffic_ratio": 1.3,
@@ -102,6 +116,7 @@ CASES: dict[str, tuple[Any, Override, tuple[ChangeEvent, ...], dict[str, float]]
             "n_alarms": 10,
             "n_cells": 2,
             "n_sites": 1,
+            "n_aggregation_nodes": 1,
             "duration_intervals": 5,
             "min_traffic_ratio": 0.5,
             "median_traffic_ratio": 0.7,
@@ -121,11 +136,40 @@ def expected_row(nonzero: dict[str, float]) -> dict[str, Any]:
     return {**row, "minutes_since_change": None, **nonzero}
 
 
-@pytest.mark.parametrize("fault_type", sorted(CASES))
+ALL_CELLS = ["CELL-1-1", "CELL-1-2", "CELL-2-1", "CELL-3-1"]
+# On the MESH fixture (milestone 10): both core uplinks cut, every site isolated; the root is the
+# pair of links, and the incident spans both aggregation nodes.
+MESH_CASES: dict[str, tuple[Any, Override, tuple[ChangeEvent, ...], dict[str, float]]] = {
+    "link_cut": (
+        alarms(ALL_CELLS, (0, 1)),
+        each(ALL_CELLS, (0, 1), traffic_ratio=0.0),
+        (),
+        {
+            "n_alarms": 8,
+            "n_cells": 4,
+            "n_sites": 3,
+            "n_aggregation_nodes": 2,
+            "duration_intervals": 2,
+            "max_load_ratio": 0.5,
+            "max_load_vs_baseline": 1.0,
+            "onset_traffic_drop": 1.0,
+            "root_is_Link": 1.0,
+            "match_backhaul": 1.0,
+            "match_link_cut": 1.0,
+        },
+    ),
+}
+
+
+@pytest.mark.parametrize("fault_type", sorted(CASES) + sorted(MESH_CASES))
 def test_each_fault_type_gives_its_expected_row(fault_type: str) -> None:
-    storm, overrides, changes, nonzero = CASES[fault_type]
-    c = correlated(storm, overrides, changes)
-    row = features.incident_features(c, inputs(overrides, changes), [])
+    on_mesh = fault_type in MESH_CASES
+    storm, overrides, changes, nonzero = {**CASES, **MESH_CASES}[fault_type]
+    if on_mesh:
+        c, case_inputs = correlated_on_mesh(storm, overrides), mesh_inputs(overrides)
+    else:
+        c, case_inputs = correlated(storm, overrides, changes), inputs(overrides, changes)
+    row = features.incident_features(c, case_inputs, [])
     assert row.pop(col.KEY) == c.incident.incident_id
     assert row.pop(col.REPORT_TEXT) == ""
     assert row.pop(col.CHANGE_SEEN) is bool(changes)  # only the config_push case logs one
@@ -140,9 +184,7 @@ def test_each_fault_type_gives_its_expected_row(fault_type: str) -> None:
 
 def test_every_real_fault_type_has_a_case_and_a_match_column() -> None:
     matches = {c.removeprefix("match_") for c in col.columns() if c.startswith("match_")}
-    # link_cut (milestone 10) has no case until Step 7, which adds the classifier's mesh
-    # features: this tree fixture has no links, so no candidate is one
-    assert matches == {*CASES, "link_cut"}
+    assert matches == {*CASES, *MESH_CASES}
 
 
 def test_reports_attach_by_site_and_time_in_order() -> None:
