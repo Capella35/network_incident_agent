@@ -1,5 +1,5 @@
-"""Change events and field reports into the running Postgres as `pipeline_writer` (rolled
-back)."""
+"""Change events, field reports and power events into the running Postgres as
+`pipeline_writer` (rolled back)."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import pytest
 
 from common.changes import ChangeEvent
 from common.db import Role
+from common.power import PowerEvent
 from common.reports import FieldReport
 from producer import injector as inj
 from producer import reports
@@ -54,3 +55,21 @@ def test_field_reports_upsert_per_run_and_the_console_can_read_them(
     assert rows == [("RPT-1", "SITE-1", "first"), ("RPT-2", "SITE-2", "x")]
     with settings_for(Role.READONLY).connect() as conn:  # the console's pages (M4 Step 9)
         conn.execute("SELECT count(*) FROM field_reports")
+
+
+def test_power_events_upsert_per_run_and_readonly_can_read_them(
+    writer_conn: psycopg.Connection[Any],
+) -> None:
+    run = unique("it-power")
+    t = datetime(2013, 12, 2, 9, 0, tzinfo=UTC)
+    events = [PowerEvent("PWR-1", "SITE-1", t), PowerEvent("PWR-2", "SITE-2", t)]
+    with writer_conn.transaction(force_rollback=True):
+        inj.write_power_events(writer_conn, run, events)
+        inj.write_power_events(writer_conn, run, events)  # re-run: upsert, no duplicates
+        rows = writer_conn.execute(
+            "SELECT event_id, site_id FROM power_events WHERE replay_run_id = %s ORDER BY 1",
+            (run,),
+        ).fetchall()
+    assert rows == [("PWR-1", "SITE-1"), ("PWR-2", "SITE-2")]
+    with settings_for(Role.READONLY).connect() as conn:  # the correlator and agent read them
+        conn.execute("SELECT count(*) FROM power_events")

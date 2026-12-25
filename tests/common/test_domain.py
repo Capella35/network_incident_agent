@@ -26,6 +26,7 @@ def test_project_domain_loads() -> None:
         ("Incident", "INC-123e4567-e89b-12d3-a456-426614174000", "INC-123"),
         ("ChangeEvent", "CHG-3", "CHG-x"),
         ("Link", "LNK-4", "LINK-4"),
+        ("PowerEvent", "PWR-2", "PWR-"),
     ],
 )
 def test_id_patterns(entity: str, good: str, bad: str) -> None:

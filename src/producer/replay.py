@@ -39,6 +39,7 @@ from pydantic import ValidationError
 from common import kafka, splits, telemetry
 from common.changes import ChangeEvent
 from common.db import DbConfigError, DbSettings, Role
+from common.power import PowerEvent
 from common.reports import FieldReport
 from common.telemetry import TelemetryMessage
 from producer import data_prep, injector, kpi_model, reports, topology
@@ -289,6 +290,7 @@ class Telemetry:
     change_events: tuple[ChangeEvent, ...] = ()
     field_reports: tuple[FieldReport, ...] = ()
     schedule_fingerprint: str | None = None
+    power_events: tuple[PowerEvent, ...] = ()  # milestone 11
 
 
 def telemetry_for(
@@ -332,10 +334,11 @@ def telemetry_for(
         injection.change_events,
         injection.field_reports,
         injection.fingerprint or None,
+        injection.power_events,
     )
 
 
-# Where a run's operational data goes (Postgres): its change events and field reports.
+# Where a run's operational data goes (Postgres): change events, field reports, power events.
 OperationalLogger = Callable[[str, Telemetry], None]
 
 
@@ -344,7 +347,7 @@ class ReplayOptions:
     replay_run_id: str | None = None  # default: a new UUID
     final_eval: bool = False  # allow test-week days (Rule 7)
     inject: bool = False  # inject the days' split's SYNTHETIC fault schedule
-    log_operational: OperationalLogger | None = None  # change events + field reports (Postgres)
+    log_operational: OperationalLogger | None = None  # its operational data (Postgres)
 
 
 DEFAULT_OPTIONS = ReplayOptions()
@@ -366,11 +369,12 @@ def run(
         replay_run_id=options.replay_run_id or str(uuid.uuid4()),
         schedule_fingerprint=data.schedule_fingerprint,
     )
-    if (data.change_events or data.field_reports) and options.log_operational is not None:
+    operational = data.change_events or data.field_reports or data.power_events
+    if operational and options.log_operational is not None:
         options.log_operational(summary.replay_run_id, data)
     log.info(
         "replay %s: %s -> %s, %d rows, %d unknown-square rows, %d SYNTHETIC faults, "
-        "%d change events, %d field reports, schedule %s",
+        "%d change events, %d field reports, %d power events, schedule %s",
         summary.replay_run_id,
         days[0],
         days[-1],
@@ -379,6 +383,7 @@ def run(
         data.n_faults,
         len(data.change_events),
         len(data.field_reports),
+        len(data.power_events),
         (data.schedule_fingerprint or "-")[:12],
     )
     items = itertools.chain(data.rejects, to_messages(data.rows, summary.replay_run_id))
@@ -386,10 +391,11 @@ def run(
 
 
 def postgres_operational_logger(run_id: str, data: Telemetry) -> None:
-    """Both kinds in one transaction: a run's operational data is stored whole or not at all."""
+    """Every kind in one transaction: a run's operational data is stored whole or not at all."""
     with DbSettings.from_env(Role.PIPELINE_WRITER).connect() as conn, conn.transaction():
         injector.write_change_events(conn, run_id, data.change_events)
         reports.write_field_reports(conn, run_id, data.field_reports)
+        injector.write_power_events(conn, run_id, data.power_events)
 
 
 def main(argv: list[str] | None = None) -> int:
