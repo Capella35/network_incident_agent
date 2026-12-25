@@ -15,7 +15,7 @@ from tests.fakes import FakeDbSettings
 
 SITE = {"node_id": "SITE-1", "score": 3.0, "signature": "site_power"}
 AGG = {"node_id": "AGG-1", "score": 2.0, "signature": None}
-LABEL = Label("site_power", "major", "field_ops", 0.875, (), "classifier/4")
+LABEL = Label("site_power", "major", "field_ops", 0.875, (), "classifier/4", "classifier")
 A = cc.Incident(("ALM-1", "ALM-2"), (SITE, AGG), (), "power gone at the site", LABEL)
 
 
@@ -100,10 +100,10 @@ class FakeConn:
 
 def test_streamed_alarm_ids_are_sorted_whatever_order_the_database_gives() -> None:
     row = ("INC-a", ["ALM-2", "ALM-1"], [SITE, AGG], [], A.reported_description)
-    labels = ("site_power", "major", "field_ops", 0.875, [], "classifier/4")
+    labels = ("site_power", "major", "field_ops", 0.875, [], "classifier/4", "classifier")
     conn = FakeConn((*row, *labels))
     assert cc.streamed_incidents(conn, "run-1", "v") == {"INC-a": A}  # type: ignore[arg-type]
-    unlabeled = FakeConn((*row, *(None,) * 4, [], None))
+    unlabeled = FakeConn((*row, *(None,) * 4, [], None, None))
     got = cc.streamed_incidents(unlabeled, "run-1", "v")  # type: ignore[arg-type]
     assert got == {"INC-a": replace(A, label=None)}
 

@@ -43,7 +43,7 @@ WHITELIST = {
     "get_incident": {
         "incident_id", "opened_at", "updated_at", "settled", "root_node_id", "root_node_level",
         "root_candidates", "constraint_violations", "fault_category", "severity",
-        "owning_team", "classifier_confidence", "label_violations", "status",
+        "owning_team", "classifier_confidence", "label_violations", "label_source", "status",
         "field_report_synthetic", "alarms", "affected_cells", "total", "truncated",
         "root_twins",
     },

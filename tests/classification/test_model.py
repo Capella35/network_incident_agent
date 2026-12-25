@@ -109,3 +109,27 @@ def test_a_change_without_a_clean_decline_still_meets_the_config_push_constraint
     noisy = row("I", **{col.ROOT_LEVEL: "Site", col.CHANGE_SEEN: 1.0})
     out = model.label_rows(frame([noisy]), ["config_push"], [None])
     assert out[col.VIOLATIONS].to_list() == [[]]
+
+
+def test_a_label_breaking_a_constraint_falls_back_to_the_signature_label() -> None:
+    rows = frame([row("ok", "backhaul"), row("broken", "site_power"), row("none")])
+    classified = model.label_rows(rows, ["backhaul", "config_push", "cell_outage"], [0.9] * 3)
+    out = model.constraint_fallback(classified, model.signature_baseline(rows))
+    assert out.schema == model.LABELED
+    assert out[col.CATEGORY].to_list() == ["backhaul", "site_power", "cell_outage"]
+    assert out[col.LABEL_SOURCE].to_list() == [
+        col.FROM_CLASSIFIER,
+        col.FROM_SIGNATURE,  # config_push with no change event seen
+        col.FROM_CLASSIFIER,
+    ]
+    assert out[col.CONFIDENCE].to_list() == [0.9, None, 0.9]  # the baseline has none
+    assert out[col.VIOLATIONS].to_list() == [[], [], []]
+
+
+def test_the_fallback_needs_the_same_incidents_in_the_same_order() -> None:
+    rows = frame([row("a", "backhaul"), row("b", "backhaul")])
+    baseline = model.signature_baseline(rows)
+    with pytest.raises(ValueError, match="same incidents"):
+        model.constraint_fallback(baseline.reverse(), baseline)
+    empty = model.signature_baseline(frame([]))
+    assert model.constraint_fallback(empty, empty).schema == model.LABELED

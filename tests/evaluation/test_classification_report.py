@@ -58,6 +58,26 @@ def _scored(wrong: list[str]) -> cr.Scored:
     return cr.Scored.of(labeled_incidents(["backhaul", "backhaul"]), labeler_output(wrong))
 
 
+def test_the_fallback_table_sets_both_labelers_side_by_side() -> None:
+    truth = labeled_incidents(["site_power", "site_power"])
+    classified = labeler_output(["config_push", "site_power"], [["no change event"], []])
+    fallback = classified.with_columns(
+        pl.Series(col.CATEGORY, ["site_power", "site_power"]),
+        pl.Series(col.VIOLATIONS, [[], []]),
+        pl.Series(col.LABEL_SOURCE, [col.FROM_SIGNATURE, col.FROM_CLASSIFIER]),
+    )
+    lines = cr.fallback_table(cr.Scored.of(truth, classified), cr.Scored.of(truth, fallback))
+    assert "| site_power | 1/2 (50.0%) | 0/2 (0.0%) |" in lines
+    assert lines[-1].startswith("Fell back to the signature label: 1 of 2 incidents")
+
+
+def test_the_report_leaves_the_fallback_out_when_not_given() -> None:
+    truth = labeled_incidents(["site_power"])
+    scored = cr.Scored.of(truth, labeler_output(["site_power"]))
+    assert "B-variant" not in cr.render(scored, scored, truth, {})
+    assert col.LABEL_SOURCE not in cr.incidents_csv(truth, scored, scored)
+
+
 def test_counts_must_equal_the_gates() -> None:
     gated = SimpleNamespace(
         version="1", tags={classify.MISLABELS: "0", classify.BASELINE_MISLABELS: "1"}
@@ -98,7 +118,10 @@ def test_a_run_logs_the_report_from_the_registered_champion(champion: None) -> N
     assert "## Confusion matrix: classifier" in md
     lines = mlflow.artifacts.load_text(f"runs:/{run.info.run_id}/incidents.csv").splitlines()
     header = [col.KEY, labels.LABEL, col.CATEGORY, col.CONFIDENCE, col.VIOLATIONS]
-    assert lines[0] == ",".join([*header, "baseline_category"])
+    assert lines[0] == ",".join(
+        [*header, "baseline_category", "fallback_category", col.LABEL_SOURCE]
+    )
+    assert "## Milestone 11 B-variant: the constraint fallback (the stored label)" in md
     assert len(lines) == 1 + len(TRAIN_TYPES) + 1
 
 
