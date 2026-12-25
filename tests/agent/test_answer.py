@@ -26,6 +26,8 @@ from tests.agent.conftest import (
     world,
 )
 
+GASP = DOMAIN.entity("PowerEvent").make_id(n=3)
+
 
 def checked(fault: str, supported: bool, incident: str = INCIDENT) -> Observation:
     result = {"fault_type": fault, "supported": supported, "citation": incident}
@@ -84,10 +86,22 @@ def test_a_fabricated_citation_is_caught() -> None:
             "outside the incident's window",
         ),
         (
+            GASP,
+            "FROM power_events",
+            [{"event_id": GASP, "sent_at": at(-600)}],
+            "outside the incident's window",
+        ),
+        (
+            GASP,
+            "FROM power_events",
+            [],
+            "no such power event in this run",
+        ),
+        (
             "INC-not-an-id",
             None,
             None,
-            "not an incident, alarm, change event, topology node or link ID",
+            "not an incident, alarm, change event, power event, topology node or link ID",
         ),
         (
             CELL_2,
@@ -103,6 +117,11 @@ def test_citations_must_exist_and_fit_the_time_range(
     db = {} if rows_key is None else {rows_key: rows}
     found = problems(answer(citations=[INCIDENT, cited]), **db)
     assert any(cited in p and reason in p for p in found), found
+
+
+def test_a_power_event_in_the_window_can_be_cited() -> None:
+    sent = {"FROM power_events": [{"event_id": GASP, "sent_at": at(-5)}]}
+    assert not [p for p in problems(answer(citations=[INCIDENT, GASP]), **sent) if GASP in p]
 
 
 def test_another_incident_cannot_be_cited() -> None:

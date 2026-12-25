@@ -75,6 +75,21 @@ def audit(conn: Any, incident_id: str) -> list[dict[str, Any]]:
     )
 
 
+_POWER = (
+    "SELECT event_id, site_id, sent_at, description FROM power_events "
+    "WHERE replay_run_id = %s AND sent_at BETWEEN %s AND %s AND site_id IN "
+    "(SELECT parent_id FROM topology_nodes WHERE node_id = ANY(%s)) ORDER BY sent_at, event_id"
+)
+
+
+def power_events(conn: Any, inc: dict[str, Any]) -> list[dict[str, Any]]:
+    """The SYNTHETIC dying gasps (milestone 11) of the incident's sites over the evidence
+    chart's range (`evidence_frame`), in time order."""
+    start = inc["opened_at"] - evidence_lookback()
+    end = inc["updated_at"] + EVIDENCE_AFTER
+    return dict_rows(conn, _POWER, (inc["replay_run_id"], start, end, inc["affected_cells"]))
+
+
 def evidence_frame(conn: Any, inc: dict[str, Any], spec: features.Spec) -> pl.DataFrame:
     """The incident's own cells against the seasonal baseline (`correlation.evidence.frame`,
     the measure the root ranking uses; the ranking also reads the other cells under the

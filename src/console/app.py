@@ -218,6 +218,19 @@ def _evidence(conn: Any, inc: dict[str, Any]) -> None:
         st.line_chart(chart)
 
 
+def _power(conn: Any, inc: dict[str, Any]) -> None:
+    st.subheader("Power events (SYNTHETIC)")
+    rows = queries.power_events(conn, inc)
+    if not rows:
+        st.write("No dying gasp from this incident's sites over the evidence range.")
+        return
+    st.caption(
+        "A dying gasp is a site's last message as its power fails; a site whose uplinks are cut "
+        "stays powered and sends none. Some gasps are lost, some are false."
+    )
+    st.dataframe(rows, hide_index=True)
+
+
 def _report(inc: dict[str, Any]) -> None:
     st.subheader("Field report (SYNTHETIC)")
     if inc["reported_description"] is None:
@@ -418,6 +431,7 @@ def _detail(conn: Any, incident_id: str, operator: str) -> None:
     _evidence(conn, inc)
     st.subheader("Alarms")
     st.dataframe(queries.alarms(conn, incident_id), hide_index=True)
+    _power(conn, inc)
     _report(inc)
     _draft(conn, inc, operator)
     st.subheader("Audit trail")

@@ -11,7 +11,8 @@ shown as verified, from the database (as `readonly`) and this run's own tool res
   cut), cuts off or reroutes every affected cell's site on the SYNTHETIC mesh; a fault needing a
   change event cites one on an affected site by the onset (`specs/01-domain-model.md` §4);
 - every cited ID exists in the run and fits the incident's time range: alarms inside its span,
-  change events from `max_span` before its onset to its end (A4).
+  change events and (milestone 11) power events from `max_span` before its onset to its end
+  (A4).
 An empty list means verified.
 """
 
@@ -31,7 +32,9 @@ from agent.prompt import UNKNOWN, Status
 from agent.tools import DOMAIN, Observation, Scope
 from common.domain.loader import FrozenModel, validation_reasons
 
-_ALARM, _CHANGE, _INCIDENT = (DOMAIN.entity(n) for n in ("Alarm", "ChangeEvent", "Incident"))
+_ALARM, _CHANGE, _INCIDENT, _POWER = (
+    DOMAIN.entity(n) for n in ("Alarm", "ChangeEvent", "Incident", "PowerEvent")
+)
 
 
 class Check(FrozenModel):
@@ -181,19 +184,23 @@ def _change_before(answer: Answer, scope: Scope, inc: dict[str, Any]) -> bool:
 _ALARMS = (
     "SELECT alarm_id, interval_start FROM alarms WHERE replay_run_id = %s AND alarm_id = ANY(%s)"
 )
+_POWER_EVENTS = (
+    "SELECT event_id, sent_at FROM power_events WHERE replay_run_id = %s AND event_id = ANY(%s)"
+)
 
 
 @dataclass(frozen=True)
 class _Known:
     """What the cited IDs are checked against: the investigated incident and its window, and
-    which cited alarms, change events and nodes exist (with their times)."""
+    which cited alarms, change events, power events and nodes exist (with their times)."""
 
     incident_id: str
     alarms: dict[str, datetime]
     changes: dict[str, datetime]
+    power: dict[str, datetime]
     nodes: set[str]
     links: set[str]
-    earliest: datetime  # a change event may precede the onset by `max_span`
+    earliest: datetime  # a change or power event may precede the onset by `max_span`
     opened: datetime
     updated: datetime
 
@@ -202,14 +209,17 @@ class _Known:
             return None if cited == self.incident_id else "not the investigated incident"
         if _ALARM.matches(cited):
             return _within(self.alarms.get(cited), self.opened, self.updated, "alarm", "span")
-        if _CHANGE.matches(cited):
-            at = self.changes.get(cited)
-            return _within(at, self.earliest, self.updated, "change event", "window")
+        for entity, known, what in (
+            (_CHANGE, self.changes, "change event"),
+            (_POWER, self.power, "power event"),
+        ):
+            if entity.matches(cited):
+                return _within(known.get(cited), self.earliest, self.updated, what, "window")
         if DOMAIN.topology_type_of(cited):
             return None if cited in self.nodes else "no such topology node"
         if DOMAIN.transport_type().matches(cited):
             return None if cited in self.links else "no such transport link"
-        return "not an incident, alarm, change event, topology node or link ID"
+        return "not an incident, alarm, change event, power event, topology node or link ID"
 
 
 def _within(
@@ -228,12 +238,14 @@ def _citations(answer: Answer, scope: Scope, inc: dict[str, Any], incident_id: s
 
     alarms = [i for i in cited if _ALARM.matches(i)]
     changes = [i for i in cited if _CHANGE.matches(i)]
+    power = [i for i in cited if _POWER.matches(i)]
     nodes = [i for i in cited if DOMAIN.topology_type_of(i)]
     links = [i for i in cited if DOMAIN.transport_type().matches(i)]
     known = _Known(
         incident_id=incident_id,
         alarms=dict(rows(_ALARMS, alarms, scope.run)),
         changes={c: at for c, _, at in rows(_CHANGES, changes, scope.run)},
+        power=dict(rows(_POWER_EVENTS, power, scope.run)),
         nodes=tools.known_nodes(scope.conn, nodes),
         links=tools.known_links(scope.conn, links),
         earliest=inc["opened_at"] - scope.limits.max_span,

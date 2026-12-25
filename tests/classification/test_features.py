@@ -11,16 +11,20 @@ import pytest
 from classification import columns as col
 from classification import features
 from common.changes import ChangeEvent
+from common.power import PowerEvent
 from common.reports import ATTACH_MARGIN, FieldReport
 from common.telemetry import INTERVAL
-from correlation.rank import evidence_lookback
+from correlation.rank import Inputs, evidence_lookback
 from tests.correlation.conftest import (
+    INDEX,
+    SETTINGS,
     Override,
     alarm,
     alarms,
     correlated,
     correlated_on_mesh,
     each,
+    evidence,
     inputs,
     mesh_inputs,
     t,
@@ -124,6 +128,7 @@ CASES: dict[str, tuple[Any, Override, tuple[ChangeEvent, ...], dict[str, float]]
             "max_load_vs_baseline": 1.0,
             "onset_traffic_drop": 0.1,
             "minutes_since_change": 10.0,
+            "change_seen": 1.0,
             "root_is_Site": 1.0,
             "match_config_push": 1.0,
         },
@@ -172,7 +177,6 @@ def test_each_fault_type_gives_its_expected_row(fault_type: str) -> None:
     row = features.incident_features(c, case_inputs, [])
     assert row.pop(col.KEY) == c.incident.incident_id
     assert row.pop(col.REPORT_TEXT) == ""
-    assert row.pop(col.CHANGE_SEEN) is bool(changes)  # only the config_push case logs one
     root = c.ranking.root
     assert (row.pop(col.ROOT_LEVEL), row.pop(col.ROOT_SIGNATURE)) == (
         root.level,
@@ -222,7 +226,7 @@ def test_a_harmless_change_before_a_sudden_fault_is_not_counted() -> None:
         correlated(storm, overrides, decoy), inputs(overrides, decoy), []
     )
     assert row["minutes_since_change"] is None
-    assert row[col.CHANGE_SEEN]  # but it is a change event on the site, for the constraint
+    assert row[col.CHANGE_SEEN] == 1.0  # but it is a change event on the site, for the constraint
 
 
 def test_a_change_counts_only_within_the_evidence_lookback() -> None:
@@ -234,6 +238,28 @@ def test_a_change_counts_only_within_the_evidence_lookback() -> None:
             correlated(storm, overrides, change), inputs(overrides, change), []
         )
         assert row["minutes_since_change"] == minutes
+
+
+def test_gasp_seen_needs_a_gasp_as_a_site_of_the_incident_lost_service() -> None:
+    storm, overrides, _, _ = CASES["site_power"]  # SITE-1 loses service at t(0)
+    cases = [
+        ((), 0.0),
+        ((PowerEvent("PWR-1", "SITE-1", t(0)),), 1.0),
+        ((PowerEvent("PWR-1", "SITE-1", t(-3)),), 0.0),  # hours before: another event
+        ((PowerEvent("PWR-1", "SITE-2", t(0)),), 0.0),  # another site
+    ]
+    for power, seen in cases:
+        with_power = Inputs(INDEX, evidence(overrides), (), SETTINGS, power)
+        c = correlated(storm, overrides)
+        assert features.incident_features(c, with_power, [])[col.GASP_SEEN] == seen
+
+
+def test_a_site_that_only_degraded_has_no_gasp_seen() -> None:
+    storm, overrides, changes, _ = CASES["config_push"]
+    gasp = (PowerEvent("PWR-1", "SITE-1", t(0)),)
+    with_power = Inputs(INDEX, evidence(overrides), changes, SETTINGS, gasp)
+    row = features.incident_features(correlated(storm, overrides, changes), with_power, [])
+    assert row[col.GASP_SEEN] == 0.0
 
 
 def test_statistics_are_null_without_evidence() -> None:
@@ -249,11 +275,6 @@ def test_frame_has_one_typed_row_per_incident() -> None:
     c = correlated(storm, overrides, changes)
     out = features.frame([c, c], inputs(overrides), [])
     assert out.schema == col.schema()
-    assert out.columns[-4:] == [
-        col.REPORT_TEXT,
-        col.ROOT_LEVEL,
-        col.ROOT_SIGNATURE,
-        col.CHANGE_SEEN,
-    ]
+    assert out.columns[-3:] == [col.REPORT_TEXT, col.ROOT_LEVEL, col.ROOT_SIGNATURE]
     assert out.height == 2
     assert features.frame([], inputs({}), []).columns == out.columns

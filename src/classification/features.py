@@ -24,12 +24,16 @@ when it ranks an incident, so streamed and offline features agree. Columns (name
   degradation-after-change signature accepts (a decline follows it, within the evidence
   lookback, at or before the first alarm: `rank.changes_with_decline`); null if none. A harmless
   change (the injector's decoys) does not count, however close (DECISIONS.md 2026-11-30);
+- `change_seen` (milestone 11, D-lite): 1.0 if any change on the incident's sites within the
+  evidence lookback, at or before its first alarm, followed by a decline or not (what the
+  `config_push` constraint asks for; also read by the constraint check), else 0.0;
+- `gasp_seen` (milestone 11, A): 1.0 if a site of the incident sent a SYNTHETIC dying gasp as
+  it lost service (`rank.gasp_at_outage`), else 0.0;
 - `n_reports`, `report_text`: the field reports attached by place and time
   (`common.reports.reports_for`), texts joined in time order; TF-IDF is fitted in training.
 Not features, kept for the label's constraint check and the signature-only baseline (step 4):
 `root_level` and `root_signature`, the top candidate's level and best-matching signature (null
-if none matches), and `change_seen`: any change on the incident's sites within the evidence
-lookback, at or before its first alarm.
+if none matches).
 Statistics leave out data-gap rows (null traffic ratio), and are null when none is left.
 """
 
@@ -42,6 +46,7 @@ import polars as pl
 
 from classification.columns import (
     CHANGE_SEEN,
+    GASP_SEEN,
     KEY,
     MINUTES_SINCE_CHANGE,
     N_REPORTS,
@@ -61,6 +66,7 @@ from correlation.rank import (
     Inputs,
     changes_with_decline,
     evidence_window,
+    gasp_at_outage,
     onset_lookback,
 )
 
@@ -68,8 +74,8 @@ from correlation.rank import (
 # compared (`models.classify`). 2 (2026-11-30): `minutes_since_change` counts only a change
 # followed by a decline; the onset shape keeps its span (`rank.onset_lookback`) while the
 # evidence lookback grew. 3 (2026-12-24, milestone 10): `n_aggregation_nodes` and
-# `root_is_Link` added.
-REVISION = 3
+# `root_is_Link` added. 4 (2026-12-25, milestone 11): `change_seen` and `gasp_seen` are features.
+REVISION = 4
 
 
 def incident_features(
@@ -90,7 +96,8 @@ def incident_features(
         "duration_intervals": (incident.updated_at - incident.opened_at) // INTERVAL + 1,
         **_kpi_deltas(c, inputs, window),
         MINUTES_SINCE_CHANGE: _minutes_since_change(c, inputs),
-        CHANGE_SEEN: _change_seen(inputs, sites, window),
+        CHANGE_SEEN: float(_change_seen(inputs, sites, window)),
+        GASP_SEEN: float(any(gasp_at_outage(s, incident, inputs) for s in sites)),
         N_REPORTS: len(attached),
         REPORT_TEXT: "\n".join(r.text for r in attached),
         **{f"root_is_{level}": float(c.ranking.root.level == level) for level in levels()},

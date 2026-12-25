@@ -62,6 +62,7 @@ Search before you write (`CLAUDE.md` → Code quality). Existing helpers, by mod
 - `evaluation.mesh_bars.measure` / `render` (M10: every bar with both denominators; impact and no-impact faults never merged); `bar_table` for any list of bars
 - `evaluation.m11_bars` (M11: KM delay per type from full effect, `delay_by_type`; mislabels judged alone at >= 10 incidents, the rest pooled with `wilson`)
 - `common.power.PowerEvent`, `producer.injector.power_events` / `write_power_events` (M11: SYNTHETIC dying gasps, operational data, on their own random stream)
+- `correlation.rank.gasp_at_outage` (M11: did a site gasp as it lost service in an incident's outage; None if it never lost service): the ranking's silent sites and the classifier's `gasp_seen`
 - `producer.injector.holdout()` / `holdout_selected` and `evaluation.ground_truth.tuning_fingerprint` / `schedule_name` (M11: the hold-out validation schedule, entered only by `--holdout`; tuning programs never enter it)
 - `evaluation.ground_truth.made_from` (M10: the topology-links and transport-calibration hashes a schedule was made with, for every report)
 - `producer.transport_load.congestion` / `load` (M10, injector only: MODELED transport capacity and the congestion a failure causes; never import outside `producer`)

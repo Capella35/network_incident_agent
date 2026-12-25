@@ -5,8 +5,9 @@ Each tool is a fixed query over Postgres as `readonly`, filled with validated pa
 model never writes SQL and never picks the replay run (a `Scope` binds the run of the incident
 under investigation). Parameters are checked against the domain (ID formats, the KPI catalog,
 the fault types) and `agent.yaml`'s bounds (time span, node count, depth, rows). Every result
-holds whitelisted fields only (P1): the SYNTHETIC topology, alarms, incidents, change events and
-field report text, real traffic KPIs summed over cells, MODELED load, latency and drop rate.
+holds whitelisted fields only (P1): the SYNTHETIC topology, alarms, incidents, change events,
+power events (milestone 11) and field report text, real traffic KPIs summed over cells, MODELED
+load, latency and drop rate.
 A rejected parameter or a failed query comes back as an `Observation` with an error, which the
 loop passes to the model (`06-ops-agent.md` §1); `call` never raises for either.
 
@@ -153,6 +154,10 @@ class AlarmParams(_Window):
 
 class ChangeParams(_Window):
     node_ids: list[NodeId] = Field(min_length=1, description="Changes on these nodes' sites")
+
+
+class PowerParams(_Window):
+    node_ids: list[NodeId] = Field(min_length=1, description="Dying gasps of these nodes' sites")
 
 
 class SignatureParams(IncidentParams):
@@ -402,13 +407,33 @@ _CHANGES = (
 def list_change_events(scope: Scope, p: ChangeParams) -> dict[str, Any]:
     """The SYNTHETIC change events on the nodes' sites (a cell's own site; the sites under a
     higher node) in the time range."""
+    rows = dict_rows(scope.conn, _CHANGES, (scope.run, _sites_of(scope, p), p.start, p.end))
+    return _capped(rows, scope.limits, "change_events")
+
+
+_POWER = (
+    "SELECT event_id, site_id, sent_at, description FROM power_events "
+    "WHERE replay_run_id = %s AND site_id = ANY(%s) AND sent_at BETWEEN %s AND %s "
+    "ORDER BY sent_at, event_id, site_id"
+)
+
+
+def list_power_events(scope: Scope, p: PowerParams) -> dict[str, Any]:
+    """The SYNTHETIC dying gasps (milestone 11) of the nodes' sites, as `list_change_events`
+    finds them, in the time range: a site sends one as its power fails (some are lost, some are
+    false); a site whose uplinks are cut stays powered and sends none."""
+    rows = dict_rows(scope.conn, _POWER, (scope.run, _sites_of(scope, p), p.start, p.end))
+    return _capped(rows, scope.limits, "power_events")
+
+
+def _sites_of(scope: Scope, p: ChangeParams | PowerParams) -> list[str]:
+    """The sites of `p`'s nodes (a cell's own site; the sites under a higher node), once the
+    span and the nodes are checked."""
     _require_span(p, scope.limits)
     _require_nodes(scope.conn, p.node_ids, scope.limits)
     cells = [n for n in p.node_ids if DOMAIN.entity(CELL).matches(n)]
     sites = {s for found in under(scope.conn, p.node_ids, SITE).values() for s in found}
-    sites |= parents(scope.conn, cells)
-    rows = dict_rows(scope.conn, _CHANGES, (scope.run, sorted(sites), p.start, p.end))
-    return _capped(rows, scope.limits, "change_events")
+    return sorted(sites | parents(scope.conn, cells))
 
 
 def signature_checks(candidates: Sequence[dict[str, Any]], fault_type: str) -> list[dict[str, Any]]:
@@ -528,6 +553,7 @@ TOOLS = {
         Tool("query_kpis", KpiParams, query_kpis),
         Tool("list_alarms", AlarmParams, list_alarms),
         Tool("list_change_events", ChangeParams, list_change_events),
+        Tool("list_power_events", PowerParams, list_power_events),
         Tool("check_signature", SignatureParams, check_signature),
         Tool("transport_paths", TransportParams, transport_paths),
     )
