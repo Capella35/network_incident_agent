@@ -31,7 +31,7 @@ FAULTS = (SITE_POWER, BACKHAUL, OUTAGE)
 
 
 def label(cells: tuple[str, ...], span: tuple[int, int]) -> str:
-    return labels.label_of(correlated("I", cells, 1, span, ()).incident, FAULTS)
+    return labels.label_of(labels.graded_of(correlated("I", cells, 1, span, ()).incident, FAULTS))
 
 
 def test_an_incident_is_labeled_with_its_matched_faults_type() -> None:

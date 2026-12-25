@@ -19,7 +19,7 @@ from correlation.group import Incident, group
 from correlation.pipeline import Correlated
 from correlation.rank import Inputs, Ranking, rank
 from producer import topology
-from tests.factories import ALARM_AT, INDEX, alarm_message
+from tests.factories import ALARM_AT, INDEX, MESH_LINKS, alarm_message
 
 SETTINGS = Settings.model_validate(
     {"window": 1, "settle": 6, "weights": {"signature": 1, "coverage": 1, "purity": 1}}
@@ -74,18 +74,7 @@ def ranked(
 
 # Milestone 10: INDEX's nodes with transport links. SITE-2 is dual-homed (backup to AGG-2); a
 # ring link joins AGG-1 and AGG-2; both have a core uplink.
-MESH = topology.Index(
-    INDEX.nodes.values(),
-    [
-        topology.Link("LNK-1", "main", "SITE-1", "AGG-1"),
-        topology.Link("LNK-2", "main", "SITE-2", "AGG-1"),
-        topology.Link("LNK-3", "main", "SITE-3", "AGG-2"),
-        topology.Link("LNK-4", "backup", "SITE-2", "AGG-2"),
-        topology.Link("LNK-5", "ring", "AGG-1", "AGG-2"),
-        topology.Link("LNK-6", "core_uplink", "AGG-1", "CORE-1"),
-        topology.Link("LNK-7", "core_uplink", "AGG-2", "CORE-1"),
-    ],
-)
+MESH = topology.Index(INDEX.nodes.values(), MESH_LINKS)
 
 
 def mesh_inputs(overrides: Override) -> Inputs:

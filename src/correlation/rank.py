@@ -220,27 +220,34 @@ def rank(incident: Incident, alarms: Sequence[AlarmMessage], inputs: Inputs) -> 
     )
     targets = _targets(incident, inputs.index)
     scored = [(x.lost, _candidate(x, case, inputs.settings)) for x in targets]
-    # Twins (one footprint) rank as one: by their best score, then those a signature matches
-    # (no fault type is rooted at the core, the twin of its uplinks), then the simplest. A
-    # stable sort from `_targets`' order (deeper first) breaks the remaining ties.
+    candidates = ranked(scored)
+    return Ranking(tuple(candidates), violations(candidates[0], incident, inputs))
+
+
+def ranked(scored: Sequence[tuple[tuple[str, ...], Candidate]]) -> list[Candidate]:
+    """`scored` (each candidate with its footprint, in `_targets`' order), best first. Twins
+    (one footprint) rank as one: by their best score, then those a signature matches (no fault
+    type is rooted at the core, the twin of its uplinks), then the simplest. Footprints that tie
+    on score keep `_targets`' order (deeper first), as do the remaining ties (a stable sort)."""
     best: dict[tuple[str, ...], float] = {}
-    for lost, c in scored:
+    first: dict[tuple[str, ...], int] = {}
+    for i, (lost, c) in enumerate(scored):
         best[lost] = max(c.score, best.get(lost, c.score))
+        first.setdefault(lost, i)
     link = load_domain().transport_type().name
-    candidates = [
+    return [
         c
         for _, c in sorted(
             scored,
             key=lambda lc: (
                 -best[lc[0]],
-                lc[0],
+                first[lc[0]],
                 lc[1].signature is None,
                 len(lc[1].failed),
                 lc[1].level == link,
             ),
         )
     ]
-    return Ranking(tuple(candidates), violations(candidates[0], incident, inputs))
 
 
 def violations(top: Candidate, incident: Incident, inputs: Inputs) -> tuple[str, ...]:
@@ -283,33 +290,32 @@ def _targets(incident: Incident, index: Index) -> list[_Target]:
     """The candidates' failures, in tie order: the tree ancestors deepest first (always: on a
     tree the core explains anything), then the transport failures whose footprint holds one of
     the incident's cells (aggregation nodes, links, compound pairs)."""
-    link = load_domain().transport_type().name
-    tree = [(n,) for n in index.common_ancestors(incident.affected_cells)]
-    transport: list[tuple[str, ...]] = []
+    tree = [
+        ((n,), index.nodes[n].node_type) for n in index.common_ancestors(incident.affected_cells)
+    ]
+    transport = []
     if index.links:
-        transport = [(n,) for n in _reachability_nodes(index) if (n,) not in tree]
-        transport += [(k,) for k in sorted(index.links)] + list(index.compound_pairs())
+        levels = {load_domain().transport_type().name, *_reachability_levels()}
+        transport = [t for t in index.failures() if t[1] in levels and t not in tree]
     affected = set(incident.affected_cells)
     out = []
-    for failed in tree + transport:
+    for failed, level in tree + transport:
         lost = index.lost_cells(frozenset(failed))
-        if failed in tree or not affected.isdisjoint(lost):
-            level = index.nodes[failed[0]].node_type if failed[0] in index.nodes else link
+        if (failed, level) in tree or not affected.isdisjoint(lost):
             out.append(_Target(failed, level, lost))
     return out
 
 
-def _reachability_nodes(index: Index) -> list[str]:
-    """The nodes a reachability fault (`Predicate.SITES_UNREACHABLE`) may be rooted at, sorted:
+def _reachability_levels() -> set[str]:
+    """The node levels a reachability fault (`Predicate.SITES_UNREACHABLE`) may be rooted at:
     those whose failure cuts sites off wherever their cells are (e.g. aggregation nodes)."""
     domain = load_domain()
-    levels = {
+    return {
         level
         for sig in load_signatures().values()
         if sig.predicate == Predicate.SITES_UNREACHABLE
         for level in domain.fault(sig.fault).root_levels
     }
-    return sorted(n for n, node in index.nodes.items() if node.node_type in levels)
 
 
 def _candidate(target: _Target, case: _Case, settings: Settings) -> Candidate:
@@ -323,7 +329,8 @@ def _candidate(target: _Target, case: _Case, settings: Settings) -> Candidate:
     affected = case.incident.affected_cells
     lost = target.lost
     coverage = sum(c in case.onsets for c in lost) / len(lost) if lost else 0.0
-    purity = sum(c in set(lost) for c in affected) / len(affected)
+    lost_set = set(lost)
+    purity = sum(c in lost_set for c in affected) / len(affected)
     w = settings.weights
     first, *second = target.failed
     return Candidate(

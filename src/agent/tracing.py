@@ -19,14 +19,14 @@ import logging
 import os
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from typing import TYPE_CHECKING
 
-from openinference.instrumentation.openai import OpenAIInstrumentor
 from openinference.semconv.trace import OpenInferenceSpanKindValues, SpanAttributes
 from opentelemetry import trace
-from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
-from opentelemetry.sdk.resources import Resource
-from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import BatchSpanProcessor, SpanExporter
+
+if TYPE_CHECKING:  # the SDK and exporter load only when tracing starts (the console never does)
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SpanExporter
 
 log = logging.getLogger("agent.tracing")
 
@@ -52,6 +52,12 @@ def start(env: Mapping[str, str] | None = None, *, exporter: SpanExporter | None
     if not key:
         log.warning("%s is set but %s is empty: tracing stays off", ENDPOINT_ENV, KEY_ENV)
         return False
+    from openinference.instrumentation.openai import OpenAIInstrumentor
+    from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+    from opentelemetry.sdk.resources import Resource
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
     provider = TracerProvider(resource=Resource.create({"service.name": SERVICE_NAME}))
     provider.add_span_processor(
         BatchSpanProcessor(
@@ -75,6 +81,8 @@ def stop() -> None:
     global _tracer, _provider
     if _provider is None:
         return
+    from openinference.instrumentation.openai import OpenAIInstrumentor
+
     OpenAIInstrumentor().uninstrument()
     _provider.shutdown()
     _provider, _tracer = None, _NOOP

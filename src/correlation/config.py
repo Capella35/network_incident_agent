@@ -58,8 +58,9 @@ def load_settings() -> Settings:
 
 # Bump when grouping or ranking code changes what incidents it makes from the same settings.
 # 2: milestone 10, grouping by transport segment. 3: milestone 10, ranking by reachability
-# (transport candidates, twins ranked as one).
-REVISION = 3
+# (transport candidates, twins ranked as one). 4: milestone 10 review, footprints tied on score
+# keep the candidates' order (deeper first) instead of sorting by cell ID.
+REVISION = 4
 
 
 def correlator_version(settings: Settings) -> str:

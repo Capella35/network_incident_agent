@@ -135,6 +135,14 @@ def _mesh(_conn: Any) -> topology.Index | str:
         return str(exc)
 
 
+def _view(index: topology.Index, candidates: list[dict[str, Any]]) -> explain.RootView | str | None:
+    """The root's transport view, or why there is none (ranked on another topology)."""
+    try:
+        return explain.root_view(index, candidates)
+    except ValueError as exc:
+        return f"ranked on another topology ({exc})"
+
+
 def _named(failed: tuple[str, ...], candidates: list[dict[str, Any]]) -> str:
     """`failed` (a node, a link or a pair) with its candidate's best-matching signature."""
     signature = next((c["signature"] for c in candidates if explain.failed(c) == failed), None)
@@ -404,7 +412,7 @@ def _detail(conn: Any, incident_id: str, operator: str) -> None:
     _labels(inc)
     _actions(conn, inc, operator)
     index = _mesh(conn)
-    view = index if isinstance(index, str) else explain.root_view(index, inc["root_candidates"])
+    view = index if isinstance(index, str) else _view(index, inc["root_candidates"])
     _candidates(inc, view)
     _transport(view, inc)
     _evidence(conn, inc)

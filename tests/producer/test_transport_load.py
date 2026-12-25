@@ -12,7 +12,7 @@ import polars as pl
 import pytest
 
 from common import splits
-from producer import kpi_model, topology, transport_load
+from producer import integrity, kpi_model, topology, transport_load
 from tests.producer.conftest import flat_loads, small_index
 from tests.producer.test_kpi_model import traffic
 
@@ -90,7 +90,13 @@ def test_load_reads_the_whole_split_and_refuses_the_test_weeks(tmp_path: Path) -
         transport_load.load(tmp_path, splits.Split.VALIDATION, INDEX, onset=0.8)
     processed = tmp_path / "processed"
     processed.mkdir()
-    (processed / transport_load.CALIBRATION_FILE).write_text(json.dumps({"capacity": {}}))
+    (processed / topology.LINKS_FILE).write_text("link_id\n")
+    calib = processed / transport_load.CALIBRATION_FILE
+    calib.write_text(json.dumps({"capacity": {}, "topology_links_sha256": "0" * 64}))
+    with pytest.raises(ValueError, match="calibrated on other links"):
+        transport_load.load(tmp_path, splits.Split.VALIDATION, INDEX, onset=0.8)
+    links = integrity.sha256_file(processed / topology.LINKS_FILE)
+    calib.write_text(json.dumps({"capacity": {}, "topology_links_sha256": links}))
     with pytest.raises(FileNotFoundError, match="not processed"):
         transport_load.load(tmp_path, splits.Split.VALIDATION, INDEX, onset=0.8)
 
@@ -100,7 +106,7 @@ def test_element_loads_skip_the_site_and_the_core() -> None:
         "SITE-1": INDEX.route("SITE-1"),
         "SITE-2": None,  # isolated: carries nothing
     }
-    assert transport_load.element_loads(INDEX, routes, {"SITE-1": 4.0, "SITE-2": 9.0}) == {
+    assert transport_load.element_loads(routes, {"SITE-1": 4.0, "SITE-2": 9.0}) == {
         "LNK-1": 4.0,
         "AGG-1": 4.0,
         "LNK-6": 4.0,

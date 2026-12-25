@@ -8,6 +8,7 @@ import pytest
 
 from common.changes import ChangeEvent
 from common.domain.signatures import Predicate, load_signatures
+from correlation import rank as rank_module
 from correlation.rank import PREDICATES, Candidate, Inputs, rank, violations
 from tests.correlation.conftest import (
     CELL,
@@ -163,6 +164,17 @@ def test_twins_tie_and_the_simplest_explanation_ranks_first() -> None:
     ]
     assert len({c.score for c in r.candidates[:4]}) == 1  # the telemetry cannot tell them apart
     assert "LNK-3" not in {c.node_id for c in r.candidates}  # cuts off none of its cells
+
+
+def test_footprints_tied_on_score_keep_the_deeper_first_order() -> None:
+    # SITE-2 comes before its parent AGG-1 in `_targets`' order; AGG-1's footprint sorts first
+    # by cell ID. A tie on score must not fall to that.
+    def cand(node: str, level: str) -> Candidate:
+        return Candidate(node, level, 0.8, None, matches=(), coverage=1.0, purity=1.0)
+
+    site, agg = cand("SITE-2", SITE), cand("AGG-1", "AggregationNode")
+    order = rank_module.ranked([(("CELL-2-1",), site), (("CELL-1-1", "CELL-2-1"), agg)])
+    assert [c.node_id for c in order] == ["SITE-2", "AGG-1"]
 
 
 def test_a_compound_cut_with_no_single_explanation_ranks_the_pair_first() -> None:

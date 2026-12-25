@@ -40,7 +40,6 @@ from typing import Any
 import polars as pl
 
 from common import splits, telemetry
-from common.domain import load_domain
 from producer import data_prep, integrity, kpi_model, topology
 
 log = logging.getLogger("producer.transport_load")
@@ -84,7 +83,7 @@ def _by_interval(frame: pl.DataFrame) -> dict[datetime, dict[str, float]]:
 
 
 def element_loads(
-    index: topology.Index, routes: Mapping[str, topology.Route | None], loads: SiteLoads
+    routes: Mapping[str, topology.Route | None], loads: SiteLoads
 ) -> dict[str, float]:
     """Each element's load: the sum over the sites routed through it (route[1:-1]: the links
     and aggregation nodes between a site and the core)."""
@@ -106,20 +105,19 @@ def calibrate(
         splits.require(d, splits.Split.TRAIN)
     loads = site_loads(frame, index, params.load_kpi)
     gapped = set(loads.filter(pl.col("gap"))["interval_start"].to_list())
-    normal = {s: index.route(s) for s in index.of_type(index.site_type)}
     series: dict[str, list[float]] = defaultdict(list)
     for at, by_site in sorted(_by_interval(loads).items()):
         if at not in gapped:
-            for element, load in element_loads(index, normal, by_site).items():
+            for element, load in element_loads(index.normal_routes, by_site).items():
                 series[element].append(load)
     cap = params.capacity
     q = {e: _quantile(v, cap.quantile) for e, v in series.items()}
-    main, backup, ring = list(load_domain().link_roles)[:3]
+    main, backup, ring, _ = topology.roles()
     main_of = {k.end_a: k.link_id for k in index.links.values() if k.role == main}
     for k in index.links.values():
         if k.role == backup:  # carries nothing normally: sized like the site's main uplink
             q[k.link_id] = q.get(main_of[k.end_a], 0.0)
-    elements = sorted([*index.links, *index.of_type(load_domain().topology_types()[1].name)])
+    elements = sorted([*index.links, *index.of_type(index.aggregation_type)])
     floor = statistics.median(q.get(e, 0.0) for e in elements) * cap.min_fraction_of_median
     _size_standby_rings(q, [k.link_id for k in index.links.values() if k.role == ring], floor)
     return {
@@ -162,10 +160,10 @@ def congestion(
     out. KeyError if `loads` has no traffic for `at`."""
     by_site = loads.by_interval[at]
     sites = index.of_type(index.site_type)
-    normal = {s: index.route(s) for s in sites}
+    normal = index.normal_routes
     now = {s: index.route(s, failed) for s in sites}
-    rho_normal = _utilisation(element_loads(index, normal, by_site), loads)
-    rho_now = _utilisation(element_loads(index, now, by_site), loads)
+    rho_normal = _utilisation(element_loads(normal, by_site), loads)
+    rho_now = _utilisation(element_loads(now, by_site), loads)
     out = {}
     for site in sites:
         route = now[site]
@@ -198,13 +196,19 @@ def load(
     final_eval: bool = False,
 ) -> Loads:
     """The `Loads` for a split's whole schedule: its processed days' traffic and the
-    calibrated capacities. The test split only for the final evaluation (Rule 7)."""
+    calibrated capacities (ValueError if calibrated on other links than the topology's). The
+    test split only for the final evaluation (Rule 7)."""
     if split is splits.Split.TEST and not final_eval:
         raise ValueError("test-week traffic is read once, for the final numbers")
     path = data_dir / "processed" / CALIBRATION_FILE
     if not path.exists():
         raise FileNotFoundError(f"{path} missing: run `make calibrate-transport`")
     calib = json.loads(path.read_text(encoding="utf-8"))
+    links = integrity.sha256_file(data_dir / "processed" / topology.LINKS_FILE)
+    if calib.get("topology_links_sha256") != links:  # capacities are keyed by link ID
+        raise ValueError(
+            f"{path.name} was calibrated on other links: run `make calibrate-transport`"
+        )
     params = kpi_model.load_params()
     days = data_prep.processed_days(data_dir, split)
     if missing := [d.isoformat() for d in splits.days(split) if d not in days]:

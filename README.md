@@ -68,7 +68,7 @@ Streamed results are checked against offline scoring of the same data: the detec
 ## The data
 
 - **Real traffic:** [Telecom Italia Big Data Challenge, Milan](https://doi.org/10.7910/DVN/EGZHFV) (Harvard Dataverse): call, SMS and internet activity per grid square in 10-minute intervals, Nov 2013 – Jan 2014, ODbL 1.0. The daily files are downloaded manually in the browser (the Dataverse guestbook asks for an email, so no script sends one), checked against their published MD5, and filtered to a 12 × 12 block of 144 grid squares around the Duomo. Hashes go in `data/manifest.json`; no data is committed.
-- **Topology (SYNTHETIC):** grid squares are mapped to cells and sites, and sites to aggregation nodes and core, by geographic proximity (seeded, committed).
+- **Topology (SYNTHETIC):** grid squares are mapped to cells and sites, and sites to aggregation nodes and core, by geographic proximity (seeded, committed). Since Milestone 10, transport links sit beside that tree: every site's main uplink, a backup uplink for half the sites, a ring of the 5 aggregation nodes, and 2 core uplinks (see [Meshed topology](#meshed-topology-milestone-10-validation-only)).
 - **Derived KPIs (MODELED):** load, latency and drop rate are modeled from real traffic, so they follow real daily and weekly patterns.
 - **Injected faults (SYNTHETIC):**
 
@@ -79,6 +79,7 @@ Streamed results are checked against offline scoring of the same data: the detec
 | Backhaul failure | Every site under one aggregation node degrades at once | Aggregation node | Transport | Critical |
 | Congestion | Load spike with rising latency and drop rate | Cell / site | RAN Capacity | Minor–Major |
 | Bad config push | Gradual degradation starting at a logged change event | Site(s) | Core / Config | Major |
+| Link cut (Milestone 10) | One link, or two together, fail: sites with no surviving path go dark, the others reroute (extra latency, maybe congestion) | Link (or a pair) | Transport | Major |
 
 - **Field reports (SYNTHETIC):** each incident gets a human-style description that is vague and sometimes wrong. The test weeks use report templates the classifier never saw.
 - **Splits by time:** training 2013-11-04 → 12-01, validation 2013-12-02 → 12-15 (all tuning and promotion), test 2013-12-16 → 2014-01-01 (17 days, touched once). Test faults use their own seed (new cells, timings and magnitudes, drawn from the training ranges).
@@ -132,6 +133,36 @@ From the test-week parity replay `correlate-check-2013-12-17-2c6c3637` (2013-12-
 | [Grafana: correlation](docs/screenshots/grafana-correlation.png) | Incidents per hour and by root level |
 | [Grafana: classification, human actions, agent](docs/screenshots/grafana-classification-agent.png) | Labels, statuses and the incident table |
 | [MLflow: final evaluation](docs/screenshots/mlflow-final-evaluation-test.png) | The test-week report logged by run `427c9f77` |
+
+## Meshed topology (Milestone 10, validation only)
+
+The v1 numbers above were measured on a strict tree, where the root is nearly always the deepest common ancestor of the alarming cells. Milestone 10 gives the SYNTHETIC network backup paths, so a failure's effect depends on whether traffic can reroute:
+
+- **Topology:** 79 SYNTHETIC links: 48 main uplinks, 24 backup uplinks (half the sites are dual-homed, a modeling choice), a ring of 5 aggregation nodes, and 2 core uplinks. The single points of failure are deliberate: the core node, and the core-uplink pair (either uplink alone is rerouted around).
+- **Faults:** a new `link_cut` type, and compound faults (two links that cut a site off only together). Every fault gets an impact from the injector's own routing: `isolated`, `degraded` (MODELED extra-hop latency and congestion from rerouted load), or `none` (fully rerouted around).
+- **Correlation:** alarms are grouped by transport segment, and candidates (nodes, links, link pairs) are ranked by how well their predicted footprint matches the alarming cells.
+- **Console and agent:** both show the root's **twins** together (failures that cut off exactly the same cells, such as a site's power and its only uplink, which the telemetry cannot tell apart), and the sites the root would cut off or reroute, PREDICTED from the topology, never from the injected faults. A new read-only tool, `transport_paths`, gives a site's routes and their predicted state.
+
+**Validation weeks only** (2013-12-02 → 12-15, a fresh schedule of 58 SYNTHETIC faults: 51 impact faults, 32 `isolated` + 19 `degraded`, and 7 no-impact faults; `detector` v1 unchanged). The test weeks were not touched again (Rule 7). Bars fixed before the first report:
+
+| Bar (Milestone 10) | Validation | Met |
+|---|---|---|
+| Detection, isolated ≥ 90% | 32/32 | yes |
+| Detection, isolated + degraded ≥ 70% | 42/51 (82.4%) | yes |
+| KM median delay ≤ 2 intervals | isolated 0; degraded 14 | isolated yes; degraded **no** |
+| No incident for no-impact faults ≥ 90% | 7/7 no-impact faults | yes |
+| False incidents ≤ 1 per day | 0.43 (6 in 14 days) | yes |
+| Root #1, isolated faults ≥ 85% | 21/26 (80.8%) | **no** |
+| Root #1, degraded faults ≥ 85% | 9/10 | yes |
+| Compound faults: both links in the top 3 ≥ 70% | 3/3 | yes |
+| Mislabels ≤ 10% per category | site_power 4/10, link_cut 3/5, config_push 2/10, no_fault 6/6 | **no** |
+
+- **Root #1, isolated, is missed by the twins.** 4 of the 5 misses rank a site's power above the cut of its uplinks (its only uplink, or both uplinks of a dual-homed site): same footprint, so the telemetry cannot tell which. The fifth is a detection miss. Counting a twin as right gives 25/26. That count is informational; the bar stays strict.
+- **Degraded delay is congestion.** `detector` v1 still misses congestion (0/8), as on the tree.
+- **The classifier beats the signature baseline only narrowly** (15/49 mislabels vs 16/49). Its misses are mostly twins (9/49 vs 12/49 with twins excused), and every false incident still gets a fault label.
+- **Not comparable with the tree numbers:** on the mesh some faults are rerouted around by design, the schedule is new, and the fault types differ. Like v1's validation numbers, these are optimistic (the correlator was tuned on these weeks).
+
+Reports: correlation report run `0890902f` (correlator `correlation/4-4f645de4`), classification report run `e00f3fce` (`classifier` v6). Each run is listed in [`evals/results-log.md`](evals/results-log.md).
 
 ## Quick start
 
@@ -199,6 +230,7 @@ specs/  evals/  docs/   # specs and milestone plans; eval cases and results; com
 - **Validation numbers are optimistic:** detectors, correlator settings and the classifier were all tuned on those weeks. Only the test numbers are unbiased, and they are measured on one 17-day window.
 - **Congestion is mostly missed** (3/13 on test), and **false incidents exceed the budget on the holiday weeks** (1.59/day).
 - **The classifier never labels "no fault"** as tuned, so every false incident is mislabeled; on real faults it beats the signature baseline.
+- **The meshed topology (Milestone 10) is measured on validation weeks only;** its own test numbers would need a fresh test window.
 - **Small scale:** 144 grid squares, one aggregation layer, 73 test faults, and 6 test incidents for the agent (25 questions). The confidence intervals are wide.
 - **The data is from 2013–2014** and covers voice, SMS and internet activity, not modern 5G RAN counters.
 - **Kubernetes is a one-node local cluster.** It shows replicas, load balancing and queue-based autoscaling, not failover across machines; the data services stay in Compose.

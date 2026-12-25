@@ -202,6 +202,14 @@ def test_cell_without_a_square_is_a_clear_error() -> None:
         inj.effects([SITE_POWER], small_index(squares=False), FLAT, CFG)
 
 
+def test_a_test_schedule_is_never_overwritten(tmp_path: Path, cfg: inj.Config) -> None:
+    inj.write_ground_truth([], splits.Split.TEST, cfg, tmp_path, sources=SOURCES)
+    with pytest.raises(inj.InjectorError, match="written once"):
+        inj.write_ground_truth([], splits.Split.TEST, cfg, tmp_path, sources=SOURCES)
+    inj.write_ground_truth([], VAL, cfg, tmp_path, sources=SOURCES)
+    inj.write_ground_truth([], VAL, cfg, tmp_path, sources=SOURCES)  # validation may be redone
+
+
 def test_replayed_schedule_must_match_its_ground_truth(
     tmp_path: Path, index: topology.Index, cfg: inj.Config, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -363,6 +371,17 @@ def test_a_longer_reroute_adds_latency_and_degrades_when_large(cfg: inj.Config) 
     )
     w = _effect({"LNK-6"}, slow)
     assert w.impact is inj.Impact.DEGRADED and w.noticed_cells == w.cells
+
+
+def test_a_traffic_dip_under_min_effect_does_not_degrade(
+    cfg: inj.Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # SITE-1 is kept for its reroute latency (1.1); a congestion dip too small for any KPI
+    # (under `min_effect`) must not make the fault `degraded`
+    dip = (1 - cfg.transport.min_effect / 2, 1.0)
+    monkeypatch.setattr(inj.transport_load, "congestion", lambda *_a: {"SITE-1": dip})
+    w = _effect({"LNK-6"}, cfg)
+    assert w.impact is inj.Impact.NONE and w.congested_sites == ()
 
 
 def test_compound_pairs_cut_off_a_site_neither_link_does_alone(cfg: inj.Config) -> None:

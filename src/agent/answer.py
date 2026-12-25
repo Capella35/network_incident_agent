@@ -150,14 +150,17 @@ def _root(answer: Answer, scope: Scope, inc: dict[str, Any]) -> list[str]:
 
 
 def _explained(answer: Answer, root: str, scope: Scope, *, link: bool) -> set[str]:
-    """The cells a root explains: a node's cells under it; a link's (with the other links the
-    answer cites), the cells of the sites it cuts off or reroutes."""
+    """The cells a root explains: a node's cells under it; a link's, the cells of the sites it
+    cuts off or reroutes, alone or with a cited link it forms a compound pair with (any other
+    cited link is context, not a second failure)."""
     if not link:
         return set(tools.under(scope.conn, [root], tools.CELL)[root])
     index = tools.mesh(scope.conn)
-    down = frozenset({root, *(i for i in answer.cited() if i in index.links)})
-    sites = {*index.isolated_by(down), *index.rerouted_by(down)}
-    return {cell for cell, site in index.cell_sites().items() if site in sites}
+    pairs = {frozenset(pair) for pair in index.compound_pairs()}
+    downs = [frozenset({root})]
+    downs += [d for i in answer.cited() if (d := frozenset({root, i})) in pairs]
+    sites = {s for d in downs for s in (*index.isolated_by(d), *index.rerouted_by(d))}
+    return {c for s in sites for c in index.cells_under(s)}
 
 
 _CHANGES = (

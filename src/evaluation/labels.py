@@ -65,9 +65,8 @@ def graded_of(incident: Incident, faults: Sequence[Fault]) -> Fault | None:
     return metrics.graded_fault(incident, found) if found else None
 
 
-def label_of(incident: Incident, faults: Sequence[Fault]) -> str:
-    """The graded fault's type, or the domain's `no_fault()` if `incident` matches none."""
-    graded = graded_of(incident, faults)
+def label_of(graded: Fault | None) -> str:
+    """The graded fault's type (`graded_of`), or the domain's `no_fault()` for none."""
     return load_domain().no_fault() if graded is None else graded.fault_type
 
 
@@ -84,17 +83,11 @@ def twins_of(fault: Fault | None, index: topology.Index) -> list[str]:
     if fault is None or fault.fault_type not in loss:
         return []
     domain = load_domain()
-    transport = domain.transport_type().name
-    failures = [
-        *((frozenset({n}), node.node_type) for n, node in index.nodes.items()),
-        *((frozenset({k}), transport) for k in index.links),
-        *((frozenset(pair), transport) for pair in (index.compound_pairs() if index.links else ())),
-    ]
     footprint = index.lost_cells(fault.failed)
     levels = {
         level
-        for failed, level in failures
-        if failed != fault.failed and index.lost_cells(failed) == footprint
+        for failed, level in index.failures()
+        if frozenset(failed) != fault.failed and index.lost_cells(frozenset(failed)) == footprint
     }
     return [f for f in loss if f != fault.fault_type and levels & set(domain.fault(f).root_levels)]
 
@@ -190,10 +183,9 @@ def incident_frame(
     `LABEL` (`label_of`) and its twins `TWINS` (`twins_of`)."""
     frame = incident_features.frame(correlated, context.inputs, context.field_reports)
     graded = [graded_of(c.incident, faults) for c in correlated]
-    no_fault = load_domain().no_fault()
     return with_truth(
         frame,
-        [no_fault if g is None else g.fault_type for g in graded],
+        [label_of(g) for g in graded],
         [twins_of(g, context.inputs.index) for g in graded],
     )
 
