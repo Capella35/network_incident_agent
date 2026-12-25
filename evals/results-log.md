@@ -36,6 +36,22 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-25 | validation | mesh schedule f76096d0 (seed 20131210; links 6be4f925, transport calibration 1ac6196b) | **M10 Step 8** after the milestone review (tie order fix, `REVISION` 4; code db4c25b + review changes) | `detector` v1 + `correlation/4-4f645de4`, report run **0890902f** | isolated 32/32; 42/51 (82.4%); no-impact 7/7 | isolated 0 [0, 0]; degraded 14 [9, n/a] | 0.43 (6 in 14 days) | 2013-12-02 → 12-15 (14) | isolated 21/26 (80.8%; twin 25/26); degraded 9/10; compound 3/3: identical to e53b8d64 | – |
 | 2026-12-25 | validation | mesh schedule f76096d0 (seed 20131210; links 6be4f925, transport calibration 1ac6196b); training 55ff746e | **M10 Step 8** classification report on `correlation/4-4f645de4` (study c08732a2) | `classifier` v6, run **e00f3fce** | – | – | – | 2013-12-02 → 12-15 (14) | – | **30.6% (15/49)**; baseline 32.7% (16/49); twin excused 9/49 vs 12/49; violations 9/49: identical to v5 |
 
+## Milestone 11 Step 4: classifier with `change_seen` and `gasp_seen` (2026-12-25)
+
+**The classifier gate, not the judgment** (that is Step 7, on the hold-out). `make classify` on the M10 tuning validation schedule (f76096d0), training 55ff746e, `correlation/8-4f645de4`, features revision 4. **Registered `classifier` v7 as champion** (MLflow `classifier-tuning`, run 7b0c13be): mislabels 12/49 (24.5%) vs the signature baseline 16/49 (the incumbent v6 was scored on features revision 3, so not comparable; the gate compares the baseline).
+
+| True category | v6 (M10, `correlation/4`, run e00f3fce) | **v7** (`correlation/8`) |
+|---|---:|---:|
+| cell_outage | 0/7 | 0/7 |
+| site_power | 4/10 | 5/10 |
+| backhaul | 0/11 | 0/11 |
+| link_cut | 3/5 | **0/5** |
+| config_push | 2/10 | **1/10** (D-lite: as expected) |
+| no_fault | 6/6 | 6/6 |
+| **overall** | 15/49 | **12/49** (twin excused 7/49) |
+
+The ranking (Step 3) and the features move together here: link_cut's three fixes follow the links ranked first; site_power's extra miss is on the power failures without a gasp. Training weeks (features only): `gasp_seen` on 15/20 site_power, 1/19 link_cut (a false gasp at the outage), 0 elsewhere; `change_seen` on 10/11 config_push, 4/25 backhaul, 1/19 link_cut, 1/20 site_power. `make correlate-check --day 2013-12-03`: **MATCH**, labels included, `classifier/7` (run `correlate-check-2013-12-03-9960d3a0`, 8 = 8).
+
 ## Milestone 11 Step 3: the gasp tie-break, mechanism checks (2026-12-25)
 
 **Not the judgment** (that is Step 7, on the hold-out). `correlation/8-4f645de4`, `detector` v1. Rates fixed (P(gasp | site power failure) 0.8, 1 false gasp per fault). Rule versions 5 to 7 were local builds while the rule was defined (`DECISIONS.md` 2026-12-25); only 8 is committed.

@@ -74,6 +74,7 @@ class Store(FakeConn):
     roles: list[Role] = field(default_factory=list)  # each connection's role, in order
     drafts: list[dict[str, Any]] = field(default_factory=list)  # `agent_runs` rows, newest first
     steps: list[dict[str, Any]] = field(default_factory=list)  # `agent_steps` rows
+    power: list[dict[str, Any]] = field(default_factory=list)  # `power_events` rows
     # `topology_nodes` / `topology_links` rows by table (`tests.fakes.topology_rows`); none: the
     # topology is not loaded
     topology: dict[str, list[tuple[object, ...]]] = field(default_factory=dict)
@@ -103,16 +104,19 @@ class Store(FakeConn):
         if not query.startswith("SELECT") or query.startswith("SELECT status"):
             return super().execute(query, params)  # the action path
         inc = {**self.incident, "status": self.status}
-        if "GROUP BY replay_run_id" in query:
+        stored = {
+            "FROM agent_runs": self.drafts,
+            "FROM agent_steps": self.steps,
+            "FROM power_events": self.power,
+        }
+        if found := [rows for table, rows in stored.items() if table in query]:
+            self.rows = found[0]
+        elif "GROUP BY replay_run_id" in query:
             self.rows = [{k: inc[k] for k in ("replay_run_id", "correlator_version")}]
         elif query.startswith("SELECT * FROM incidents"):
             self.rows = [inc]
         elif "FROM incidents" in query:
             self.rows = [{k: inc[k] for k in ("incident_id", "status", "fault_category")}]
-        elif "FROM agent_runs" in query:
-            self.rows = self.drafts
-        elif "FROM agent_steps" in query:
-            self.rows = self.steps
         elif "FROM incident_audit" in query:
             self.rows = [{"actor": a[1], "action": a[2]} for a in self.audit()]
         else:  # the incident's alarms
@@ -185,6 +189,15 @@ def test_no_database_and_no_action_before_a_login(
     for at in (AppTest.from_file(APP, default_timeout=30).run(), _logged_in(PASSWORD + "!")):
         assert not at.exception
         assert [b.label for b in at.button] == ["Log in"]
+
+
+def test_the_incident_page_shows_its_sites_power_events(store: Store) -> None:
+    at = _logged_in()
+    assert "Power events (SYNTHETIC)" in [h.value for h in at.subheader]
+    assert any("No dying gasp" in m.value for m in at.markdown)
+    store.power = [{"event_id": "PWR-1", "site_id": "SITE-1", "sent_at": "x", "description": "y"}]
+    at.run()
+    assert any("dying gasp is a site's last message" in c.value for c in at.caption)
 
 
 def test_viewing_an_incident_and_its_draft_slot_writes_nothing(store: Store) -> None:

@@ -3,7 +3,7 @@
 **A human approves every action.** The system detects, groups, labels, and drafts; only a person changes an incident's state. Built across Milestones 4 (console) and 5 (agent test). Drawn from `PROJECT.md` → What is being built (item 9) and the former domain-model section 5.
 
 ## Console (Streamlit, `src/console/`)
-- A logged-in operator (local operators with hashed passwords, `make console-user`) reviews incidents: evidence charts, signature checks behind each label, the classifier's labels and confidence, the SYNTHETIC field report (plain text, never followed), and the agent's draft (shown **as a draft**; an empty slot until Milestone 5).
+- A logged-in operator (local operators with hashed passwords, `make console-user`) reviews incidents: evidence charts, signature checks behind each label, the classifier's labels and confidence, the SYNTHETIC field report (plain text, never followed), the SYNTHETIC dying gasps of the incident's sites over the evidence range (Milestone 11), and the agent's draft (shown **as a draft**; an empty slot until Milestone 5).
 - Actions: **approve**, **correct** (labels and/or root node), **close**, **escalate**. Each records `human_decision_by` and an append-only `incident_audit` row, in one transaction (`console.actions.act`, the only write path).
 - A correction's root may be a ranked candidate or a node of the incident's own topology (its cells, their sites and every ancestor up to the core), at a level the fault can be rooted at; anything else is refused before any write (decided 2026-12-01).
 - **Corrections become labeled data** (`human_correction`, beside the classifier's labels, never over them) for the next reviewed retrain (`05-classification.md`; `make corrections` exports them, round-trip checked).

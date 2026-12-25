@@ -106,6 +106,6 @@ def test_no_incidents_give_an_empty_frame() -> None:
 def test_a_change_without_a_clean_decline_still_meets_the_config_push_constraint() -> None:
     """Noise can break the signature's decline (no `minutes_since_change`), but the change is in
     the log: the label is not flagged for a missing change event."""
-    noisy = row("I", **{col.ROOT_LEVEL: "Site", col.CHANGE_SEEN: True})
+    noisy = row("I", **{col.ROOT_LEVEL: "Site", col.CHANGE_SEEN: 1.0})
     out = model.label_rows(frame([noisy]), ["config_push"], [None])
     assert out[col.VIOLATIONS].to_list() == [[]]

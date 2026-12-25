@@ -55,6 +55,17 @@ def test_evidence_frame_reads_the_incidents_cells_around_its_span() -> None:
     assert wide.height == 4 and wide["interval_start"].is_sorted()
 
 
+def test_power_events_read_the_incidents_sites_over_the_evidence_range() -> None:
+    first = telemetry_frame(n_cells=1, n_intervals=1)["interval_start"].min()
+    inc = {"replay_run_id": "r", "affected_cells": ["CELL-1-1"], "opened_at": first}
+    inc["updated_at"] = first
+    db = FakeDb({"FROM power_events": [{"event_id": "PWR-1"}]})
+    assert queries.power_events(db, inc) == [{"event_id": "PWR-1"}]
+    _, params = db.asked[-1]
+    start, end = first - evidence_lookback(), first + queries.EVIDENCE_AFTER
+    assert params == ("r", start, end, ["CELL-1-1"])
+
+
 def test_the_latest_draft_leaves_agent_eval_runs_out() -> None:
     db = FakeDb({"FROM agent_runs": [{"run_id": 1}]})
     assert queries.latest_draft(db, "INC-x") == {"run_id": 1}

@@ -238,19 +238,22 @@ def rank(incident: Incident, alarms: Sequence[AlarmMessage], inputs: Inputs) -> 
 def _silent_sites(
     incident: Incident, scored: Sequence[tuple[tuple[str, ...], Candidate]], inputs: Inputs
 ) -> frozenset[str]:
-    """The site candidates that lost service in the incident's evidence window (`_lost_at`)
-    and sent no dying gasp for it: none at that interval or the one before (a gasp is sent as
-    the power fails, so one hours earlier reports something else)."""
+    """The site candidates that lost service in the incident's evidence window and sent no
+    dying gasp for it (`gasp_at_outage` False). A site that only degraded (a config push) sends
+    none either way, so it is not silent."""
+    sites = {c.node_id for _, c in scored if c.level == inputs.index.site_type}
+    return frozenset(s for s in sites if gasp_at_outage(s, incident, inputs) is False)
+
+
+def gasp_at_outage(site: str, incident: Incident, inputs: Inputs) -> bool | None:
+    """Whether `site` sent a SYNTHETIC dying gasp as it lost service in the outage `incident`
+    reports (`_lost_at`): at that interval or the one before (a gasp is sent as the power fails,
+    so one hours earlier reports something else). None if the site never lost service in the
+    incident's evidence window (it only degraded, or is fine)."""
     window = evidence_window(incident, inputs.index)
-    silent = set()
-    for site in {c.node_id for _, c in scored if c.level == inputs.index.site_type}:
-        if (lost := _lost_at(site, incident, window, inputs)) is None:
-            continue  # only degraded (a config push): no gasp either way
-        if not any(
-            e.site_id == site and lost - INTERVAL <= e.sent_at <= lost for e in inputs.power
-        ):
-            silent.add(site)
-    return frozenset(silent)
+    if (lost := _lost_at(site, incident, window, inputs)) is None:
+        return None
+    return any(e.site_id == site and lost - INTERVAL <= e.sent_at <= lost for e in inputs.power)
 
 
 def _lost_at(

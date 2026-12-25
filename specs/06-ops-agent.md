@@ -30,11 +30,12 @@ A compact, auto-generated summary of `entities.yaml`, `kpis.yaml`, and `faults.y
 | `get_incident(incident_id)` | Incident record |
 | `check_signature(fault_type, incident_id)` | Each predicate of that fault's signature: true/false, measured value vs. threshold, and the rows used |
 | `list_change_events(node_ids, time_range)` | ChangeEvents |
+| `list_power_events(node_ids, time_range)` | Milestone 11: the SYNTHETIC dying gasps (PowerEvents) of the nodes' sites; some lost, some false |
 | `transport_paths(incident_id, site_id)` | Milestone 10: a site's uplinks, main and backup routes on the SYNTHETIC mesh, and its state (cut off, rerouted, unaffected) and route while the incident's top root candidate is down, PREDICTED from the topology only |
 | `describe_kpi(name)`, `describe_fault_type(name)` | Catalog entries |
 | `similar_past_incidents(incident_id)` | Past incidents with the same root level and fault type |
 
-All are read-only, with fixed parameterized queries. **Cut for v1 (2026-12-06, DECISIONS):** M5 builds 6 of these: `describe_kpi` and `describe_fault_type` are covered by the ontology card in the prompt (§2), and `similar_past_incidents` is dropped. Milestone 10 adds `transport_paths` (7 tools); `get_incident` also lists the root's **twins** (candidates that cut off exactly the root's cells, `correlation.explain`; null if the topology is not loaded or the incident was ranked on another one), and a root may be a link (a pair: `also`). The answer check accepts a link root for the cells of the sites it cuts off or reroutes, alone or with a cited link it forms a compound pair with; other cited links are context, not a second failure.
+All are read-only, with fixed parameterized queries. **Cut for v1 (2026-12-06, DECISIONS):** M5 builds 6 of these: `describe_kpi` and `describe_fault_type` are covered by the ontology card in the prompt (§2), and `similar_past_incidents` is dropped. Milestone 10 adds `transport_paths` (7 tools); Milestone 11 adds `list_power_events` (8 tools; its own tool, so each result keeps one capped list), and a cited power event must exist in the run and fall in the window a change event may (A4); `get_incident` also lists the root's **twins** (candidates that cut off exactly the root's cells, `correlation.explain`; null if the topology is not loaded or the incident was ranked on another one), and a root may be a link (a pair: `also`). The answer check accepts a link root for the cells of the sites it cuts off or reroutes, alone or with a cited link it forms a compound pair with; other cited links are context, not a second failure.
 
 ## 4. Differential diagnosis procedure
 The agent is instructed to reason like a NOC engineer:

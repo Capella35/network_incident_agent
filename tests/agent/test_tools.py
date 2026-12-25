@@ -51,6 +51,7 @@ WHITELIST = {
     "query_kpis": {"kpis", "median_before", "rows", "total", "truncated"},
     "list_alarms": {"alarms", "total", "truncated"},
     "list_change_events": {"change_events", "total", "truncated"},
+    "list_power_events": {"power_events", "total", "truncated"},
     "check_signature": {
         "fault_type", "predicate", "thresholds", "checks",
         "supported", "citation",
@@ -217,6 +218,20 @@ def test_list_change_events_reads_a_cells_site_and_the_sites_under_a_node() -> N
     assert db.asked[-1][1][:2] == (RUN, [SITE])
 
 
+def test_list_power_events_reads_the_same_sites_in_the_run() -> None:
+    gasp = DOMAIN.entity("PowerEvent").make_id(n=3)
+    rows = [{"event_id": gasp, "site_id": SITE, "sent_at": at(-5), "description": "x"}]
+    answers = KNOWN | {
+        "SELECT root, node_id FROM down": [{"root": AGG, "node_id": SITE}],
+        "SELECT parent_id": [{"parent_id": SITE}],
+        "FROM power_events": rows,
+    }
+    sc, db = scope(answers)
+    got = ok(sc, "list_power_events", node_ids=[AGG, CELL], **WINDOW)
+    assert (got["power_events"][0]["event_id"], got["total"]) == (gasp, 1)
+    assert db.asked[-1][1][:2] == (RUN, [SITE])
+
+
 # --- check_signature ------------------------------------------------------------------------
 
 
@@ -330,7 +345,7 @@ def test_an_incident_ranked_on_another_topology_has_unknown_twins() -> None:
 # --- The registry -------------------------------------------------------------------------
 
 
-def test_the_registry_holds_the_seven_read_only_tools_with_schemas() -> None:
+def test_the_registry_holds_the_eight_read_only_tools_with_schemas() -> None:
     assert set(TOOLS) == set(WHITELIST)
     for tool in TOOLS.values():
         spec = tool.spec()["function"]
