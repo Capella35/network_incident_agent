@@ -18,6 +18,9 @@ fitted on labels handed in by training code (`models.classify`).
   level or lacks its change event is kept and its violations listed, never hidden. A change
   event counts when the features saw one (`change_seen`: on an incident's site within the
   evidence lookback, as streaming holds it, whether a decline followed or not).
+- **Constraint fallback** (milestone 11, B-variant; `constraint_fallback`): an incident whose
+  classifier label breaks a constraint takes the signature-only baseline's label instead, and
+  `label_source` says which one it carries.
 """
 
 from __future__ import annotations
@@ -48,6 +51,9 @@ OUTPUT = pl.Schema(
         col.VIOLATIONS: pl.List(pl.String),
     }
 )
+
+
+LABELED = pl.Schema({**OUTPUT, col.LABEL_SOURCE: pl.String()})  # `constraint_fallback`'s rows
 
 
 @dataclass(frozen=True)
@@ -105,6 +111,24 @@ def signature_baseline(frame: pl.DataFrame) -> pl.DataFrame:
     nothing = load_domain().no_fault()
     categories = [s or nothing for s in frame[col.ROOT_SIGNATURE].to_list()]
     return label_rows(frame, categories, [None] * frame.height)
+
+
+def constraint_fallback(classified: pl.DataFrame, baseline: pl.DataFrame) -> pl.DataFrame:
+    """`LABELED` rows: each incident's `classified` label (`OUTPUT`), or its `baseline` label
+    (`signature_baseline`) where the classified one breaks a domain constraint, with
+    `LABEL_SOURCE` saying which. Raises ValueError unless both hold the same incidents in the
+    same order."""
+    if classified[col.KEY].to_list() != baseline[col.KEY].to_list():
+        raise ValueError("the classified and baseline labels are not for the same incidents")
+    rows = [
+        {**b, col.LABEL_SOURCE: col.FROM_SIGNATURE}
+        if c[col.VIOLATIONS]
+        else {**c, col.LABEL_SOURCE: col.FROM_CLASSIFIER}
+        for c, b in zip(
+            classified.iter_rows(named=True), baseline.iter_rows(named=True), strict=True
+        )
+    ]
+    return pl.DataFrame(rows, schema=LABELED, orient="row")
 
 
 class Classifier:

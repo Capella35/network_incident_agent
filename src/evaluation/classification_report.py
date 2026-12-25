@@ -13,6 +13,11 @@ was never fitted on (it was fitted on the training weeks' templates, but tuned o
 Refused unless the champion was scored where these incidents come from (`classify.scored_on`)
 and both mislabel counts equal the ones its gate recorded.
 
+Milestone 11 (B-variant): also the classifier with the constraint fallback
+(`classification.model.constraint_fallback`, the label the streaming correlator stores): its
+mislabels per category beside the classifier's alone, and how many incidents fell back. The
+gate check and the confusion matrices stay on the classifier alone.
+
 Reported for both: mislabel rate overall and per true category (`labels.mislabels`, the only
 mislabel scoring), constraint-violation rate (share of incidents whose label breaks a domain
 constraint, `classification.model.violations`), and the confusion matrix (true x predicted
@@ -94,16 +99,51 @@ def confusion_table(counts: Counter[tuple[str, str]]) -> list[str]:
 TITLE = "# Milestone 4 classification report: classifier vs signature-only baseline"
 
 
+def fallback_table(classifier: Scored, fallback: Scored) -> list[str]:
+    """Markdown lines: mislabels per true category and overall, the classifier alone and with
+    the constraint fallback, and how many incidents fell back."""
+    fell = fallback.predicted.filter(pl.col(columns.LABEL_SOURCE) == columns.FROM_SIGNATURE)
+    rows = [
+        (c, classifier.mislabels.by_category[c], fallback.mislabels.by_category[c])
+        for c in load_domain().faults
+    ]
+    rows.append(("**overall**", classifier.mislabels.overall, fallback.mislabels.overall))
+    return [
+        "| True category | Classifier | Classifier with fallback |",
+        "|---|---:|---:|",
+        *(f"| {name} | {c.text()} | {f.text()} |" for name, c, f in rows),
+        "",
+        f"Fell back to the signature label: {fell.height} of {fallback.predicted.height} "
+        "incidents (the classifier's label broke a domain constraint).",
+    ]
+
+
+def _fallback_parts(classifier: Scored, fallback: Scored) -> list[str]:
+    return [
+        "## Milestone 11 B-variant: the constraint fallback (the stored label)",
+        "",
+        *fallback_table(classifier, fallback),
+        "",
+        *m11_bars.render(
+            "Milestone 11 mislabel bars (classifier with fallback)",
+            m11_bars.mislabel_bars(fallback.mislabels),
+        ),
+        "",
+    ]
+
+
 def render(
     classifier: Scored,
     baseline: Scored,
     labeled: pl.DataFrame,
     provenance: dict[str, str],
     *,
+    fallback: Scored | None = None,
     title: str = TITLE,
 ) -> str:
-    """The report: provenance, mislabels per true category, violation rates, both confusion
-    matrices."""
+    """The report: provenance, mislabels per true category, the constraint fallback (if given:
+    not in the Milestone 6 final evaluation, run before it existed), violation rates, both
+    confusion matrices."""
     return "\n".join(
         [
             title,
@@ -119,10 +159,16 @@ def render(
                 m11_bars.mislabel_bars(classifier.mislabels),
             ),
             "",
+            *([] if fallback is None else _fallback_parts(classifier, fallback)),
             "## Constraint violations (incidents whose label breaks a domain constraint)",
             "",
             f"- Signature baseline: {baseline.violations.text()}",
             f"- Classifier: {classifier.violations.text()}",
+            *(
+                []
+                if fallback is None
+                else [f"- Classifier with fallback: {fallback.violations.text()}"]
+            ),
             "",
             "## Confusion matrix: classifier",
             "",
@@ -136,9 +182,11 @@ def render(
     )
 
 
-def incidents_csv(labeled: pl.DataFrame, classifier: Scored, baseline: Scored) -> str:
+def incidents_csv(
+    labeled: pl.DataFrame, classifier: Scored, baseline: Scored, fallback: Scored | None = None
+) -> str:
     """One row per incident: true category, the classifier's label (confidence, violations), the
-    baseline's category."""
+    baseline's category, and (if given) the label with the fallback and its source."""
     c = classifier.predicted.select(
         columns.KEY,
         columns.CATEGORY,
@@ -146,7 +194,18 @@ def incidents_csv(labeled: pl.DataFrame, classifier: Scored, baseline: Scored) -
         pl.col(columns.VIOLATIONS).list.join("; "),
     )
     b = baseline.predicted.select(columns.KEY, pl.col(columns.CATEGORY).alias("baseline_category"))
-    rows = labeled.select(columns.KEY, labels.LABEL).join(c, on=columns.KEY).join(b, on=columns.KEY)
+    parts = [c, b]
+    if fallback is not None:
+        parts.append(
+            fallback.predicted.select(
+                columns.KEY,
+                pl.col(columns.CATEGORY).alias("fallback_category"),
+                columns.LABEL_SOURCE,
+            )
+        )
+    rows = labeled.select(columns.KEY, labels.LABEL)
+    for part in parts:
+        rows = rows.join(part, on=columns.KEY)
     return rows.sort(columns.KEY).write_csv()
 
 
@@ -210,15 +269,29 @@ def require_current(data_dir: Path, client: MlflowClient, champion: ModelVersion
     return tags
 
 
-def scored(
-    client: MlflowClient, champion: ModelVersion, labeled: pl.DataFrame
-) -> tuple[Scored, Scored, str]:
-    """`labeled` incidents scored by `champion` and by the signature-only baseline, with the
-    champion's labeler version."""
+@dataclass(frozen=True)
+class AllScored:
+    """`labeled` incidents scored three ways, and the champion's labeler version."""
+
+    classifier: Scored
+    baseline: Scored
+    fallback: Scored  # the classifier with the constraint fallback (milestone 11)
+    labeler_version: str
+
+
+def scored(client: MlflowClient, champion: ModelVersion, labeled: pl.DataFrame) -> AllScored:
+    """`labeled` incidents scored by `champion`, by the signature-only baseline, and by the
+    champion with the constraint fallback (`model.constraint_fallback`)."""
     with tempfile.TemporaryDirectory() as cache:  # a one-off load, no copy worth keeping
         labeler = load_labeler(client, str(champion.version), cache=Path(cache))
-        classifier = Scored.of(labeled, labeler.classifier.predict(labeled))
-    return classifier, Scored.of(labeled, model.signature_baseline(labeled)), labeler.version
+        predicted = labeler.classifier.predict(labeled)
+    baseline = model.signature_baseline(labeled)
+    return AllScored(
+        Scored.of(labeled, predicted),
+        Scored.of(labeled, baseline),
+        Scored.of(labeled, model.constraint_fallback(predicted, baseline)),
+        labeler.version,
+    )
 
 
 def run(data_dir: Path) -> str:
@@ -234,7 +307,8 @@ def run(data_dir: Path) -> str:
     if labeled_from != (tags["detector_version"], read):
         raise ValueError("the champion detector or the fault schedule changed: run again")
     frame = validation.frame
-    classifier, baseline, labeler_version = scored(client, champion, frame)
+    s = scored(client, champion, frame)
+    classifier, baseline, labeler_version = s.classifier, s.baseline, s.labeler_version
     if read == tags["fault_schedule_fingerprint"]:  # the hold-out's incidents are not the gate's
         require_gated(champion, classifier, baseline)
     md = render(
@@ -259,6 +333,7 @@ def run(data_dir: Path) -> str:
             "Code": f"classifier fitted at {champion.tags.get('code_version', 'unknown')}, "
             f"this report at {tags['code_version']}",
         },
+        fallback=s.fallback,
     )
     peak = process.check_budget(ROLE, detectors.load_config().memory_budget_mib)
     with tracking.start_run(report.EXPERIMENT, run_name=ROLE):
@@ -275,11 +350,12 @@ def run(data_dir: Path) -> str:
             {
                 **metrics_of(classifier),
                 **{f"baseline.{k}": v for k, v in metrics_of(baseline).items()},
+                **{f"fallback.{k}": v for k, v in metrics_of(s.fallback).items()},
                 "peak_rss_mib": peak,
             }
         )
         mlflow.log_text(md, "report.md")
-        mlflow.log_text(incidents_csv(frame, classifier, baseline), "incidents.csv")
+        mlflow.log_text(incidents_csv(frame, classifier, baseline, s.fallback), "incidents.csv")
     return md
 
 

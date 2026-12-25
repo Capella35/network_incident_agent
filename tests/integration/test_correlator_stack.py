@@ -87,13 +87,15 @@ def test_unwritten_write_and_heartbeat_round_trip(writer_conn: psycopg.Connectio
             features.load_config(),
         )
         ranking = rank(inc, stored, Inputs(INDEX, ev, (), SETTINGS))
-        label = Label("site_power", "major", "field_ops", 0.875, ("a note",), "classifier/4")
+        label = Label(
+            "site_power", "major", "field_ops", 0.875, ("a note",), "classifier/4", "classifier"
+        )
         written = Labeled(Correlated(inc, ranking), "power gone at the site", label)
         store.write([written])
         store.write([written])  # a re-run: stored once
         stored_label = writer_conn.execute(
             "SELECT reported_description, fault_category, severity, owning_team, "
-            "classifier_confidence, label_violations, classifier_model_version "
+            "classifier_confidence, label_violations, classifier_model_version, label_source "
             "FROM incidents WHERE incident_id = %s",
             (inc.incident_id,),
         ).fetchone()

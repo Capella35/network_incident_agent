@@ -233,7 +233,9 @@ def test_score_runs_one_pass_from_the_champions_alarms_to_labeled_incidents(
     )
     scored = cr.Scored.of(labeled_incidents([]), labeler_output([]))
     monkeypatch.setattr(
-        final_eval.classification_report, "scored", lambda *_a: (scored, scored, "v")
+        final_eval.classification_report,
+        "scored",
+        lambda *_a: cr.AllScored(scored, scored, scored, "v"),
     )
     models = final_eval.Models(SimpleNamespace(info=SimpleNamespace(run_id="r")), None, "v1")  # type: ignore[arg-type]
     s = final_eval.score(Path("data"), VALIDATION, models, final_eval=True)

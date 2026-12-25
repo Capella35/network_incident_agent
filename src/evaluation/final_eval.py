@@ -265,8 +265,8 @@ def score(data_dir: Path, split: splits.Split, m: Models, *, final_eval: bool) -
     c = labels.correlated(data_dir, split, days, d.scoring, final_eval=final_eval)
     correlation = correlation_report.measure(c.incidents, c.truth.faults, days=days)
     frame = labels.incident_frame(c.incidents, c.context, c.truth.faults)
-    classifier, signature, _ = classification_report.scored(MlflowClient(), m.classifier, frame)
-    return Scored(split, d, correlation, frame, classifier, signature)
+    s = classification_report.scored(MlflowClient(), m.classifier, frame)
+    return Scored(split, d, correlation, frame, s.classifier, s.baseline)
 
 
 def tags_of(data_dir: Path, s: Scored, m: Models) -> dict[str, str]:

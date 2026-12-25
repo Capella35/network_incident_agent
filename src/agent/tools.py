@@ -267,7 +267,7 @@ def _capped(rows: list[dict[str, Any]], limits: ToolLimits, key: str) -> dict[st
 _INCIDENT = (
     "SELECT incident_id, replay_run_id, opened_at, updated_at, settled, affected_cells, "
     "root_node_id, root_node_level, root_candidates, constraint_violations, fault_category, "
-    "severity, owning_team, classifier_confidence, label_violations, status, "
+    "severity, owning_team, classifier_confidence, label_violations, label_source, status, "
     "reported_description, "
     "(SELECT count(*) FROM incident_alarms a WHERE a.incident_id = i.incident_id) AS alarms "
     "FROM incidents i WHERE incident_id = %s"

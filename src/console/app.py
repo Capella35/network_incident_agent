@@ -31,6 +31,7 @@ import streamlit as st
 from agent import queue, service
 from agent.config import AgentDisabled, load_config
 from agent.run import Question
+from classification import columns
 from common.db import DbSettings, Role
 from common.domain import load_domain
 from console import actions, auth, queries
@@ -114,8 +115,14 @@ def _labels(inc: dict[str, Any]) -> None:
         cols[0].metric("Fault category", inc["fault_category"])
         cols[1].metric("Severity", inc["severity"] or "-")
         cols[2].metric("Owning team", inc["owning_team"] or "-")
-        cols[3].metric("Confidence", f"{inc['classifier_confidence']:.2f}")
+        confidence = inc["classifier_confidence"]
+        cols[3].metric("Confidence", "-" if confidence is None else f"{confidence:.2f}")
         st.caption(f"Classifier {inc['classifier_model_version']}")
+        if inc["label_source"] == columns.FROM_SIGNATURE:
+            st.warning(
+                "The classifier's label broke a domain constraint, so the label is the "
+                "top root candidate's signature (no confidence)."
+            )
     for v in inc["label_violations"]:
         st.warning(f"Label constraint: {v}")
     for v in inc["constraint_violations"]:
