@@ -88,10 +88,18 @@ MESH = topology.Index(
 )
 
 
-def ranked_on_mesh(alarms: list[AlarmMessage], overrides: Override) -> Ranking:
+def mesh_inputs(overrides: Override) -> Inputs:
+    return Inputs(MESH, evidence(overrides), (), SETTINGS)
+
+
+def correlated_on_mesh(alarms: list[AlarmMessage], overrides: Override) -> Correlated:
     """The one incident `alarms` form on MESH, ranked on `evidence(overrides)`."""
     (incident,) = group(alarms, MESH, settings=SETTINGS, until=t(100))
-    return rank(incident, alarms, Inputs(MESH, evidence(overrides), (), SETTINGS))
+    return Correlated(incident, rank(incident, alarms, mesh_inputs(overrides)))
+
+
+def ranked_on_mesh(alarms: list[AlarmMessage], overrides: Override) -> Ranking:
+    return correlated_on_mesh(alarms, overrides).ranking
 
 
 def each(cells: Iterable[str], intervals: Iterable[int], **values: float) -> Override:

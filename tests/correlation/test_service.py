@@ -4,7 +4,7 @@ clock (milestone 3, step 7). Alarms and `t(i)`: `tests/correlation/conftest.py`.
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from dataclasses import astuple, dataclass, field, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -26,10 +26,9 @@ from correlation import service as svc
 from correlation.pipeline import correlate
 from correlation.rank import EvidenceWindow, Inputs
 from models import tracking
-from producer.topology import LINK_COLUMNS
 from streaming import features
 from tests.classification.conftest import PARAMS, fitted, frame, row
-from tests.correlation.conftest import MESH, SETTINGS, alarm, t
+from tests.correlation.conftest import SETTINGS, alarm, t
 from tests.factories import INDEX, flat_baseline
 from tests.fakes import FakeConsumer, FakeKafkaMessage
 
@@ -332,42 +331,6 @@ def test_invalid_messages_are_skipped() -> None:
         FakeKafkaMessage(value_=good.to_json(), error_="broker error"),
     ]
     assert svc.parse(batch) == [good]
-
-
-class _TopologyReader:
-    """Answers `SELECT <columns> FROM <table>` from in-memory rows, by table name."""
-
-    def __init__(self, tables: dict[str, list[tuple[object, ...]]]) -> None:
-        self.tables, self.rows = tables, list[tuple[object, ...]]()
-
-    def execute(self, query: Any) -> _TopologyReader:
-        self.rows = self.tables[query.as_string(None).rsplit('"', 2)[-2]]
-        return self
-
-    def fetchall(self) -> list[tuple[object, ...]]:
-        return self.rows
-
-
-def _topology_rows(links: bool) -> dict[str, list[tuple[object, ...]]]:
-    nodes = [astuple(n) for n in MESH.nodes.values()]
-    return {
-        "topology_nodes": nodes,
-        "topology_links": [tuple(getattr(k, c) for c in LINK_COLUMNS) for k in MESH.links.values()]
-        if links
-        else [],
-    }
-
-
-def test_the_topology_loads_with_its_links() -> None:
-    index = svc.load_index(_TopologyReader(_topology_rows(links=True)))
-    assert index.nodes == MESH.nodes
-    assert index.links == MESH.links
-    assert index.route("SITE-2") == MESH.route("SITE-2")  # the mesh, not the tree
-
-
-def test_a_topology_without_links_is_refused() -> None:
-    with pytest.raises(RuntimeError, match="topology_links is empty"):
-        svc.load_index(_TopologyReader(_topology_rows(links=False)))
 
 
 def test_the_shipped_service_config_loads() -> None:

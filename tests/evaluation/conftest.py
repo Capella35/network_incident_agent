@@ -146,7 +146,7 @@ def correlated(
 def labeled_incidents(truth: list[str]) -> pl.DataFrame:
     """Hand-written incident feature rows `I-0`.. with true labels `truth`."""
     rows = frame([row(f"I-{i}", None) for i in range(len(truth))])
-    return rows.with_columns(pl.Series(labels.LABEL, truth))
+    return labels.with_truth(rows, truth, [[]] * len(truth))
 
 
 def labeler_output(

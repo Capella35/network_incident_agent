@@ -5,6 +5,7 @@ the "nothing wrong" type; the summary's counts (milestone 4, step 3). Topology a
 from __future__ import annotations
 
 from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,7 +20,7 @@ from evaluation import correlation_report, ground_truth, labels
 from evaluation.ground_truth import Fault
 from producer.injector import Impact
 from streaming import offline
-from tests.correlation.conftest import alarm, alarms, each, inputs, t
+from tests.correlation.conftest import MESH, alarm, alarms, each, inputs, t
 from tests.evaluation.conftest import correlated, fault
 from tests.factories import INDEX, alarm_frame, flat_baseline
 
@@ -91,7 +92,9 @@ def fake_pipeline(monkeypatch: pytest.MonkeyPatch, *, scored_schedule: str = SCH
         fault_schedule=scored_schedule,
     )
     champion = SimpleNamespace(version="7", package=SimpleNamespace(tuned=None))
-    monkeypatch.setattr(labels.validation_report, "champion_scored", lambda _d: nullcontext(champ))
+    monkeypatch.setattr(
+        labels.validation_report, "champion_scored", lambda _d, *, new_schedule: nullcontext(champ)
+    )
     monkeypatch.setattr(labels.validation_report, "loaded_champion", lambda: nullcontext(champion))
     monkeypatch.setattr(labels.validation_report, "require_packaged_with", lambda *_a: None)
     monkeypatch.setattr(
@@ -153,13 +156,14 @@ def test_mislabels_count_other_categories_overall_and_per_true_category() -> Non
         {
             col.KEY: ["a", "b", "c", "d"],
             labels.LABEL: ["site_power", "site_power", "backhaul", nothing],
+            labels.TWINS: [["link_cut"], ["link_cut"], [], []],
         }
     )
     found = labels.mislabels(
         truth, _predicted(["d", "c", "b", "a"], [nothing, "backhaul", "cell_outage", "site_power"])
     )
     assert (found.overall.wrong, found.overall.total, found.overall.rate) == (1, 4, 0.25)
-    assert found.by_category["site_power"] == labels.Rate(1, 2)
+    assert found.by_category["site_power"] == labels.Rate(1, 2)  # cell_outage: not its twin
     assert found.by_category["congestion"] == labels.Rate(0, 0)  # no incident: no rate
     metrics = found.mlflow_metrics()
     assert metrics["mislabel_rate"] == 0.25
@@ -168,3 +172,37 @@ def test_mislabels_count_other_categories_overall_and_per_true_category() -> Non
     assert metrics["incidents_congestion"] == 0.0
     with pytest.raises(ValueError, match="not for the labeled incidents"):
         labels.mislabels(truth, _predicted(["a"], ["site_power"]))
+
+
+def test_a_label_naming_a_twin_is_still_a_mislabel_but_counted_apart() -> None:
+    truth = pl.DataFrame(
+        {
+            col.KEY: ["a", "b"],
+            labels.LABEL: ["site_power", "link_cut"],
+            labels.TWINS: [["link_cut"], ["site_power"]],
+        }
+    )
+    found = labels.mislabels(truth, _predicted(["a", "b"], ["link_cut", "link_cut"]))
+    assert found.overall == labels.Rate(1, 2, twin=1)
+    assert found.by_category["site_power"].excusing_twins() == labels.Rate(0, 1)
+    assert found.mlflow_metrics()["mislabels_twin"] == 1.0
+    table = "\n".join(labels.mislabel_table(found, found))
+    assert "| **overall** | 1/2 (50.0%) | 1/2 (50.0%) | 0/2 (0.0%) | 0/2 (0.0%) |" in table
+
+
+def test_twins_are_the_other_types_rooted_at_a_failure_with_the_same_footprint() -> None:
+    def fault(fault_type: str, root: str, level: str) -> Fault:
+        return replace(SITE_POWER, fault_type=fault_type, root_node=root, root_level=level)
+
+    # On MESH: SITE-1's only uplink is LNK-1; AGG-1 down isolates SITE-1 alone (SITE-2 has a
+    # backup), as does cutting LNK-5 and LNK-6 together.
+    assert labels.twins_of(fault("site_power", "SITE-1", "Site"), MESH) == ["backhaul", "link_cut"]
+    assert labels.twins_of(fault("link_cut", "LNK-1", "Link"), MESH) == ["backhaul", "site_power"]
+    # SITE-2 has one cell, and its two uplinks cut together isolate it alone
+    assert labels.twins_of(fault("site_power", "SITE-2", "Site"), MESH) == [
+        "cell_outage",
+        "link_cut",
+    ]
+    assert labels.twins_of(fault("config_push", "SITE-1", "Site"), MESH) == []  # not a loss
+    assert labels.twins_of(fault("cell_outage", "CELL-1-1", "Cell"), MESH) == []
+    assert labels.twins_of(None, MESH) == []  # a false incident

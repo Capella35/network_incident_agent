@@ -33,34 +33,70 @@ from classification import columns
 from classification import features as incident_features
 from common import alarms, process, splits
 from common.domain import load_domain
+from common.domain.signatures import Predicate, load_signatures
 from correlation.group import Incident
 from correlation.pipeline import Correlated, correlate
 from evaluation import correlation_report, ground_truth, metrics, validation_report
 from evaluation.ground_truth import Fault
 from models import cli, detectors, tracking, tune
-from producer import data_prep
+from producer import data_prep, topology
 from streaming import features, offline
 
 log = logging.getLogger("evaluation.labels")
 
 LABEL = "fault_type"
+# The other real fault types whose root could fail with the same footprint as the true fault's
+# (`twins_of`): informational only, never a feature, the gate or a bar.
+TWINS = "twin_fault_types"
 SPLITS = (splits.Split.TRAIN, splits.Split.VALIDATION)  # never the test weeks (Rule 7)
 
 
 @dataclass(frozen=True)
 class Labeled:
     split: splits.Split
-    frame: pl.DataFrame  # `classification.features.frame` + `LABEL`
+    frame: pl.DataFrame  # `classification.features.frame` + `LABEL`, `TWINS`
     champion_version: str
     fault_schedule: str
 
 
+def graded_of(incident: Incident, faults: Sequence[Fault]) -> Fault | None:
+    """The fault `incident` is graded against (the M2 matching rule); None if it matches none."""
+    found = metrics.matched_faults(incident, faults)
+    return metrics.graded_fault(incident, found) if found else None
+
+
 def label_of(incident: Incident, faults: Sequence[Fault]) -> str:
     """The graded fault's type, or the domain's `no_fault()` if `incident` matches none."""
-    found = metrics.matched_faults(incident, faults)
-    if not found:
-        return load_domain().no_fault()
-    return metrics.graded_fault(incident, found).fault_type
+    graded = graded_of(incident, faults)
+    return load_domain().no_fault() if graded is None else graded.fault_type
+
+
+# The signatures of a loss of service: a failure with a footprint (twins are only among these).
+_LOSS = frozenset({Predicate.CELL_DOWN, Predicate.SITE_CELLS_DOWN, Predicate.SITES_UNREACHABLE})
+
+
+def twins_of(fault: Fault | None, index: topology.Index) -> list[str]:
+    """The other loss-of-service fault types (`_LOSS`) that may be rooted at a failure (a node,
+    a link or a compound pair) cutting off exactly the cells `fault`'s failure cuts off,
+    sorted: its twins, which the telemetry cannot tell from it (milestone 10: a site's power
+    and its only uplink). None for a false incident or a fault that is not a loss of service."""
+    loss = sorted(s.fault for s in load_signatures().values() if s.predicate in _LOSS)
+    if fault is None or fault.fault_type not in loss:
+        return []
+    domain = load_domain()
+    transport = domain.transport_type().name
+    failures = [
+        *((frozenset({n}), node.node_type) for n, node in index.nodes.items()),
+        *((frozenset({k}), transport) for k in index.links),
+        *((frozenset(pair), transport) for pair in (index.compound_pairs() if index.links else ())),
+    ]
+    footprint = index.lost_cells(fault.failed)
+    levels = {
+        level
+        for failed, level in failures
+        if failed != fault.failed and index.lost_cells(failed) == footprint
+    }
+    return [f for f in loss if f != fault.fault_type and levels & set(domain.fault(f).root_levels)]
 
 
 @dataclass(frozen=True)
@@ -76,10 +112,11 @@ class Scoring:
 def _champion_alarms(data_dir: Path, split: splits.Split, days: list[date]) -> Scoring:
     """The champion's alarms on `days`. On the validation weeks through
     `validation_report.champion_scored`, which also refuses a champion promoted on other
-    validation data; the training weeks were never part of a promotion, so only its features
-    are checked (`require_packaged_with`)."""
+    validation data but for the fault schedule (milestone 10: detector v1 unchanged on the
+    mesh's new schedule); the training weeks were never part of a promotion, so only its
+    features are checked (`require_packaged_with`)."""
     if split is splits.Split.VALIDATION:
-        with validation_report.champion_scored(data_dir) as champ:
+        with validation_report.champion_scored(data_dir, new_schedule=True) as champ:
             v = champ.validation
             return Scoring(champ.version, v.reference, champ.alarms, champ.fault_schedule)
     return champion_features(data_dir, days)[0]
@@ -149,11 +186,25 @@ def correlated(
 def incident_frame(
     correlated: Sequence[Correlated], context: correlation_report.Context, faults: Sequence[Fault]
 ) -> pl.DataFrame:
-    """The incidents' classifier features (`classification.features.frame`) and their true
-    label `LABEL` (`label_of`)."""
+    """The incidents' classifier features (`classification.features.frame`), their true label
+    `LABEL` (`label_of`) and its twins `TWINS` (`twins_of`)."""
     frame = incident_features.frame(correlated, context.inputs, context.field_reports)
-    truth = [label_of(c.incident, faults) for c in correlated]
-    return frame.with_columns(pl.Series(LABEL, truth, pl.String))
+    graded = [graded_of(c.incident, faults) for c in correlated]
+    no_fault = load_domain().no_fault()
+    return with_truth(
+        frame,
+        [no_fault if g is None else g.fault_type for g in graded],
+        [twins_of(g, context.inputs.index) for g in graded],
+    )
+
+
+def with_truth(
+    frame: pl.DataFrame, truth: Sequence[str], twins: Sequence[list[str]]
+) -> pl.DataFrame:
+    """`frame` with each incident's true label (`LABEL`) and its twins (`TWINS`)."""
+    return frame.with_columns(
+        pl.Series(LABEL, truth, pl.String), pl.Series(TWINS, twins, pl.List(pl.String))
+    )
 
 
 def summary(labeled: Labeled) -> str:
@@ -189,6 +240,7 @@ def summary(labeled: Labeled) -> str:
 class Rate:
     wrong: int
     total: int
+    twin: int = 0  # of `wrong`: labeled as a twin of the true fault (`twins_of`)
 
     @property
     def rate(self) -> float | None:
@@ -200,6 +252,10 @@ class Rate:
             return "n/a (0 incidents)"
         return f"{self.wrong}/{self.total} ({self.rate:.1%})"
 
+    def excusing_twins(self) -> Rate:
+        """The mislabels a twin label does not count toward (informational, never the gate)."""
+        return Rate(self.wrong - self.twin, self.total)
+
 
 @dataclass(frozen=True)
 class Mislabels:
@@ -208,7 +264,11 @@ class Mislabels:
 
     def mlflow_metrics(self) -> dict[str, float]:
         """Counts and rates, overall and per true category (rates only where it has incidents)."""
-        out = {"incidents": float(self.overall.total), "mislabels": float(self.overall.wrong)}
+        out = {
+            "incidents": float(self.overall.total),
+            "mislabels": float(self.overall.wrong),
+            "mislabels_twin": float(self.overall.twin),
+        }
         if self.overall.rate is not None:
             out["mislabel_rate"] = self.overall.rate
         for c, r in self.by_category.items():
@@ -219,15 +279,23 @@ class Mislabels:
 
 
 def mislabel_table(baseline: Mislabels, classifier: Mislabels) -> list[str]:
-    """Markdown lines: mislabels / incidents (rate) per true category and overall."""
+    """Markdown lines: mislabels / incidents (rate) per true category and overall, then the
+    same with a twin label not counted (informational)."""
+
+    def row(name: str, b: Rate, c: Rate) -> str:
+        cells = (b.text(), c.text(), b.excusing_twins().text(), c.excusing_twins().text())
+        return f"| {name} | {' | '.join(cells)} |"
+
     return [
-        "| True category | Signature baseline | Classifier |",
-        "|---|---:|---:|",
-        *(
-            f"| {c} | {baseline.by_category[c].text()} | {classifier.by_category[c].text()} |"
-            for c in load_domain().faults
-        ),
-        f"| **overall** | {baseline.overall.text()} | {classifier.overall.text()} |",
+        "| True category | Signature baseline | Classifier | Baseline, twin excused | "
+        "Classifier, twin excused |",
+        "|---|---:|---:|---:|---:|",
+        *(row(c, baseline.by_category[c], classifier.by_category[c]) for c in load_domain().faults),
+        row("**overall**", baseline.overall, classifier.overall),
+        "",
+        "*Twin excused* is informational, never the gate or a bar: a label naming a twin of the "
+        "true fault (a failure with the same footprint, e.g. a site's power and its only uplink) "
+        "is not counted; the telemetry cannot tell twins apart.",
     ]
 
 
@@ -237,14 +305,19 @@ def mislabels(labeled: pl.DataFrame, predicted: pl.DataFrame) -> Mislabels:
     key = columns.KEY
     if sorted(labeled[key].to_list()) != sorted(predicted[key].to_list()):
         raise ValueError("the predictions are not for the labeled incidents")
-    joined = labeled.select(key, LABEL).join(predicted.select(key, columns.CATEGORY), on=key)
-    wrong = joined.with_columns(wrong=pl.col(LABEL) != pl.col(columns.CATEGORY))
+    joined = labeled.select(key, LABEL, TWINS).join(predicted.select(key, columns.CATEGORY), on=key)
+    wrong = joined.with_columns(wrong=pl.col(LABEL) != pl.col(columns.CATEGORY)).with_columns(
+        twin=pl.col("wrong") & pl.col(TWINS).list.contains(pl.col(columns.CATEGORY))
+    )
     counts = {
-        label: Rate(int(n_wrong), n)
-        for label, n_wrong, n in wrong.group_by(LABEL).agg(pl.col("wrong").sum(), pl.len()).rows()
+        label: Rate(int(n_wrong), n, int(n_twin))
+        for label, n_wrong, n_twin, n in wrong.group_by(LABEL)
+        .agg(pl.col("wrong").sum(), pl.col("twin").sum(), pl.len())
+        .rows()
     }
     by = {c: counts.get(c, Rate(0, 0)) for c in load_domain().faults}
-    return Mislabels(Rate(int(wrong["wrong"].sum()), wrong.height), by)
+    overall = Rate(int(wrong["wrong"].sum()), wrong.height, int(wrong["twin"].sum()))
+    return Mislabels(overall, by)
 
 
 def main(argv: list[str] | None = None) -> int:

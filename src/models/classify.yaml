@@ -22,3 +22,8 @@ search:
   # incident often matches no signature at all (0.0; 16 of 54 on validation, 2026-11-30), so any
   # threshold above 0 labels it no_fault, and a continuous search never tries 0 (DECISIONS.md).
   no_fault_below: {low: 0.0, high: 1.0, step: 0.05}
+
+# Tried first, the other parameters sampled. The rule off (0.0): TPE rarely samples a grid's end,
+# and on the mesh 200 trials never did, though off mislabels 4 fewer (2026-12-24, DECISIONS.md).
+first_trials:
+  - {no_fault_below: 0.0}

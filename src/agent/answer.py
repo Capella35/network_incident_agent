@@ -7,8 +7,9 @@ shown as verified, from the database (as `readonly`) and this run's own tool res
 - every hypothesis marked supported or ruled out matches a `check_signature` result of this run
   for the investigated incident, and a real fault type answered is one it supports;
 - the root node exists, is at one of the fault's root levels and has every affected cell under
-  it; a fault needing a change event cites one on an affected site by the onset
-  (`specs/01-domain-model.md` §4);
+  it; a root link (milestone 10) exists and, with any other link the answer cites (a compound
+  cut), cuts off or reroutes every affected cell's site on the SYNTHETIC mesh; a fault needing a
+  change event cites one on an affected site by the onset (`specs/01-domain-model.md` §4);
 - every cited ID exists in the run and fits the incident's time range: alarms inside its span,
   change events from `max_span` before its onset to its end (A4).
 An empty list means verified.
@@ -132,21 +133,31 @@ def _root(answer: Answer, scope: Scope, inc: dict[str, Any]) -> list[str]:
     if answer.fault_type not in DOMAIN.real_faults():
         return []
     fault, root = DOMAIN.fault(answer.fault_type), answer.root_node
-    level = None if root is None else DOMAIN.topology_type_of(root)
+    level = None if root is None else DOMAIN.element_type_of(root)
     if root is None or level is None:
-        return [f"{answer.fault_type} needs a root_node (a topology node ID)"]
-    if not tools.known_nodes(scope.conn, [root]):
+        return [f"{answer.fault_type} needs a root_node (a topology node or link ID)"]
+    link = level == DOMAIN.transport_type()
+    if not (tools.known_links if link else tools.known_nodes)(scope.conn, [root]):
         return [f"root_node {root} does not exist"]
     found = []
     if level.name not in fault.root_levels:
         found.append(f"root_node {root} is a {level.name}, not a root level of {fault.name}")
-    if outside := sorted(
-        set(inc["affected_cells"]) - set(tools.under(scope.conn, [root], tools.CELL)[root])
-    ):
+    if outside := sorted(set(inc["affected_cells"]) - _explained(answer, root, scope, link=link)):
         found.append(f"affected cells not under root_node {root}: {outside}")
     if fault.needs_change_event and not _change_before(answer, scope, inc):
         found.append(f"{fault.name} cites no change event on an affected site by the onset")
     return found
+
+
+def _explained(answer: Answer, root: str, scope: Scope, *, link: bool) -> set[str]:
+    """The cells a root explains: a node's cells under it; a link's (with the other links the
+    answer cites), the cells of the sites it cuts off or reroutes."""
+    if not link:
+        return set(tools.under(scope.conn, [root], tools.CELL)[root])
+    index = tools.mesh(scope.conn)
+    down = frozenset({root, *(i for i in answer.cited() if i in index.links)})
+    sites = {*index.isolated_by(down), *index.rerouted_by(down)}
+    return {cell for cell, site in index.cell_sites().items() if site in sites}
 
 
 _CHANGES = (
@@ -178,6 +189,7 @@ class _Known:
     alarms: dict[str, datetime]
     changes: dict[str, datetime]
     nodes: set[str]
+    links: set[str]
     earliest: datetime  # a change event may precede the onset by `max_span`
     opened: datetime
     updated: datetime
@@ -192,7 +204,9 @@ class _Known:
             return _within(at, self.earliest, self.updated, "change event", "window")
         if DOMAIN.topology_type_of(cited):
             return None if cited in self.nodes else "no such topology node"
-        return "not an incident, alarm, change event or topology node ID"
+        if DOMAIN.transport_type().matches(cited):
+            return None if cited in self.links else "no such transport link"
+        return "not an incident, alarm, change event, topology node or link ID"
 
 
 def _within(
@@ -212,11 +226,13 @@ def _citations(answer: Answer, scope: Scope, inc: dict[str, Any], incident_id: s
     alarms = [i for i in cited if _ALARM.matches(i)]
     changes = [i for i in cited if _CHANGE.matches(i)]
     nodes = [i for i in cited if DOMAIN.topology_type_of(i)]
+    links = [i for i in cited if DOMAIN.transport_type().matches(i)]
     known = _Known(
         incident_id=incident_id,
         alarms=dict(rows(_ALARMS, alarms, scope.run)),
         changes={c: at for c, _, at in rows(_CHANGES, changes, scope.run)},
         nodes=tools.known_nodes(scope.conn, nodes),
+        links=tools.known_links(scope.conn, links),
         earliest=inc["opened_at"] - scope.limits.max_span,
         opened=inc["opened_at"],
         updated=inc["updated_at"],

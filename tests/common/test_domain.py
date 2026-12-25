@@ -249,6 +249,14 @@ def test_a_node_ids_topology_type_comes_from_its_id_format() -> None:
     assert domain.topology_type_of("") is None
 
 
+def test_a_root_candidates_type_is_a_nodes_or_the_transport_type_for_a_link() -> None:
+    domain = load_domain()
+    assert domain.element_type_of("SITE-3") == domain.entity("Site")
+    assert domain.element_type_of("LNK-7") == domain.transport_type()
+    assert domain.topology_type_of("LNK-7") is None  # not a node
+    assert domain.element_type_of("ALM-x") is None
+
+
 # --- transport links (milestone 10) -------------------------------------------------------
 
 

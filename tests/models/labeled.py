@@ -30,11 +30,11 @@ def fake_labels(monkeypatch: pytest.MonkeyPatch, validation: pl.DataFrame) -> No
     truth = [*TRAIN_TYPES, NOTHING]
     by_split = {
         splits.Split.TRAIN: labels.Labeled(
-            splits.Split.TRAIN, x.with_columns(pl.Series(labels.LABEL, y)), "4", "train-fp"
+            splits.Split.TRAIN, labels.with_truth(x, y, [[]] * len(y)), "4", "train-fp"
         ),
         splits.Split.VALIDATION: labels.Labeled(
             splits.Split.VALIDATION,
-            validation.with_columns(pl.Series(labels.LABEL, truth)),
+            labels.with_truth(validation, truth, [[]] * len(truth)),
             "4",
             "val-fp",
         ),

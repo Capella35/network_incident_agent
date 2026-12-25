@@ -1,14 +1,15 @@
 """Test doubles shared by unit tests: a fake Kafka message and producer, a manual clock, fake
-database settings."""
+database settings, a fake topology reader."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import nullcontext
-from dataclasses import dataclass, field
+from dataclasses import astuple, dataclass, field
 from typing import Any
 
 from common import telemetry
+from producer.topology import LINK_COLUMNS, Index
 
 
 @dataclass
@@ -118,3 +119,28 @@ class FakeDbSettings:
 
     def connect(self) -> Any:
         return nullcontext(self.conn)
+
+
+class TopologyReader:
+    """Answers `SELECT <columns> FROM <table>` from in-memory rows, by table name (the queries of
+    `producer.topology.index_from_db`)."""
+
+    def __init__(self, tables: dict[str, list[tuple[object, ...]]]) -> None:
+        self.tables, self.rows = tables, list[tuple[object, ...]]()
+
+    def execute(self, query: Any) -> TopologyReader:
+        self.rows = self.tables[query.as_string(None).rsplit('"', 2)[-2]]
+        return self
+
+    def fetchall(self) -> list[tuple[object, ...]]:
+        return self.rows
+
+
+def topology_rows(index: Index, *, links: bool = True) -> dict[str, list[tuple[object, ...]]]:
+    """`index`'s Postgres `topology_nodes` and `topology_links` rows (`links=False`: none)."""
+    return {
+        "topology_nodes": [astuple(n) for n in index.nodes.values()],
+        "topology_links": [tuple(getattr(k, c) for c in LINK_COLUMNS) for k in index.links.values()]
+        if links
+        else [],
+    }

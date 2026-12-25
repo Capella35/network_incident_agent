@@ -37,7 +37,7 @@ class Refused(ValueError):
 @dataclass(frozen=True)
 class Correction:
     """An operator's corrected labels: a category from `faults.yaml` and, for a real fault, the
-    root node (a topology node ID)."""
+    root (a topology node or, milestone 10, a link ID)."""
 
     fault_category: str
     root_node_id: str | None
@@ -52,7 +52,7 @@ class Correction:
             raise Refused(f"unknown fault category {self.fault_category!r}")
         if not fault.is_real:  # nothing wrong: no root, severity or team
             return {"fault_category": fault.name, "note": self.note}
-        level = domain.topology_type_of(self.root_node_id or "")
+        level = domain.element_type_of(self.root_node_id or "")
         if level is None or level.name not in fault.root_levels:
             raise Refused(
                 f"{fault.name} is rooted at {' or '.join(fault.root_levels)}; "

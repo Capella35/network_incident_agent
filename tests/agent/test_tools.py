@@ -45,6 +45,7 @@ WHITELIST = {
         "root_candidates", "constraint_violations", "fault_category", "severity",
         "owning_team", "classifier_confidence", "label_violations", "status",
         "field_report_synthetic", "alarms", "affected_cells", "total", "truncated",
+        "root_twins",
     },
     "get_topology": {"node", "ancestors", "descendants", "total", "truncated"},
     "query_kpis": {"kpis", "median_before", "rows", "total", "truncated"},
@@ -53,6 +54,9 @@ WHITELIST = {
     "check_signature": {
         "fault_type", "predicate", "thresholds", "checks",
         "supported", "citation",
+    },
+    "transport_paths": {
+        "site_id", "uplinks", "main_route", "backup_route", "predicted", "citation",
     },
 }  # fmt: skip
 
@@ -245,10 +249,76 @@ def test_check_signature_refuses_no_fault_and_unstored_checks() -> None:
     )
 
 
+# --- Milestone 10: links, twins and transport paths on the MESH fixture --------------------
+
+# SITE (SITE-1) down: its power ranks first; its aggregation node (SITE-2 reroutes), its only
+# uplink and the pair cutting its aggregation node off are its twins; LNK-2 is not one.
+SITE_DOWN = [
+    {"node_id": SITE, "score": 0.9, "signature": "site_power", "matches": {"site_power": 1.0}},
+    {"node_id": "LNK-1", "score": 0.9, "signature": "link_cut", "matches": {"link_cut": 1.0}},
+    {"node_id": "LNK-5", "also": "LNK-6", "score": 0.9, "signature": "link_cut",
+     "matches": {"link_cut": 1.0}},
+    {"node_id": "LNK-2", "score": 0.2, "signature": None, "matches": {"link_cut": 0.0}},
+]  # fmt: skip
+
+
+def _site_down() -> Any:
+    return scope({"FROM incidents i": [incident_row(root_candidates=SITE_DOWN)]})[0]
+
+
+def test_get_incident_names_the_roots_twins_and_a_pairs_second_link() -> None:
+    got = ok(_site_down(), "get_incident", incident_id=INCIDENT)
+    assert got["root_twins"] == [["LNK-1"], ["LNK-5", "LNK-6"]]
+    assert got["root_candidates"][2] == {
+        "node_id": "LNK-5", "also": "LNK-6", "score": 0.9, "signature": "link_cut"
+    }  # fmt: skip
+
+
+def test_check_signature_reads_link_candidates_and_pairs() -> None:
+    got = ok(_site_down(), "check_signature", fault_type="link_cut", incident_id=INCIDENT)
+    assert got["checks"] == [
+        {"node_id": "LNK-1", "level": "Link", "match": 1.0, "met": True},
+        {"node_id": "LNK-5", "also": "LNK-6", "level": "Link", "match": 1.0, "met": True},
+        {"node_id": "LNK-2", "level": "Link", "match": 0.0, "met": False},
+    ]
+
+
+def test_transport_paths_give_a_sites_routes_and_its_predicted_state() -> None:
+    sc = _site_down()
+    single = ok(sc, "transport_paths", incident_id=INCIDENT, site_id="SITE-1")
+    assert single["uplinks"] == [{"link_id": "LNK-1", "role": "main", "to": "AGG-1"}]
+    assert single["main_route"] == ("SITE-1", "LNK-1", "AGG-1", "LNK-6", "CORE-1")
+    assert single["backup_route"] is None  # single-homed
+    assert single["predicted"] == {"root": [SITE], "state": "cut_off", "route": None}
+    dual = ok(sc, "transport_paths", incident_id=INCIDENT, site_id="SITE-2")
+    assert dual["backup_route"] == ("SITE-2", "LNK-4", "AGG-2", "LNK-7", "CORE-1")
+    assert dual["predicted"]["state"] == "unaffected"  # SITE-1's power does not touch it
+    json.loads(
+        call(sc, "transport_paths", {"incident_id": INCIDENT, "site_id": "SITE-2"}).content()
+    )
+
+
+def test_transport_paths_predict_a_reroute_and_refuse_a_non_site() -> None:
+    main_cut = [{"node_id": "LNK-2", "score": 0.9, "signature": "link_cut", "matches": {}}]
+    sc, _ = scope({"FROM incidents i": [incident_row(root_candidates=main_cut)]})
+    got = ok(sc, "transport_paths", incident_id=INCIDENT, site_id="SITE-2")
+    assert got["predicted"]["state"] == "rerouted"
+    assert got["predicted"]["route"] == got["backup_route"]
+    assert "rejected parameters" in refused(sc, "transport_paths", incident_id=INCIDENT,
+                                            site_id="AGG-1")  # fmt: skip
+    assert "no such site" in refused(sc, "transport_paths", incident_id=INCIDENT, site_id="SITE-9")
+
+
+def test_without_a_loaded_topology_the_mesh_tools_say_so() -> None:
+    sc, db = scope({"FROM incidents i": [incident_row()]})
+    db.answers.pop('"topology_links"')
+    assert "topology_links is empty" in refused(sc, "get_incident", incident_id=INCIDENT)
+
+
 # --- The registry -------------------------------------------------------------------------
 
 
-def test_the_registry_holds_the_six_read_only_tools_with_schemas() -> None:
+def test_the_registry_holds_the_seven_read_only_tools_with_schemas() -> None:
     assert set(TOOLS) == set(WHITELIST)
     for tool in TOOLS.values():
         spec = tool.spec()["function"]

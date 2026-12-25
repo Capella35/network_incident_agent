@@ -20,7 +20,7 @@ import argparse
 import logging
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from functools import cache
@@ -220,12 +220,16 @@ def optimize(
     budget: Budget,
     seed: int,
     label: str,
+    first: Sequence[Mapping[str, float]] = (),
 ) -> optuna.Study:
     """Run an Optuna study of `objective` within `budget` (R4), sampled from `seed`, and log its
-    trial count, time and peak memory into the active MLflow run. Raises
+    trial count, time and peak memory into the active MLflow run. The `first` trials take
+    those parameter values (the rest sampled), counted in the budget. Raises
     `process.OverBudgetError` (R1) after the trials if the process went over its memory budget."""
     sampler = optuna.samplers.TPESampler(seed=seed)
     study = optuna.create_study(direction=direction, sampler=sampler, study_name=label)
+    for params in first:
+        study.enqueue_trial(dict(params))
     t0 = time.perf_counter()
     study.optimize(objective, n_trials=budget.n_trials, timeout=budget.timeout_s)
     seconds = time.perf_counter() - t0

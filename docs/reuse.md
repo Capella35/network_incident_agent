@@ -39,7 +39,7 @@ Search before you write (`CLAUDE.md` → Code quality). Existing helpers, by mod
 - `streaming.scoring.stamp` (alarm rows → message columns)
 - `streaming.features.Spec.matches`
 - `tests/k8s.py` (the Kubernetes app manifests as YAML: `docs()`, `one(kind, name)`)
-- `tests/fakes.py` (fake Kafka message and producer, fake clock, `FakeDbSettings` for a patched `DbSettings.from_env`)
+- `tests/fakes.py` (fake Kafka message and producer, fake clock, `FakeDbSettings` for a patched `DbSettings.from_env`, `TopologyReader` + `topology_rows` for `topology.index_from_db`)
 - `tests/integration/conftest.py` (throwaway topics, producer, writer connection, read-back)
 - `models.tracking.register` / `log_pyfunc` (register + alias any model; log a pyfunc with its code)
 - `models.tune.optimize` (a budgeted, seeded Optuna study, R1/R4)
@@ -54,8 +54,10 @@ Search before you write (`CLAUDE.md` → Code quality). Existing helpers, by mod
 - `correlation.evidence.telemetry_rows` (an incident window's `telemetry_raw` rows)
 - `models.tracking.detector_spec` (a detector version's feature spec)
 - `common.domain` `Lifecycle.actions_from` / `correcting` / `Domain.topology_type_of`
-- `common.domain` `Domain.transport_type` / `link_role` / `check_link` (Milestone 10 transport links: which roles join which node types)
-- `producer.topology.Index.route` / `isolated_by` / `rerouted_by`, `load_links` (M10: a site's route to the core and which sites a failure cuts off or moves)
+- `common.domain` `Domain.transport_type` / `link_role` / `check_link` (Milestone 10 transport links: which roles join which node types); `Domain.element_type_of` (a root candidate's type: a node's, or Link)
+- `producer.topology.Index.route` / `isolated_by` / `rerouted_by`, `load_links` (M10: a site's route to the core and which sites a failure cuts off or moves); `Index.uplinks` (a site's links, main first); `topology.index_from_db` (the mesh from Postgres: correlator service, console, agent)
+- `correlation.explain.root_view` / `failed` (M10: a stored ranking's root, its twins and its PREDICTED cut-off and rerouted sites; the console and the agent)
+- `evaluation.labels.twins_of` / `with_truth` (M10: a fault's twin types; a frame with `LABEL` and `TWINS`, informational "twin excused" mislabels)
 - `producer.topology.Index.uplink_nodes` (M10: a site's transport segment, the correlator's grouping key); `Index.compound_pairs` (the link pairs one fault can cut); `Index.lost_cells` (M10: the cells a failure of nodes and links cuts off, its footprint; cached); `topology.split_failures` (failures the grouping would split)
 - `evaluation.mesh_bars.measure` / `render` (M10: every bar with both denominators; impact and no-impact faults never merged)
 - `evaluation.ground_truth.made_from` (M10: the topology-links and transport-calibration hashes a schedule was made with, for every report)

@@ -8,9 +8,11 @@ Never ground truth (Rule 6): the label is joined in `src/evaluation/`, for train
 Evidence is read only inside `rank.evidence_window`, the rows the streaming correlator holds
 when it ranks an incident, so streamed and offline features agree. Columns (named in
 `classification.columns`: `columns()`, `schema()`):
-- blast radius: `n_alarms`, `n_cells`, `n_sites`, `duration_intervals` (no aggregation-node
-  count: an incident is grouped under one aggregation node, so it would always be 1);
-- `root_is_<level>`: 1.0 for the top candidate's topology level, else 0.0;
+- blast radius: `n_alarms`, `n_cells`, `n_sites`, `n_aggregation_nodes` (the incident's sites'
+  own aggregation nodes: grouped over the transport segment, milestone 10, one incident can
+  span several), `duration_intervals`;
+- `root_is_<level>`: 1.0 for the top candidate's level (a topology type, or the transport type
+  for a link or a pair of links), else 0.0;
 - `match_<fault type>`: the best match of that fault type's signature over all candidates, in
   [0, 1]; 0.0 where it applies to no candidate's level;
 - KPI deltas over the incident's cells and span: `min_traffic_ratio`, `median_traffic_ratio`,
@@ -65,8 +67,9 @@ from correlation.rank import (
 # Bump when a feature's meaning changes, so classifiers scored on other features are never
 # compared (`models.classify`). 2 (2026-11-30): `minutes_since_change` counts only a change
 # followed by a decline; the onset shape keeps its span (`rank.onset_lookback`) while the
-# evidence lookback grew.
-REVISION = 2
+# evidence lookback grew. 3 (2026-12-24, milestone 10): `n_aggregation_nodes` and
+# `root_is_Link` added.
+REVISION = 3
 
 
 def incident_features(
@@ -83,6 +86,7 @@ def incident_features(
         "n_alarms": len(incident.alarm_ids),
         "n_cells": len(incident.affected_cells),
         "n_sites": len(sites),
+        "n_aggregation_nodes": len({inputs.index.aggregation_node(s) for s in sites}),
         "duration_intervals": (incident.updated_at - incident.opened_at) // INTERVAL + 1,
         **_kpi_deltas(c, inputs, window),
         MINUTES_SINCE_CHANGE: _minutes_since_change(c, inputs),
