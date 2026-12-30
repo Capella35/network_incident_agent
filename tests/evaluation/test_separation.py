@@ -16,6 +16,7 @@ import pytest
 from common import splits
 from evaluation import ground_truth, separation
 from producer.injector import Impact
+from producer.topology import Index, Node
 from streaming import features, offline
 from tests.evaluation.conftest import DAY, SITE, fault, t
 
@@ -209,6 +210,35 @@ def test_the_trend_check_reads_the_training_weeks(
     assert "vs normal rows (train" in md and "hours 0-23" in md
     row = f"| {kpis[0]}_change_3 | 7.00 / 7.00 / 7.00 | 0.00 / 0.00 / 0.00 | 1 / 1 "
     assert row in md
+
+
+def test_neighbors_are_the_other_cells_of_the_site_and_the_other_sites_of_the_area() -> None:
+    index = Index(
+        [
+            Node("CORE", "Core", None, 45.0, 9.0),
+            *(Node(a, "AggregationNode", "CORE", 45.0, 9.0) for a in ("AGG-1", "AGG-2")),
+            *(
+                Node(s, "Site", a, 45.0, 9.0)
+                for s, a in (("S1", "AGG-1"), ("S2", "AGG-1"), ("S3", "AGG-2"))
+            ),
+        ]
+    )
+    load = {"a": ("S1", 6.0), "b": ("S1", 2.0), "c": ("S1", None), "d": ("S2", 1.0)}
+    load |= {"e": ("S2", 3.0), "f": ("S3", 50.0)}
+    rows = pl.DataFrame(
+        {
+            "cell_id": list(load),
+            "site_id": [s for s, _ in load.values()],
+            "interval_start": [t(70)] * 6,
+        }
+        | {s: [x for _, x in load.values()] for s in (LOAD_Z, f"{LOAD_Z}_mean_3")}
+    )
+    later = rows.with_columns(pl.lit(t(71)).alias("interval_start"), pl.col(LOAD_Z) * 0)
+    out = separation.with_neighbors(pl.concat([rows, later]), CFG, index).head(6)
+    # a - b; b - a; c has no value; d and e against each other; f has no neighbor
+    assert out[f"{LOAD_Z}_vs_site"].to_list() == [4.0, -4.0, None, -2.0, 2.0, None]
+    # S1 against the mean of S2 (2.0), S2 against the mean of S1's two values (4.0); S3 is alone
+    assert out[f"{LOAD_Z}_vs_area"].to_list() == [4.0, 0.0, None, -3.0, -1.0, None]
 
 
 def test_main_rejects_an_unknown_fault_type(caplog: pytest.LogCaptureFixture) -> None:
