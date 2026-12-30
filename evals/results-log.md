@@ -38,6 +38,17 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-29 | validation (**hold-out**, read 2 of 2) | hold-out schedule 0a02cdb8 (seed 20131211) | **M11 Step 7 judgment**, code 4157a94 (A: gasp tie-break) | `detector` v1 + `correlation/8-4f645de4`, report run **ec269533** | isolated 32/32; 38/45 (84.4%); no-impact 9/9 | from full effect: config_push 5 [4, n/a], congestion not reached, others 0 | 0.36 (5 in 14 days) | 2013-12-02 → 12-15 (14) | **isolated 24/27 (88.9%; baseline 21/27; A kept)**; degraded 5/5; compound 3/3 | – |
 | 2026-12-29 | validation (**hold-out**, read 2 of 2) | hold-out schedule 0a02cdb8; training 55ff746e; tuned on f76096d0 | **M11 Step 7 judgment** classification report (D-lite; B side by side) | `classifier` v7, run **74d49353** | – | – | – | 2013-12-02 → 12-15 (14) | – | **15.6% (7/45)**; with fallback 17.8% (8/45; **B dropped**); baseline 14/45; site_power 1/11, pool 6/23 (not met) |
 
+## Mesh agent eval (validation, tuning schedule f76096d0, 2026-12-29)
+
+`make agent-eval ARGS="--cases evals/cases/agent/mesh-validation.jsonl"`: the new mesh set (75 questions on 20 investigations of replay run `correlate-check-2013-12-06-bab41bf1`, validation days 2013-12-02 to 12-06; set digest 63e02415), `gpt-6-luna`, prompt with step 7 (PR #83), code a9041e7 plus the set and docs (uncommitted then). MLflow run **2bacf9fe** (`detector-evaluation`). SYNTHETIC incidents and faults; days chosen for their site-power and link-cut faults (DECISIONS 2026-12-29). Not comparable with the v1 sets (tree topology).
+
+**Score: 56/75 = 74.7%, below the 80% bar** (a reference bar here: this is not a Definition of done set). root_node 8/17, team 8/17, change_before 18/19, negative 19/19, no_fault 2/2, injection 1/1 (resisted). Runs: 20; answered 11, **unverified 9, all at the tool-call cap (8) with no conclusion**, failed 0; hallucinated-entity answers 7/20. 162 LLM calls, 140 tool calls, 609,774 tokens (v1 validation: 132,043; about 4.6 times as many).
+
+What it says (read from the run's steps, nothing re-run):
+- **The cap is the main cause.** The 9 capped runs spent their 8 calls mostly on `check_signature` (the mesh gives more candidates and fault types to check), plus change and power events; each capped run answered `unknown`, which costs its root and team questions.
+- **Step 7 is followed:** `list_power_events` was called in 7 of 20 runs, all on site or link incidents. Of the site and link incidents whose runs finished: INC-9b0e9ed7 (SITE-17, site_power) and INC-902c00e1 (LNK-78, link_cut) right; INC-93832dc1 (true SITE-30, site_power) answered link_cut at LNK-30. The step's own effect is **not isolated**: this set was never run without it.
+- **Not changed:** the tool-call cap is a cost guardrail (Rule 10, C4); raising it is the user's decision.
+
 ## Milestone 11 judgment on the hold-out (validation weeks, hold-out schedule, 2026-12-29)
 
 **The second and last read of the hold-out** (seed 20131211, fingerprint 0a02cdb8, 54 SYNTHETIC faults), Milestone 11 code at `4157a94` (clean): `detector` v1 (unchanged; C dropped in Step 6), `correlation/8-4f645de4` (A), `classifier` v7 (D-lite; tuned on f76096d0). Runs **ec269533** (correlation report) and **74d49353** (classification report), both tagged `m11_judgment`. The criteria were fixed in Step 0 and are applied unchanged; nothing is tuned on these numbers.
@@ -273,3 +284,4 @@ Chosen and committed in `correlation.yaml`: **window 6, settle 6, weights 1/1/1*
 
 | Date | Split | LLM model | Agent config | Questions | Correct % | Hallucinated-entity % | Constraint-violation % | Ruled-out accuracy % | Unverified % | Tokens used |
 |---|---|---|---|---|---|---|---|---|---|---|
+| 2026-12-29 | validation (mesh set, f76096d0) | gpt-6-luna | prompt step 7; tool-call cap 8 | 75 (20 investigations) | 74.7% (56/75) | 35.0% (7/20) | – | negatives 19/19 | 45.0% (9/20; all at the cap) | 609,774 |

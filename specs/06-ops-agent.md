@@ -45,7 +45,7 @@ The agent is instructed to reason like a NOC engineer:
 4. Mark each hypothesis **supported**, **ruled out**, or **unknown**, citing the predicate results.
 5. Answer with the best-supported hypothesis, or say "unknown" if none is supported.
 6. (Milestone 10) If the root has twins, name them together (e.g. a site's power, or its only uplink cut): the telemetry cannot tell them apart, so the engineer checks each.
-7. (Added 2026-12-29, after Milestone 11) If the twins are a site and the link(s) to it, call `list_power_events` for that site around the incident's opening (an hour each side, within the tool's 6 h span): a SYNTHETIC dying gasp sent as it lost service points to its power, none points to the cut. Gasps can be lost and some are false, so the answer still names both. Not yet measured: the frozen eval sets predate the mesh and hold no such twin.
+7. (Added 2026-12-29, after Milestone 11) If the twins are a site and the link(s) to it, call `list_power_events` for that site around the incident's opening (an hour each side, within the tool's 6 h span): a SYNTHETIC dying gasp sent as it lost service points to its power, none points to the cut. Gasps can be lost and some are false, so the answer still names both. The v1 eval sets predate the mesh and hold no such twin. On the mesh set (`evals/cases/agent/mesh-validation.jsonl`, `09-evals.md`; 2026-12-29) the agent calls it (7 of 20 runs) but scores 56/75 = 74.7%, with 9 of 20 runs stopped at the tool-call cap (8); the step's own effect is not isolated (`evals/results-log.md`).
 
 This keeps reasoning tied to checkable facts instead of free association, and makes wrong answers easy to diagnose.
 
