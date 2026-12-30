@@ -28,7 +28,7 @@ A compact, auto-generated summary of `entities.yaml`, `kpis.yaml`, and `faults.y
 | `query_kpis(node_ids, kpis, time_range)` | KPI values with units and baseline; KPI names validated against the catalog; time span capped |
 | `list_alarms(scope, time_range)` | Alarms with cell, interval, KPI, score |
 | `get_incident(incident_id)` | Incident record |
-| `check_signature(fault_type, incident_id)` | Each predicate of that fault's signature: true/false, measured value vs. threshold, and the rows used |
+| `check_signature(fault_types, incident_id)` | For each listed fault type, in one call (2026-12-29; it was one type per call, and on the mesh the checks used up the tool-call cap): its signature on each root candidate, true/false, measured value vs. threshold |
 | `list_change_events(node_ids, time_range)` | ChangeEvents |
 | `list_power_events(node_ids, time_range)` | Milestone 11: the SYNTHETIC dying gasps (PowerEvents) of the nodes' sites; some lost, some false |
 | `transport_paths(incident_id, site_id)` | Milestone 10: a site's uplinks, main and backup routes on the SYNTHETIC mesh, and its state (cut off, rerouted, unaffected) and route while the incident's top root candidate is down, PREDICTED from the topology only |
@@ -41,11 +41,11 @@ All are read-only, with fixed parameterized queries. **Cut for v1 (2026-12-06, D
 The agent is instructed to reason like a NOC engineer:
 1. Find the incident's affected entities and their common ancestor.
 2. List candidate fault types whose root level fits.
-3. Call `check_signature` for each candidate.
+3. Call `check_signature` once, for every fault type that fits a candidate.
 4. Mark each hypothesis **supported**, **ruled out**, or **unknown**, citing the predicate results.
 5. Answer with the best-supported hypothesis, or say "unknown" if none is supported.
 6. (Milestone 10) If the root has twins, name them together (e.g. a site's power, or its only uplink cut): the telemetry cannot tell them apart, so the engineer checks each.
-7. (Added 2026-12-29, after Milestone 11) If the twins are a site and the link(s) to it, call `list_power_events` for that site around the incident's opening (an hour each side, within the tool's 6 h span): a SYNTHETIC dying gasp sent as it lost service points to its power, none points to the cut. Gasps can be lost and some are false, so the answer still names both. The v1 eval sets predate the mesh and hold no such twin. On the mesh set (`evals/cases/agent/mesh-validation.jsonl`, `09-evals.md`; 2026-12-29) the agent calls it (7 of 20 runs) but scores 56/75 = 74.7%, with 9 of 20 runs stopped at the tool-call cap (8); the step's own effect is not isolated (`evals/results-log.md`).
+*(A step 7, added 2026-12-29 after Milestone 11, had the agent call `list_power_events` for a site-vs-uplink twin. It was **removed the same day** by a pre-registered ablation on the mesh set: 8/14 of the twin questions right with it and 8/14 without, at about 55k more tokens a run set (`evals/results-log.md`, DECISIONS 2026-12-29). The tool stays; the correlator already uses the gasps to rank the twins.)*
 
 This keeps reasoning tied to checkable facts instead of free association, and makes wrong answers easy to diagnose.
 

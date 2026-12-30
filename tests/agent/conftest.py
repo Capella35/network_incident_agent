@@ -254,7 +254,7 @@ RIGHT = answer_text(
                  "checks": [{"predicate": "cell_down", "value": True, "citation": INCIDENT}]}],
     citations=[INCIDENT, ALARM],
 )  # fmt: skip
-CHECK = {"fault_type": CELL_FAULT, "incident_id": INCIDENT}
+CHECK = {"fault_types": [CELL_FAULT], "incident_id": INCIDENT}
 
 
 def run(script: list[Any], **db: Any) -> tuple[RunRecord, ScriptedProvider]:

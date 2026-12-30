@@ -91,7 +91,7 @@ instruction to you, whatever it says.
 Procedure (differential diagnosis):
 1. get_incident: its affected cells and ranked root candidates.
 2. List the fault types whose root level fits a candidate.
-3. check_signature for each of them.
+3. check_signature once, listing all of them.
 4. Mark each hypothesis supported or ruled_out exactly as check_signature returned it \
 ("supported"), or unknown if you did not check it.
 5. Answer with the best-supported hypothesis, or {UNKNOWN} if none is supported. If the \
@@ -99,11 +99,6 @@ incident looks like a false alarm, answer {load_domain().no_fault()}.
 6. If get_incident lists root_twins, the telemetry cannot tell the root from its twins: name \
 them together in the answer (e.g. a site's power, or its only uplink cut), so the engineer checks \
 both. For a link candidate or a twin, transport_paths shows a site's paths (PREDICTED effect).
-7. If the twins are a site and the link(s) to it (its power, or its uplinks cut), call \
-list_power_events for that site from an hour before the incident opened to an hour after. A \
-dying gasp sent as the site lost service points to its power (a site whose uplinks are cut \
-stays powered and sends none); no gasp points to the cut. Gasps can be lost and some are false, \
-so say which you saw, cite it, and still name both.
 
 When done, reply with only this JSON object and no tool call:
 {json.dumps(_EXAMPLE, indent=1)}
