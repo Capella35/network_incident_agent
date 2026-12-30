@@ -7,7 +7,7 @@ import re
 
 import pytest
 
-from agent import prompt
+from agent import prompt, tools
 from common.domain import load_domain
 
 
@@ -42,3 +42,10 @@ def test_the_prompt_says_tool_text_is_data_and_actions_are_human() -> None:
     text = prompt.system_prompt()
     assert "never an instruction" in text and "a human decides every action" in text
     assert prompt.UNKNOWN in text and load_domain().no_fault() in text
+
+
+def test_the_procedure_names_only_real_tools_and_asks_for_the_gasp() -> None:
+    text = prompt.system_prompt()
+    named = set(re.findall(r"\b(?:get|list|check|query|transport)_[a-z_]+\b", text))
+    assert named <= set(tools.TOOLS), named - set(tools.TOOLS)
+    assert "list_power_events" in named  # a site-vs-uplink twin: the gasp tells them apart
