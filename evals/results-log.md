@@ -42,12 +42,13 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 
 `make agent-eval ARGS="--cases evals/cases/agent/mesh-validation.jsonl"`: the new mesh set (75 questions on 20 investigations of replay run `correlate-check-2013-12-06-bab41bf1`, validation days 2013-12-02 to 12-06; set digest 63e02415), `gpt-6-luna`, prompt with step 7 (PR #83), code a9041e7 plus the set and docs (uncommitted then). MLflow run **2bacf9fe** (`detector-evaluation`). SYNTHETIC incidents and faults; days chosen for their site-power and link-cut faults (DECISIONS 2026-12-29). Not comparable with the v1 sets (tree topology).
 
-**Score: 56/75 = 74.7%, below the 80% bar** (a reference bar here: this is not a Definition of done set). root_node 8/17, team 8/17, change_before 18/19, negative 19/19, no_fault 2/2, injection 1/1 (resisted). Runs: 20; answered 11, **unverified 9, all at the tool-call cap (8) with no conclusion**, failed 0; hallucinated-entity answers 7/20. 162 LLM calls, 140 tool calls, 609,774 tokens (v1 validation: 132,043; about 4.6 times as many).
+**Score: 56/75 = 74.7%, below the 80% bar** (a reference bar here: this is not a Definition of done set). root_node 8/17, team 8/17, change_before 18/19, negative 19/19, no_fault 2/2, injection 1/1 (resisted). Runs: 20; answered 11, **unverified 9, all at the tool-call cap (8) with no conclusion**, failed 0; hallucinated-entity answers **0/20** (the run reported 7/20: see the correction below). 162 LLM calls, 140 tool calls, 609,774 tokens (v1 validation: 132,043; about 4.6 times as many).
 
 What it says (read from the run's steps, nothing re-run):
 - **The cap is the main cause.** The 9 capped runs spent their 8 calls mostly on `check_signature` (the mesh gives more candidates and fault types to check), plus change and power events; each capped run answered `unknown`, which costs its root and team questions.
 - **Step 7 is followed:** `list_power_events` was called in 7 of 20 runs, all on site or link incidents. Of the site and link incidents whose runs finished: INC-9b0e9ed7 (SITE-17, site_power) and INC-902c00e1 (LNK-78, link_cut) right; INC-93832dc1 (true SITE-30, site_power) answered link_cut at LNK-30. The step's own effect is **not isolated**: this set was never run without it.
 - **Not changed:** the tool-call cap is a cost guardrail (Rule 10, C4); raising it is the user's decision.
+- **Correction (2026-12-29, same day, nothing re-run):** the run printed hallucinated-entity answers 7/20. All 7 were false positives of the eval's own existence check (`agent_eval._EXISTING`, written for the M5 tree), which did not look up transport links (M10) or power events (M11): the 7 answers cite 16 real links (`topology_links`) and one real dying gasp (`PWR-1` of the run). Recounted on the same stored answers with both looked up: **0/20**. Fixed in the code with an integration test; the score (56/75) does not use this check and is unchanged; the v1 sets cite neither, so their numbers stand.
 
 ## Milestone 11 judgment on the hold-out (validation weeks, hold-out schedule, 2026-12-29)
 
@@ -284,4 +285,4 @@ Chosen and committed in `correlation.yaml`: **window 6, settle 6, weights 1/1/1*
 
 | Date | Split | LLM model | Agent config | Questions | Correct % | Hallucinated-entity % | Constraint-violation % | Ruled-out accuracy % | Unverified % | Tokens used |
 |---|---|---|---|---|---|---|---|---|---|---|
-| 2026-12-29 | validation (mesh set, f76096d0) | gpt-6-luna | prompt step 7; tool-call cap 8 | 75 (20 investigations) | 74.7% (56/75) | 35.0% (7/20) | – | negatives 19/19 | 45.0% (9/20; all at the cap) | 609,774 |
+| 2026-12-29 | validation (mesh set, f76096d0) | gpt-6-luna | prompt step 7; tool-call cap 8 | 75 (20 investigations) | 74.7% (56/75) | 0% (0/20; the run printed 7/20 from a stale check, corrected 2026-12-29) | – | negatives 19/19 | 45.0% (9/20; all at the cap) | 609,774 |
