@@ -54,6 +54,19 @@ def test_the_violation_rate_counts_incidents_with_any_violation() -> None:
     assert cr.Scored.of(labeled, predicted).violations == labels.Rate(1, 3)
 
 
+def test_the_guard_counts_real_incidents_labeled_nothing_wrong_and_no_others() -> None:
+    labeled = labeled_incidents(["backhaul", "site_power", "backhaul", NOTHING, NOTHING])
+    predicted = labeler_output([NOTHING, NOTHING, "site_power", NOTHING, "backhaul"])
+    scored = cr.Scored.of(labeled, predicted)
+    assert scored.real_as_no_fault == labels.Rate(2, 3)
+    assert cr.metrics_of(scored)["m12.real_as_no_fault"] == 2.0
+
+
+def test_the_guard_allows_one_and_needs_a_real_incident_to_measure() -> None:
+    assert [cr.guard_bar(labels.Rate(n, 20)).met for n in (0, 1, 2)] == [True, True, False]
+    assert cr.guard_bar(labels.Rate(0, 0)).met is None
+
+
 def _scored(wrong: list[str]) -> cr.Scored:
     return cr.Scored.of(labeled_incidents(["backhaul", "backhaul"]), labeler_output(wrong))
 
@@ -95,6 +108,7 @@ def test_a_run_logs_the_report_from_the_registered_champion(champion: None) -> N
     assert run.data.tags["validation_schedule"] == "tuning"
     md = mlflow.artifacts.load_text(f"runs:/{run.info.run_id}/report.md")
     assert "| **overall** | 4/5 (80.0%) | 0/5 (0.0%) |" in md
+    assert f"| Real incidents labeled {NOTHING} | <= 1 | 0/4 (0.0%) | yes |" in md
     assert "## Confusion matrix: classifier" in md
     lines = mlflow.artifacts.load_text(f"runs:/{run.info.run_id}/incidents.csv").splitlines()
     header = [col.KEY, labels.LABEL, col.CATEGORY, col.CONFIDENCE, col.VIOLATIONS]

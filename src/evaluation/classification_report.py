@@ -15,8 +15,9 @@ and both mislabel counts equal the ones its gate recorded.
 
 Reported for both: mislabel rate overall and per true category (`labels.mislabels`, the only
 mislabel scoring), constraint-violation rate (share of incidents whose label breaks a domain
-constraint, `classification.model.violations`), and the confusion matrix (true x predicted
-category). One run in the MLflow experiment `detector-evaluation` (role `ROLE`): metrics,
+constraint, `classification.model.violations`), the Milestone 12 guard (real incidents labeled
+"nothing wrong", `real_as_no_fault`), and the confusion matrix (true x predicted category).
+One run in the MLflow experiment `detector-evaluation` (role `ROLE`): metrics,
 `report.md` and `incidents.csv` (one row per incident). Validation days only (Rule 7); tuning and
 reporting share them, so the numbers are optimistic until the test weeks at M6.
 """
@@ -41,12 +42,16 @@ from common import process, splits
 from common.domain import load_domain
 from correlation.service import load_labeler
 from evaluation import ground_truth, labels, m11_bars, report
+from evaluation.mesh_bars import Bar
 from models import classify, cli, detectors, tracking
 from producer import injector
 
 log = logging.getLogger("evaluation.classification_report")
 
 ROLE = "classification-report"
+# The Milestone 12 guard (specs/00-overview.md; set before any Milestone 12 code, Rule 5): a real
+# outage labeled a false alarm can be dismissed.
+MAX_REAL_AS_NO_FAULT = 1
 
 
 @dataclass(frozen=True)
@@ -56,6 +61,7 @@ class Scored:
     predicted: pl.DataFrame
     mislabels: labels.Mislabels
     violations: labels.Rate  # incidents whose label breaks a constraint, of all incidents
+    real_as_no_fault: labels.Rate  # real incidents labeled "nothing wrong", of the real ones
 
     @classmethod
     def of(cls, labeled: pl.DataFrame, predicted: pl.DataFrame) -> Scored:
@@ -64,6 +70,7 @@ class Scored:
             predicted,
             labels.mislabels(labeled, predicted),
             labels.Rate(broken, predicted.height),
+            real_as_no_fault(confusion(labeled, predicted)),
         )
 
 
@@ -78,6 +85,24 @@ def confusion(labeled: pl.DataFrame, predicted: pl.DataFrame) -> Counter[tuple[s
     if unknown := {c for pair in counts for c in pair if c not in known}:
         raise ValueError(f"categories outside the domain model: {sorted(map(str, unknown))}")
     return counts
+
+
+def real_as_no_fault(counts: Counter[tuple[str, str]]) -> labels.Rate:
+    """Of the real-fault incidents in `counts` (`confusion`), those labeled `no_fault()`."""
+    nothing = load_domain().no_fault()
+    real = {pair: n for pair, n in counts.items() if pair[0] != nothing}
+    return labels.Rate(sum(n for (_, p), n in real.items() if p == nothing), sum(real.values()))
+
+
+def guard_bar(r: labels.Rate) -> Bar:
+    """The Milestone 12 guard: a count, not a rate."""
+    met = r.wrong <= MAX_REAL_AS_NO_FAULT if r.total else None
+    return Bar(
+        f"Real incidents labeled {load_domain().no_fault()}",
+        f"<= {MAX_REAL_AS_NO_FAULT}",
+        r.text(),
+        met,
+    )
 
 
 def confusion_table(counts: Counter[tuple[str, str]]) -> list[str]:
@@ -115,8 +140,11 @@ def render(
             *labels.mislabel_table(baseline.mislabels, classifier.mislabels),
             "",
             *m11_bars.render(
-                "Milestone 11 mislabel bars (classifier)",
-                m11_bars.mislabel_bars(classifier.mislabels),
+                "Milestone 11 mislabel bars and Milestone 12 guard (classifier)",
+                [
+                    *m11_bars.mislabel_bars(classifier.mislabels),
+                    guard_bar(classifier.real_as_no_fault),
+                ],
             ),
             "",
             "## Constraint violations (incidents whose label breaks a domain constraint)",
@@ -157,6 +185,7 @@ def metrics_of(scored: Scored) -> dict[str, float]:
         **scored.mislabels.mlflow_metrics(),
         **m11_bars.mislabel_metrics(scored.mislabels),
         "violations": float(v.wrong),
+        "m12.real_as_no_fault": float(scored.real_as_no_fault.wrong),
     }
     if v.rate is not None:
         out["violation_rate"] = v.rate

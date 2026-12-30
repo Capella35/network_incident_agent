@@ -1,7 +1,7 @@
 """SYNTHETIC fault injection (milestone 2, step 2).
 
     python -m producer.injector --split validation      # or: make inject ARGS="--split validation"
-    python -m producer.injector --split validation --holdout   # the hold-out schedule (M11)
+    python -m producer.injector --split validation --holdout   # the hold-out schedule
 
 Builds a seeded fault **schedule** per split from `injector_config.yaml`: fault type (by
 weight), root node at one of the type's root levels (`faults.yaml`), onset, duration, severity,
@@ -28,7 +28,8 @@ some lost, plus false ones), which the replay writes to Postgres for its run.
 Milestone 11: a second validation schedule, the **hold-out** (`holdout_seed`: the same days,
 other faults), judges fixes that were built against the tuning one. It is chosen only inside
 `with holdout():`, which only the reports' and this module's `--holdout` enter, so no tuning
-program can read it (`specs/milestones/milestone-11.md`).
+program can read it. Each milestone that judges fixes takes a fresh seed (milestone 12's is the
+current one); a used hold-out is not read again (specs/00-overview.md).
 """
 
 from __future__ import annotations
