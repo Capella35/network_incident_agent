@@ -72,7 +72,3 @@ SEVERITY = "severity"
 TEAM = "owning_team"
 CONFIDENCE = "confidence"
 VIOLATIONS = "label_violations"
-# Milestone 11, B-variant: the labeler an incident's label came from (`model.constraint_fallback`).
-LABEL_SOURCE = "label_source"
-FROM_CLASSIFIER = "classifier"
-FROM_SIGNATURE = "signature_fallback"

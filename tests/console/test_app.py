@@ -17,7 +17,6 @@ from streamlit.testing.v1 import AppTest
 import console.app
 from agent import queue, service
 from agent.run import Question
-from classification import columns as col
 from common import telemetry
 from common.db import DbSettings, Role
 from console import auth
@@ -59,7 +58,6 @@ def _incident() -> dict[str, Any]:
         "classifier_confidence": 0.9,
         "classifier_model_version": "classifier/4",
         "label_violations": ["planted violation"],
-        "label_source": "classifier",
         "reported_description": "**not markdown** <b>nor html</b>",
         "human_correction": None,
     }
@@ -250,12 +248,11 @@ def test_the_root_choices_are_the_candidates_then_the_incidents_own_topology(
     assert set(roots.options) == set(NODE.values())  # its cell, site, aggregation node, core
 
 
-def test_a_fallback_label_says_so_and_has_no_confidence(store: Store) -> None:
-    store.incident |= {"label_source": col.FROM_SIGNATURE, "classifier_confidence": None}
+def test_an_incident_stored_without_a_confidence_shows_a_dash(store: Store) -> None:
+    store.incident |= {"classifier_confidence": None}
     at = _logged_in()
     assert not at.exception
     assert at.metric[3].value == "-"
-    assert any("broke a domain constraint" in w.value for w in at.warning)
 
 
 def test_an_operator_sees_the_incident_and_approves_it(store: Store) -> None:
