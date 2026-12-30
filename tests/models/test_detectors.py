@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+import numpy as np
 import polars as pl
 import pytest
 from polars.testing import assert_frame_equal
@@ -131,3 +132,70 @@ def test_autoencoder_scores_a_row_the_same_in_any_batch(train: pl.DataFrame) -> 
         parts = pl.concat(model.score(rows.slice(s, k)) for s, k in zip(starts, sizes, strict=True))
     assert parts.height == whole.height
     assert_frame_equal(parts, whole, check_exact=True)
+
+
+class Planted(det.Detector):
+    """Scores given row by row (None: no score), all on one KPI: what a union member returns."""
+
+    name = "planted"
+
+    def __init__(self, scores: list[float | None], kpi: str) -> None:
+        super().__init__(0, det.ZScoreParams())
+        self.scores, self.kpi = scores, kpi
+
+    def fit(self, train: pl.DataFrame) -> Planted:
+        return self
+
+    def _score(self, frame: pl.DataFrame) -> tuple[np.ndarray, pl.DataFrame]:
+        s = pl.Series(self.scores, dtype=pl.Float64)
+        return s.to_numpy(), pl.DataFrame({k: s if k == self.kpi else s * 0 for k in self.kpis})
+
+
+def _frame(n: int) -> pl.DataFrame:
+    return to_features(normal_rows(n_intervals=n))
+
+
+def test_union_scores_each_row_by_the_member_furthest_above_its_threshold() -> None:
+    a = Planted([0.8, 0.9, None], "latency_ms")  # threshold 0.7
+    b = Planted([None, 60.0, 40.0], "traffic_sms")  # threshold 30
+    tuned = det.Union([(a, 0.7), (b, 30.0)])
+    out = det.alarms(tuned.score(_frame(3)), 1.0, CFG.alarm)
+    assert out["score"].to_list() == pytest.approx([0.8 / 0.7, 2.0, 40 / 30])
+    assert out["kpis"].to_list() == [["latency_ms"], ["traffic_sms"], ["traffic_sms"]]
+    assert tuned.params()["members"] == ("planted", "planted")
+
+
+def test_union_tie_goes_to_the_earlier_member_and_no_member_means_no_score() -> None:
+    a = Planted([2.0, None], "latency_ms")
+    b = Planted([4.0, None], "traffic_sms")
+    scored = det.Union([(a, 1.0), (b, 2.0)]).score(_frame(2))
+    assert scored["score"].to_list() == [2.0, None]
+    assert scored[f"{det.CONTRIB}latency_ms"][0] == 2.0
+    assert scored[f"{det.CONTRIB}traffic_sms"][0] == 0.0
+
+
+@pytest.mark.parametrize("thresholds", [(1.0,), (1.0, 0.0)])
+def test_union_refuses_one_member_or_a_threshold_at_or_below_zero(
+    thresholds: tuple[float, ...],
+) -> None:
+    with pytest.raises(ValueError, match="threshold > 0"):
+        det.Union([(Planted([1.0], "latency_ms"), t) for t in thresholds])
+
+
+def test_congestion_scores_the_load_window_mean_and_names_only_load(
+    normal_with_outage: pl.DataFrame,
+) -> None:
+    member = det.congestion(CFG)
+    p = CFG.members.congestion
+    column = f"{p.kpi}_z_mean_{p.window}"
+    scored = member.fit(normal_with_outage).score(normal_with_outage)
+    assert scored["score"].to_list() == normal_with_outage[column].to_list()
+    (hit,) = det.alarms(scored.head(1), -1e9, CFG.alarm)["kpis"].to_list()
+    assert hit == [p.kpi]
+
+
+@pytest.mark.parametrize("change", [{"kpi": "no_such_kpi"}, {"window": 999}])
+def test_congestion_refuses_a_feature_that_does_not_exist(change: dict[str, object]) -> None:
+    p = CFG.members.congestion.model_copy(update=change)
+    with pytest.raises(ValueError, match="no feature"):
+        det.Congestion(CFG.seed, p)

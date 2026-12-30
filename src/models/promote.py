@@ -1,12 +1,15 @@
 """Promotion gate and rollback for the detector (milestone 2, step 7; specs/03-detection.md).
 
     python -m models.promote --candidate autoencoder [--data-dir data]   # gate, then promote
+    python -m models.promote --candidate congestion                      # champion + member
     python -m models.promote --rollback                                  # previous champion
 
 The candidate is named, never chosen here (DECISIONS.md 2026-11-27): its latest feasible tuning
 study is re-scored on the validation weeks (SYNTHETIC faults; `tune.score_study`, which refuses a
 study tuned under another `features.yaml` or fault schedule) and judged by `gate` against the
-incumbent, the version the registered model `MODEL` alias `ALIAS` points to. Promoted, it is
+incumbent (re-scored on the same data when its tagged numbers are not comparable). `congestion`
+is the champion plus the latest rule member fit (`models.congestion`, M11 step 6) as one union. The
+incumbent is the version the registered model `MODEL` alias `ALIAS` points to. Promoted, it is
 registered as one package: fitted model, alarm threshold and settings, feature config, and the
 fitted reference (`tracking.Package`), with its validation numbers as version tags; the alias
 moves to it and the new version remembers the one it replaced, which `--rollback` restores.
@@ -19,6 +22,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -28,7 +32,7 @@ from mlflow.entities.model_registry import ModelVersion
 
 from common import process
 from evaluation import metrics, report
-from models import cli, detectors, tracking, tune
+from models import cli, congestion, detectors, ensemble, tracking, tune
 from models.cli import REFUSED, Verdict
 from models.tracking import ALIAS, MODEL, PREVIOUS, champion
 from streaming import features
@@ -37,6 +41,10 @@ log = logging.getLogger("models.promote")
 
 EXPERIMENT = "detector-promotion"
 ROLLED_BACK = "rolled_back"  # version tag: `--rollback` moved the alias off it
+RESCORED = (
+    "The incumbent's tagged numbers were scored on other validation data: it was re-scored "
+    "on the candidate's.\n"
+)
 TAG = "validation."  # prefix of the version tags holding `Numbers`
 
 
@@ -101,9 +109,8 @@ class Numbers:
 def gate(candidate: Numbers, incumbent: Numbers | None, max_false_per_day: float) -> Verdict:
     """Promotable only if at or under `max_false_per_day` AND it catches more faults than the
     incumbent, both scored on the same validation days, fault schedule, and data snapshot. With no
-    incumbent, the cap alone decides (the first champion). The incumbent's numbers are the ones
-    tagged at its promotion: if the validation set changes, it must be re-scored first (not built:
-    the validation set has not changed since step 5)."""
+    incumbent, the cap alone decides (the first champion). `promote` re-scores an incumbent whose
+    tagged numbers were scored on other validation data (`_incumbent`)."""
     if candidate.false_per_day > max_false_per_day:
         return Verdict(
             False, f"{candidate.false_per_day:.2f} false incidents/day > cap {max_false_per_day:g}"
@@ -154,16 +161,15 @@ class Decision:
 
 
 def promote(data_dir: Path, candidate: str) -> Decision:
-    """Run the gate for `candidate`'s latest feasible study; register and alias it if it passes.
-    Raises ValueError, before any data is read, if the candidate has no feasible study, it is
-    stale, it is the champion's or a rolled-back version's, or the champion has no numbers."""
-    study = tune.current_study(candidate)
+    """Run the gate for `candidate` (`_resolve`); register and alias it if it passes. Raises
+    ValueError, before any data is read, if the candidate has no feasible study or fit, it is
+    stale, or it is the champion's or a rolled-back version's."""
     client = MlflowClient()
     current = champion(client)
-    _refuse_known(client, current, study.info.run_id)
-    incumbent = None if current is None else Numbers.from_tags(current.tags)
+    study_id, tuned_of = _resolve(candidate, current)
+    _refuse_known(client, current, study_id)
     v = tune.load_validation(data_dir)
-    scored = tune.score_study(data_dir, study, v)
+    scored = tuned_of(data_dir, v)
     spec = features.Spec(features.load_config(), v.reference)  # exactly what was scored
     tuned, result = scored.tuned, scored.result
     cand = Numbers.of(  # scored with `metrics.evaluate`, so the provisional M2 grouping
@@ -172,19 +178,21 @@ def promote(data_dir: Path, candidate: str) -> Decision:
         snapshot=v.snapshot,
         grouping=metrics.PROVISIONAL_GROUPING,
     )
+    incumbent, rescored = _incumbent(data_dir, current, v, cand)
     del v, scored  # the validation features and scores: not needed to log or register
     budget = detectors.load_config().memory_budget_mib
     peak = process.check_budget("promote", budget)
     verdict = gate(cand, incumbent, tune.load_config().max_false_incidents_per_day)
-    md = render(candidate, cand, incumbent, verdict)
+    md = render(candidate, cand, incumbent, verdict) + (RESCORED if rescored else "")
     with tracking.start_run(EXPERIMENT, run_name=candidate):
         mlflow.set_tags(
             {
                 **tracking.validation_tags(cand.snapshot, cand.fault_schedule),
                 "role": "promotion",
                 "candidate": candidate,
-                "study": study.info.run_id,
+                "study": study_id,
                 "incumbent_version": "" if current is None else str(current.version),
+                "incumbent_rescored": "yes" if rescored else "no",
             }
         )
         mlflow.log_metrics({**report.mlflow_metrics(result), "peak_rss_mib": peak})
@@ -192,13 +200,58 @@ def promote(data_dir: Path, candidate: str) -> Decision:
         if verdict.promote:
             uri = tracking.log_package(tuned, spec)
             process.check_budget("promote", budget)  # pickling the reference is the last peak
-            tags = {**cand.tags(), "candidate": candidate, "study": study.info.run_id}
+            tags = {**cand.tags(), "candidate": candidate, "study": study_id}
             replaces = None if current is None else str(current.version)
             version = tracking.register(client, MODEL, uri, tags, replaces=replaces)
             mlflow.set_tag("registered_version", version)
         # last: a failure above leaves the run FAILED, never claiming a decision it did not make
         mlflow.set_tag("verdict", "promoted" if verdict.promote else "refused")
     return Decision(md, verdict.promote)
+
+
+TunedOf = Callable[[Path, tune.Validation], tune.ScoredStudy]
+
+
+def _resolve(candidate: str, current: ModelVersion | None) -> tuple[str, TunedOf]:
+    """(the run the candidate comes from, how to score it on the validation weeks), without
+    reading data. A tuned candidate: its latest feasible study (`tune.score_study`). `congestion`:
+    the champion plus the latest congestion member fit as one union (`ensemble.union`); ValueError
+    with no champion, or one that already has the member (roll it back first: no nested union)."""
+    if candidate != congestion.CANDIDATE:
+        study = tune.current_study(candidate)
+        return study.info.run_id, lambda d, v: tune.score_study(d, study, v)
+    if current is None:
+        raise ValueError(f"{candidate}: a union member needs a {ALIAS} to join")
+    if current.tags.get("candidate") == candidate:
+        raise ValueError(f"{ALIAS} v{current.version} already has a {candidate} member; roll back")
+    fit = congestion.latest()
+
+    def tuned_of(data_dir: Path, v: tune.Validation) -> tune.ScoredStudy:
+        base = tracking.load_package(f"models:/{MODEL}/{current.version}").tuned
+        member = tracking.load_tuned(fit.info.run_id)
+        members = [(base.detector, base.threshold), (member.detector, member.threshold)]
+        return tune.score_tuned(data_dir, ensemble.union(members), v)
+
+    return fit.info.run_id, tuned_of
+
+
+def _incumbent(
+    data_dir: Path, current: ModelVersion | None, v: tune.Validation, cand: Numbers
+) -> tuple[Numbers | None, bool]:
+    """(the incumbent's numbers, whether they were re-scored): its version tags if they were
+    scored on what `cand` was, else its package re-scored on `v` now (a changed validation
+    schedule, e.g. milestone 10's), so the gate always compares like with like."""
+    if current is None:
+        return None, False
+    tagged = Numbers.from_tags(current.tags)
+    if tagged.scored_on == cand.scored_on:
+        return tagged, False
+    package = tracking.load_package(f"models:/{MODEL}/{current.version}")
+    s = tune.score_tuned(data_dir, package.tuned, v)
+    now = Numbers.of(
+        s.result, fault_schedule=s.fault_schedule, snapshot=v.snapshot, grouping=cand.grouping
+    )
+    return now, True
 
 
 def _refuse_known(client: MlflowClient, current: ModelVersion | None, study_id: str) -> None:
@@ -238,7 +291,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("--data-dir", type=Path, default=Path("data"))
     what = ap.add_mutually_exclusive_group(required=True)
-    what.add_argument("--candidate", choices=tune.load_config().search)
+    what.add_argument("--candidate", choices=[*tune.load_config().search, congestion.CANDIDATE])
     what.add_argument("--rollback", action="store_true")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
