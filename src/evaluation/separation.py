@@ -1,6 +1,10 @@
-"""Does a signal separate one fault type from normal busy periods? (milestone 2, step 6d)
+"""Does a signal separate one fault type from normal rows? (milestone 2, step 6d)
 
     python -m evaluation.separation --fault-type congestion [--data-dir data]
+    python -m evaluation.separation --fault-type config_push --check trend
+
+A `Check` says which weeks, signals, normal rows and fault window. `busy` (step 6d) is described
+first; `trend` (milestone 12, step 2a) at the end.
 
 Validation weeks with SYNTHETIC faults (`streaming.offline`). For each signal: the peak per fault
 of the type on its cells over its match window (`metrics.widened`; a detector needs one alarm),
@@ -15,6 +19,11 @@ KPI's z and the internet KPI's z (features; since Step 6d the load is judged lik
 its mean over the same local hour of the cell's previous `features.yaml` level.days days, null
 with fewer than level.min_days, divided by that window's std floored at baseline.std_floor_log.
 Ground truth stays in this package (Rule 6). Markdown to stdout; writes nothing.
+
+`trend`: the training weeks; the peak only over the intervals **before full effect**
+(`before_full_effect`), against normal rows at every hour; signals: how much worse each detected
+KPI got over the last `features.yaml` windows (`with_changes`), and beside them the KPI's plain
+badness, to show what a change adds (definition fixed before measuring, DECISIONS.md 2026-12-30).
 """
 
 from __future__ import annotations
@@ -24,7 +33,7 @@ import dataclasses
 import logging
 import statistics
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -44,6 +53,8 @@ BUSY_HOURS = (11, 15)  # local, inclusive: where Step 6 found the busy-hour fals
 SEPARATES_AT = 0.999  # quantile of normal busy rows the median fault peak must exceed
 SURPRISE = "load_surprise"
 SHIFTED = "@"  # control window id: <fault_id>@<shift in days>
+
+Window = Callable[[ground_truth.Fault], tuple[datetime, datetime]]  # [start, end) of a fault
 
 
 def signals(cfg: features.Config) -> list[str]:
@@ -93,39 +104,75 @@ def with_load_surprise(rows: pl.DataFrame, cfg: features.Config) -> pl.DataFrame
     )
 
 
-def _windows(faults: Sequence[ground_truth.Fault], when: pl.DataType) -> pl.DataFrame:
-    """`fault_id`, `cell_id`, `lo`, `hi`: each fault's match window on each of its cells."""
+def changes(cfg: features.Config) -> list[str]:
+    """`with_changes`' columns: per detected KPI and `features.yaml` window."""
+    return [f"{k.name}_change_{w}" for k in features.feature_kpis(cfg) for w in cfg.windows]
+
+
+def with_changes(frame: pl.DataFrame, cfg: features.Config) -> pl.DataFrame:
+    """`frame` (features, sorted by cell and time) plus `changes`: `<kpi>_bad` now minus w
+    intervals ago, positive = got worse; null unless both rows exist and have a value."""
+    when = pl.col("interval_start")
+    return frame.with_columns(
+        pl.when(when - when.shift(w).over("cell_id") == w * metrics.INTERVAL)
+        .then(pl.col(f"{k.name}_bad") - pl.col(f"{k.name}_bad").shift(w).over("cell_id"))
+        .alias(f"{k.name}_change_{w}")
+        for k in features.feature_kpis(cfg)
+        for w in cfg.windows
+    )
+
+
+def before_full_effect(f: ground_truth.Fault) -> tuple[datetime, datetime]:
+    """From onset up to, not including, the interval the ramp reaches its whole effect: empty
+    for an immediate fault (ramp 1)."""
+    return f.onset, f.onset + (f.ramp - 1) * metrics.INTERVAL
+
+
+def _windows(
+    faults: Sequence[ground_truth.Fault], when: pl.DataType, window: Window
+) -> pl.DataFrame:
+    """`fault_id`, `cell_id`, `lo`, `hi`: each fault's `window` on each of its cells."""
     return pl.DataFrame(
-        [(f.fault_id, c, *metrics.widened(f)) for f in faults for c in f.cells],
+        [(f.fault_id, c, *window(f)) for f in faults for c in f.cells],
         schema={"fault_id": pl.String, "cell_id": pl.String, "lo": when, "hi": when},
         orient="row",
     )
 
 
-def _in_windows(frame: pl.DataFrame, faults: Sequence[ground_truth.Fault]) -> pl.DataFrame:
-    """`frame` rows inside a fault's match window on its cells, with that `fault_id`."""
-    windows = _windows(faults, frame.schema["interval_start"])
+def _in_windows(
+    frame: pl.DataFrame, faults: Sequence[ground_truth.Fault], window: Window = metrics.widened
+) -> pl.DataFrame:
+    """`frame` rows inside a fault's `window` (its match window) on its cells, with that
+    `fault_id`."""
+    windows = _windows(faults, frame.schema["interval_start"], window)
     return frame.join(windows, on="cell_id").filter(
         pl.col("interval_start").is_between(pl.col("lo"), pl.col("hi"), closed="left")
     )
 
 
 def fault_peaks(
-    frame: pl.DataFrame, faults: Sequence[ground_truth.Fault], names: Sequence[str]
+    frame: pl.DataFrame,
+    faults: Sequence[ground_truth.Fault],
+    names: Sequence[str],
+    window: Window = metrics.widened,
 ) -> pl.DataFrame:
     """One row per fault, in order: `fault_id` and each signal's peak on its cells over its
-    match window (null when it has no rows)."""
-    peaks = _in_windows(frame, faults).group_by("fault_id").agg(pl.col(s).max() for s in names)
+    `window` (its match window; null when it has no rows)."""
+    peaks = (
+        _in_windows(frame, faults, window).group_by("fault_id").agg(pl.col(s).max() for s in names)
+    )
     ids = pl.DataFrame({"fault_id": [f.fault_id for f in faults]}, schema={"fault_id": pl.String})
     return ids.join(peaks, on="fault_id", how="left", maintain_order="left")
 
 
-def normal_busy(frame: pl.DataFrame, faults: Sequence[ground_truth.Fault]) -> pl.DataFrame:
-    """Rows without a data gap in local hours `BUSY_HOURS`, outside every fault's match window
+def normal_rows(
+    frame: pl.DataFrame, faults: Sequence[ground_truth.Fault], hours: tuple[int, int]
+) -> pl.DataFrame:
+    """Rows without a data gap in local `hours` (inclusive), outside every fault's match window
     on its cells."""
-    busy = frame.filter(features.LOCAL_TIME.dt.hour().is_between(*BUSY_HOURS), ~pl.col("data_gap"))
+    kept = frame.filter(features.LOCAL_TIME.dt.hour().is_between(*hours), ~pl.col("data_gap"))
     keys = ["cell_id", "interval_start"]
-    return busy.join(_in_windows(busy, faults).select(keys).unique(), on=keys, how="anti")
+    return kept.join(_in_windows(kept, faults).select(keys).unique(), on=keys, how="anti")
 
 
 def control_windows(
@@ -174,19 +221,48 @@ def separates(peaks: pl.Series, normal: pl.Series) -> tuple[float | None, float 
 
 
 @dataclass(frozen=True)
+class Check:
+    """What a separation is measured on (module docstring)."""
+
+    split: splits.Split
+    signals: Callable[[features.Config], list[str]]
+    hours: tuple[int, int]  # local, inclusive: the normal rows
+    normal: str  # what the report calls them
+    window: Window  # where a fault's peak is looked for
+    looked_at: str  # what the report calls it
+
+
+CHECKS = {
+    "busy": Check(
+        splits.Split.VALIDATION, signals, BUSY_HOURS, "normal busy", metrics.widened, "match window"
+    ),
+    "trend": Check(
+        splits.Split.TRAIN,
+        lambda cfg: changes(cfg) + [f"{k.name}_bad" for k in features.feature_kpis(cfg)],
+        (0, 23),
+        "normal",
+        before_full_effect,
+        "onset to before full effect",
+    ),
+}
+
+
+@dataclass(frozen=True)
 class Measured:
     peaks: pl.DataFrame  # `fault_peaks` of the faults of the type
     control: pl.DataFrame  # `fault_peaks` of their `control_windows`
-    normal: pl.DataFrame  # `normal_busy` rows
+    normal: pl.DataFrame  # `normal_rows`
 
 
-def render(m: Measured, names: Sequence[str], fault_type: str) -> str:
+def render(m: Measured, names: Sequence[str], fault_type: str, check: Check) -> str:
     num, pct = report.num, f"p{SEPARATES_AT * 100:g}"
     lines = [
-        f"## Separation: {fault_type} faults vs normal busy rows (validation, SYNTHETIC faults)",
+        f"## Separation: {fault_type} faults vs {check.normal} rows ({check.split}, "
+        "SYNTHETIC faults)",
         "",
-        f"{m.peaks.height} {fault_type} faults; {m.normal.height} normal busy rows (local hours "
-        f"{BUSY_HOURS[0]}-{BUSY_HOURS[1]}); {m.control.height} control windows (same cells and "
+        f"{m.peaks.height} {fault_type} faults; {m.normal.height} {check.normal} rows (local "
+        f"hours {check.hours[0]}-{check.hours[1]}); peaks over: {check.looked_at}; "
+        f"{m.control.height} control windows (same cells and "
         f"shape, shifted by whole days, no fault). Separates (decided before measuring): median "
         f"fault peak > normal {pct}. Faults with no data are left out of every count.",
         "",
@@ -218,51 +294,53 @@ def render(m: Measured, names: Sequence[str], fault_type: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def measure(data_dir: Path, fault_type: str, names: Sequence[str]) -> Measured:
-    """Validation weeks, SYNTHETIC faults injected; see the module docstring."""
+def measure(data_dir: Path, fault_type: str, names: Sequence[str], check: Check) -> Measured:
+    """`check`'s weeks, SYNTHETIC faults injected; see the module docstring."""
     cfg = features.load_config()
     ref = baseline.load(data_dir)  # fails before any telemetry is loaded
-    days = sorted(data_prep.require_processed_days(data_dir, splits.Split.VALIDATION))
+    days = sorted(data_prep.require_processed_days(data_dir, check.split))
     loaded = offline.telemetry_with_history(data_dir, days, inject=True)
-    surprise = with_load_surprise(loaded.rows, cfg)
-    feats = offline.features_of(loaded.rows, days, ref)
+    frame = offline.features_of(loaded.rows, days, ref)
+    if SURPRISE in names:
+        surprise = with_load_surprise(loaded.rows, cfg)
+        frame = frame.join(surprise, on=["cell_id", "interval_start"], how="left")
     del loaded  # raw telemetry with history: the largest frame, not needed below
-    frame = feats.select(*features.KEYS, *(n for n in names if n != SURPRISE)).join(
-        surprise, on=["cell_id", "interval_start"], how="left"
-    )
-    del feats, surprise
+    if set(changes(cfg)) & set(names):
+        frame = with_changes(frame, cfg)
+    frame = frame.select(*features.KEYS, *names)
     process.check_budget("separation", detectors.load_config().memory_budget_mib)
-    faults = ground_truth.read(data_dir, splits.Split.VALIDATION).faults
+    faults = ground_truth.read(data_dir, check.split).faults
     of_type = [f for f in faults if f.fault_type == fault_type]
     first, last = frame.select(
         pl.col("interval_start").min().alias("a"), pl.col("interval_start").max().alias("b")
     ).row(0)
     span = (first, last + metrics.INTERVAL)
     return Measured(
-        fault_peaks(frame, of_type, names),
-        fault_peaks(frame, control_windows(of_type, faults, span), names),
-        normal_busy(frame, faults),
+        fault_peaks(frame, of_type, names, check.window),
+        fault_peaks(frame, control_windows(of_type, faults, span), names, check.window),
+        normal_rows(frame, faults, check.hours),
     )
 
 
-def run(data_dir: Path, fault_type: str) -> str:
-    """The Markdown report for `fault_type` on the validation weeks."""
+def run(data_dir: Path, fault_type: str, check: Check) -> str:
+    """The Markdown report of `check` for `fault_type`."""
     try:
         load_domain().fault(fault_type)  # an unknown type fails before any data is loaded
     except KeyError as exc:
         raise ValueError(str(exc)) from None
-    names = signals(features.load_config())
-    return render(measure(data_dir, fault_type, names), names, fault_type)
+    names = check.signals(features.load_config())
+    return render(measure(data_dir, fault_type, names, check), names, fault_type, check)
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("--data-dir", type=Path, default=Path("data"))
     ap.add_argument("--fault-type", required=True)
+    ap.add_argument("--check", choices=CHECKS, default="busy")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     try:
-        sys.stdout.write(run(args.data_dir, args.fault_type))
+        sys.stdout.write(run(args.data_dir, args.fault_type, CHECKS[args.check]))
     except cli.RUN_ERRORS as exc:
         log.error("%s", exc)
         return 1

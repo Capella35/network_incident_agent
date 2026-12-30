@@ -279,7 +279,7 @@ def run_study(data_dir: Path, name: str) -> Best | None:
 
 def latest_studies(*, role: str = "study") -> dict[str, Run]:
     """The latest finished run per candidate of `role` (studies: what the comparison table and
-    the promotion gate read; `models.congestion` reads its member fits)."""
+    the promotion gate read; `models.members` reads its member fits)."""
     runs = mlflow.search_runs(
         experiment_names=[EXPERIMENT],
         filter_string=f"tags.role = '{role}' and attributes.status = 'FINISHED'",

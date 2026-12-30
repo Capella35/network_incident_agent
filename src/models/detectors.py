@@ -12,8 +12,8 @@ alone never alarms. Thresholds are not chosen here: Optuna tunes them on validat
   small bottleneck; score = mean squared reconstruction error; contributions = per-KPI error.
 
 Not candidates (no Optuna study):
-- `Congestion`: a rule member for congestion, nothing to fit: score = the mean z of the MODELED
-  load over a window (`detectors.yaml` `members.congestion`); its alarms name the load KPI.
+- `Rule`: a rule member for one named fault class, nothing to fit: score = one feature column of
+  one KPI (`detectors.yaml` `members`); its alarms name that KPI.
 - `Union`: fitted members with their own thresholds as one detector: score = the highest member
   score / its threshold (ties: the earlier member), contributions from that member, so it alarms
   at threshold 1.0 and packages, streams and checks like any detector.
@@ -25,7 +25,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from functools import cache
 from importlib.resources import files
-from typing import Any, ClassVar
+from typing import Any
 
 import numpy as np
 import polars as pl
@@ -75,15 +75,11 @@ class CandidateParams(FrozenModel):
     autoencoder: AutoencoderParams
 
 
-class CongestionParams(FrozenModel):
+class RuleParams(FrozenModel):
     kpi: str
-    window: PositiveInt
+    feature: str  # one of the KPI's feature columns (`features.feature_columns_by_kpi`)
     max_false_incidents_per_day: float = Field(ge=0)
     grid: tuple[float, float, PositiveInt]  # thresholds: low, high, points
-
-
-class MemberParams(FrozenModel):
-    congestion: CongestionParams
 
 
 class UnionParams(FrozenModel):
@@ -96,7 +92,7 @@ class Config(FrozenModel):
     memory_budget_mib: PositiveInt
     alarm: AlarmParams
     candidates: CandidateParams
-    members: MemberParams
+    members: dict[str, RuleParams]  # rule members, by name
 
 
 @cache
@@ -123,7 +119,7 @@ def _train_matrix(train: pl.DataFrame, columns: list[str], max_rows: int, seed: 
 
 
 class Detector(ABC):
-    name: ClassVar[str]
+    name: str
 
     def __init__(self, seed: int, p: FrozenModel) -> None:
         self.seed = seed
@@ -219,25 +215,25 @@ class Autoencoder(Detector):
         return err.mean(axis=1), contrib
 
 
-class Congestion(Detector):
-    """Nothing to fit: score = `<kpi>_z_mean_<window>` (null where the window has no z yet),
-    contribution on `kpi` alone. Raises ValueError if `kpi` is not a detected KPI or `window` not
-    a `features.yaml` window."""
+class Rule(Detector):
+    """Nothing to fit: score = the KPI's feature column `p.feature` (null where it has no value),
+    contribution on `p.kpi` alone. Raises ValueError unless `p.feature` is a feature of a detected
+    KPI `p.kpi`."""
 
-    name = "congestion"
-    p: CongestionParams
+    p: RuleParams
 
-    def __init__(self, seed: int, p: CongestionParams) -> None:
+    def __init__(self, name: str, seed: int, p: RuleParams) -> None:
         super().__init__(seed, p)
-        if p.kpi not in self.kpis or p.window not in features.load_config().windows:
-            raise ValueError(f"congestion: no feature {p.kpi}_z_mean_{p.window}")
-        self.column = f"{p.kpi}_z_mean_{p.window}"
+        self.name = name
+        by_kpi = features.feature_columns_by_kpi(features.load_config())
+        if p.feature not in by_kpi.get(p.kpi, []):
+            raise ValueError(f"{name}: no feature {p.feature} of {p.kpi}")
 
-    def fit(self, train: pl.DataFrame) -> Congestion:
+    def fit(self, train: pl.DataFrame) -> Rule:
         return self
 
     def _score(self, frame: pl.DataFrame) -> tuple[np.ndarray, pl.DataFrame]:
-        score = frame[self.column].cast(pl.Float64)
+        score = frame[self.p.feature].cast(pl.Float64)
         none = pl.lit(None, dtype=pl.Float64)
         contrib = frame.select(
             (pl.lit(score) if k == self.p.kpi else none).alias(k) for k in self.kpis
@@ -292,9 +288,9 @@ _CLASSES: dict[str, type[Detector]] = {c.name: c for c in (ZScore, IForest, Auto
 CANDIDATES = tuple(_CLASSES)
 
 
-def congestion(cfg: Config) -> Congestion:
-    """The congestion rule member, as `detectors.yaml` sets it."""
-    return Congestion(cfg.seed, cfg.members.congestion)
+def rule(name: str, cfg: Config) -> Rule:
+    """The rule member `name`, as `detectors.yaml` sets it."""
+    return Rule(name, cfg.seed, cfg.members[name])
 
 
 def build(name: str, cfg: Config, overrides: Mapping[str, Any] | None = None) -> Detector:

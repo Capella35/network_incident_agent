@@ -279,31 +279,30 @@ def test_main_reports_a_rollback_without_champion(
     assert "no champion" in caplog.text
 
 
-def test_congestion_joins_the_champion_as_one_union_package(
+def test_a_rule_member_joins_the_champion_as_one_union_package(
     promote_with: Promote, monkeypatch: pytest.MonkeyPatch, normal_with_outage: pl.DataFrame
 ) -> None:
     with pytest.raises(ValueError, match="needs a champion"):
-        promote.promote(Path(), "congestion")
+        promote.promote(Path(), "latency")
     promote_with(1e9)  # champion v1 catches nothing
     with pytest.raises(ValueError, match="no member fit"):
-        promote.promote(Path(), "congestion")
-    p = detectors.load_config().members.congestion
-    load = f"{p.kpi}_z_mean_{p.window}"
-    spiked = normal_with_outage.with_row_index("_i").with_columns(  # load spikes in the outage
-        pl.when(pl.col("_i").is_in(list(OUTAGE))).then(50.0).otherwise(pl.col(load)).alias(load)
+        promote.promote(Path(), "latency")
+    slow = detectors.load_config().members["latency"].feature
+    spiked = normal_with_outage.with_row_index("_i").with_columns(  # latency spikes in the outage
+        pl.when(pl.col("_i").is_in(list(OUTAGE))).then(50.0).otherwise(pl.col(slow)).alias(slow)
     )
     use_validation(monkeypatch, spiked.drop("_i"))
     member = logged_member(10.0)
-    decision = promote.promote(Path(), "congestion")
+    decision = promote.promote(Path(), "latency")
     assert decision.promoted, decision.report
     package = tracking.load_package(f"models:/{promote.MODEL}@{promote.ALIAS}")
     union = package.tuned.detector
     assert isinstance(union, detectors.Union) and package.tuned.threshold == 1.0
-    assert [(d.name, t) for d, t in union.members] == [("zscore", 1e9), ("congestion", 10.0)]
+    assert [(d.name, t) for d, t in union.members] == [("zscore", 1e9), ("latency", 10.0)]
     assert promote.champion(MlflowClient()).tags["study"] == member.info.run_id  # type: ignore[union-attr]
     logged_member(12.0)  # a newer fit does not nest inside the union
-    with pytest.raises(ValueError, match="already has a congestion member"):
-        promote.promote(Path(), "congestion")
+    with pytest.raises(ValueError, match="already has a latency member"):
+        promote.promote(Path(), "latency")
 
 
 def test_an_incumbent_scored_on_other_validation_data_is_rescored(

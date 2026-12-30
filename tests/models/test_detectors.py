@@ -182,20 +182,21 @@ def test_union_refuses_one_member_or_a_threshold_at_or_below_zero(
         det.Union([(Planted([1.0], "latency_ms"), t) for t in thresholds])
 
 
-def test_congestion_scores_the_load_window_mean_and_names_only_load(
-    normal_with_outage: pl.DataFrame,
+@pytest.mark.parametrize("name", CFG.members)
+def test_a_rule_member_scores_its_feature_and_names_only_its_kpi(
+    name: str, normal_with_outage: pl.DataFrame
 ) -> None:
-    member = det.congestion(CFG)
-    p = CFG.members.congestion
-    column = f"{p.kpi}_z_mean_{p.window}"
+    member = det.rule(name, CFG)
+    p = CFG.members[name]
     scored = member.fit(normal_with_outage).score(normal_with_outage)
-    assert scored["score"].to_list() == normal_with_outage[column].to_list()
+    assert member.name == name
+    assert scored["score"].to_list() == normal_with_outage[p.feature].to_list()
     (hit,) = det.alarms(scored.head(1), -1e9, CFG.alarm)["kpis"].to_list()
     assert hit == [p.kpi]
 
 
-@pytest.mark.parametrize("change", [{"kpi": "no_such_kpi"}, {"window": 999}])
-def test_congestion_refuses_a_feature_that_does_not_exist(change: dict[str, object]) -> None:
-    p = CFG.members.congestion.model_copy(update=change)
+@pytest.mark.parametrize("change", [{"kpi": "no_such_kpi"}, {"feature": "latency_ms_z_mean_999"}])
+def test_a_rule_member_refuses_a_feature_that_does_not_exist(change: dict[str, object]) -> None:
+    p = CFG.members["latency"].model_copy(update=change)
     with pytest.raises(ValueError, match="no feature"):
-        det.Congestion(CFG.seed, p)
+        det.Rule("latency", CFG.seed, p)
