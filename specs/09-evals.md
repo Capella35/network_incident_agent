@@ -29,6 +29,8 @@ From validation-week ground truth and the topology, templates generate questions
 
 A fixed, frozen set of **≥ 20** questions meets the Definition of done bar (`00-overview.md`). A larger generated set (e.g., 100) is run for extra signal **(default)**. Test-week questions are generated once, for the final numbers.
 
+**Mesh set (2026-12-29, after Milestone 11):** `evals/cases/agent/mesh-validation.jsonl`, the same generator and grading on the meshed topology, so the agent's twin handling (site power vs uplink cut, prompt step 7) can be measured. The v1 sets (`validation.jsonl`, `test.jsonl`) were frozen on the tree and hold no link. Built from the tuning schedule (f76096d0), never the hold-out (used up); its days were chosen because they hold site-power and link-cut faults. Scored against the same ≥ 80% bar for reference; it is not a Definition of done set.
+
 ### Grading is deterministic
 Answers are structured, so grading is exact match on IDs and enums plus set overlap for affected entities. No LLM judge is needed for the headline score, which keeps it cheap (`08-guardrails.md` C7) and reproducible.
 
