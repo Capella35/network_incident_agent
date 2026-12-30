@@ -52,10 +52,7 @@ WHITELIST = {
     "list_alarms": {"alarms", "total", "truncated"},
     "list_change_events": {"change_events", "total", "truncated"},
     "list_power_events": {"power_events", "total", "truncated"},
-    "check_signature": {
-        "fault_type", "predicate", "thresholds", "checks",
-        "supported", "citation",
-    },
+    "check_signature": {"results", "citation"},
     "transport_paths": {
         "site_id", "uplinks", "main_route", "backup_route", "predicted", "citation",
     },
@@ -241,26 +238,43 @@ def test_check_signature_reads_the_correlators_stored_checks() -> None:
         {"node_id": SITE, "score": 0.4, "signature": None, "matches": {}},
     ]
     sc, _ = scope({"FROM incidents i": [incident_row(root_candidates=candidates)]})
-    got = ok(sc, "check_signature", fault_type=CELL_FAULT, incident_id=INCIDENT)
-    assert got["checks"] == [{"node_id": CELL, "level": level(CELL), "match": 1.0, "met": True}]
-    assert got["supported"] and got["citation"] == INCIDENT
-    assert got["thresholds"]  # the signature's own numbers, from fault_signatures.yaml
+    got = ok(sc, "check_signature", fault_types=[CELL_FAULT], incident_id=INCIDENT)
+    [r] = got["results"]
+    assert r["checks"] == [{"node_id": CELL, "level": level(CELL), "match": 1.0, "met": True}]
+    assert r["supported"] and got["citation"] == INCIDENT
+    assert r["thresholds"]  # the signature's own numbers, from fault_signatures.yaml
+
+
+def test_check_signature_checks_every_listed_type_in_one_call_each_once() -> None:
+    got = ok(_site_down(), "check_signature", incident_id=INCIDENT,
+             fault_types=["site_power", CELL_FAULT, "link_cut", "site_power"])  # fmt: skip
+    assert [(r["fault_type"], r["supported"]) for r in got["results"]] == [
+        ("site_power", True), (CELL_FAULT, False), ("link_cut", True),
+    ]  # fmt: skip
+
+
+def test_check_signature_refuses_an_empty_list_and_one_bad_type() -> None:
+    sc, _ = scope({"FROM incidents i": [incident_row()]})
+    assert "fault_types" in refused(sc, "check_signature", fault_types=[], incident_id=INCIDENT)
+    assert "has no signature" in refused(
+        sc, "check_signature", fault_types=[CELL_FAULT, DOMAIN.no_fault()], incident_id=INCIDENT
+    )
 
 
 def test_a_fault_with_no_candidate_at_its_root_levels_is_not_supported() -> None:
     sc, _ = scope({"FROM incidents i": [incident_row()]})  # one Site candidate
-    got = ok(sc, "check_signature", fault_type=CELL_FAULT, incident_id=INCIDENT)
-    assert (got["checks"], got["supported"]) == ([], False)
+    got = ok(sc, "check_signature", fault_types=[CELL_FAULT], incident_id=INCIDENT)
+    assert (got["results"][0]["checks"], got["results"][0]["supported"]) == ([], False)
 
 
 def test_check_signature_refuses_no_fault_and_unstored_checks() -> None:
     old = [{"node_id": SITE, "score": 0.5, "signature": None}]  # ranked before M4 Step 6
     sc, _ = scope({"FROM incidents i": [incident_row(root_candidates=old)]})
     assert "has no signature" in refused(
-        sc, "check_signature", fault_type=DOMAIN.no_fault(), incident_id=INCIDENT
+        sc, "check_signature", fault_types=[DOMAIN.no_fault()], incident_id=INCIDENT
     )
     assert "none to read" in refused(
-        sc, "check_signature", fault_type=CELL_FAULT, incident_id=INCIDENT
+        sc, "check_signature", fault_types=[CELL_FAULT], incident_id=INCIDENT
     )
 
 
@@ -290,8 +304,8 @@ def test_get_incident_names_the_roots_twins_and_a_pairs_second_link() -> None:
 
 
 def test_check_signature_reads_link_candidates_and_pairs() -> None:
-    got = ok(_site_down(), "check_signature", fault_type="link_cut", incident_id=INCIDENT)
-    assert got["checks"] == [
+    got = ok(_site_down(), "check_signature", fault_types=["link_cut"], incident_id=INCIDENT)
+    assert got["results"][0]["checks"] == [
         {"node_id": "LNK-1", "level": "Link", "match": 1.0, "met": True},
         {"node_id": "LNK-5", "also": "LNK-6", "level": "Link", "match": 1.0, "met": True},
         {"node_id": "LNK-2", "level": "Link", "match": 0.0, "met": False},

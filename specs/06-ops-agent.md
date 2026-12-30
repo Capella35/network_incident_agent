@@ -28,7 +28,7 @@ A compact, auto-generated summary of `entities.yaml`, `kpis.yaml`, and `faults.y
 | `query_kpis(node_ids, kpis, time_range)` | KPI values with units and baseline; KPI names validated against the catalog; time span capped |
 | `list_alarms(scope, time_range)` | Alarms with cell, interval, KPI, score |
 | `get_incident(incident_id)` | Incident record |
-| `check_signature(fault_type, incident_id)` | Each predicate of that fault's signature: true/false, measured value vs. threshold, and the rows used |
+| `check_signature(fault_types, incident_id)` | For each listed fault type, in one call (2026-12-29; it was one type per call, and on the mesh the checks used up the tool-call cap): its signature on each root candidate, true/false, measured value vs. threshold |
 | `list_change_events(node_ids, time_range)` | ChangeEvents |
 | `list_power_events(node_ids, time_range)` | Milestone 11: the SYNTHETIC dying gasps (PowerEvents) of the nodes' sites; some lost, some false |
 | `transport_paths(incident_id, site_id)` | Milestone 10: a site's uplinks, main and backup routes on the SYNTHETIC mesh, and its state (cut off, rerouted, unaffected) and route while the incident's top root candidate is down, PREDICTED from the topology only |
@@ -41,7 +41,7 @@ All are read-only, with fixed parameterized queries. **Cut for v1 (2026-12-06, D
 The agent is instructed to reason like a NOC engineer:
 1. Find the incident's affected entities and their common ancestor.
 2. List candidate fault types whose root level fits.
-3. Call `check_signature` for each candidate.
+3. Call `check_signature` once, for every fault type that fits a candidate.
 4. Mark each hypothesis **supported**, **ruled out**, or **unknown**, citing the predicate results.
 5. Answer with the best-supported hypothesis, or say "unknown" if none is supported.
 6. (Milestone 10) If the root has twins, name them together (e.g. a site's power, or its only uplink cut): the telemetry cannot tell them apart, so the engineer checks each.

@@ -83,9 +83,10 @@ def parse(text: str | None) -> Answer:
 def signature_results(observations: Sequence[Observation], incident_id: str) -> dict[str, bool]:
     """Fault type -> supported, from this run's `check_signature` results on the incident."""
     return {
-        o.result["fault_type"]: o.result["supported"]
+        r["fault_type"]: r["supported"]
         for o in observations
         if o.tool == "check_signature" and o.result and o.result["citation"] == incident_id
+        for r in o.result["results"]
     }
 
 

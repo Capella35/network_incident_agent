@@ -115,7 +115,7 @@ def test_every_tool_answers_on_a_stored_incident(
         "query_kpis": {"node_ids": [root], "kpis": ["load_ratio"], **window},
         "list_alarms": {"node_id": root, **window},
         "list_change_events": {"node_ids": [root], **window},
-        "check_signature": {"fault_type": fault, "incident_id": inc["incident_id"]},
+        "check_signature": {"fault_types": [fault], "incident_id": inc["incident_id"]},
     }
     for name, args in calls.items():
         obs = call(scope, name, args)

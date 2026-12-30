@@ -161,7 +161,11 @@ class PowerParams(_Window):
 
 
 class SignatureParams(IncidentParams):
-    fault_type: FaultType
+    fault_types: list[FaultType] = Field(
+        min_length=1,
+        max_length=len(DOMAIN.real_faults()),
+        description="The fault types to check, all in one call",
+    )
 
 
 class TransportParams(IncidentParams):
@@ -455,20 +459,25 @@ def signature_checks(candidates: Sequence[dict[str, Any]], fault_type: str) -> l
 
 
 def check_signature(scope: Scope, p: SignatureParams) -> dict[str, Any]:
-    """The fault type's signature checked on each of the incident's root candidates at one of
-    its root levels, as the correlator ranked them: a match in [0, 1] ("at least" thresholds met
-    or not, the onset spread graded); met if above 0. Cite the incident ID for these checks."""
+    """Each listed fault type's signature checked on each of the incident's root candidates at
+    one of its root levels, as the correlator ranked them: a match in [0, 1] ("at least"
+    thresholds met or not, the onset spread graded); met if above 0. One call for all the types
+    (DECISIONS 2026-12-29: one per type used up the tool-call cap on the mesh). Cite the
+    incident ID for these checks."""
     inc = incident_record(scope, p.incident_id)
-    sig = load_signatures()[p.fault_type]
-    checks = signature_checks(inc["root_candidates"], p.fault_type)
-    return {
-        "fault_type": p.fault_type,
-        "predicate": str(sig.predicate),
-        "thresholds": sig.thresholds,
-        "checks": checks,
-        "supported": any(c["met"] for c in checks),
-        "citation": p.incident_id,
-    }
+    signatures, results = load_signatures(), []
+    for fault_type in dict.fromkeys(p.fault_types):  # each type once, in the order asked
+        checks = signature_checks(inc["root_candidates"], fault_type)
+        results.append(
+            {
+                "fault_type": fault_type,
+                "predicate": str(signatures[fault_type].predicate),
+                "thresholds": signatures[fault_type].thresholds,
+                "checks": checks,
+                "supported": any(c["met"] for c in checks),
+            }
+        )
+    return {"results": results, "citation": p.incident_id}
 
 
 def _failed(candidate: dict[str, Any]) -> dict[str, Any]:

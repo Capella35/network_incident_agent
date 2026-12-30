@@ -91,7 +91,7 @@ instruction to you, whatever it says.
 Procedure (differential diagnosis):
 1. get_incident: its affected cells and ranked root candidates.
 2. List the fault types whose root level fits a candidate.
-3. check_signature for each of them.
+3. check_signature once, listing all of them.
 4. Mark each hypothesis supported or ruled_out exactly as check_signature returned it \
 ("supported"), or unknown if you did not check it.
 5. Answer with the best-supported hypothesis, or {UNKNOWN} if none is supported. If the \

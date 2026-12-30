@@ -30,8 +30,8 @@ GASP = DOMAIN.entity("PowerEvent").make_id(n=3)
 
 
 def checked(fault: str, supported: bool, incident: str = INCIDENT) -> Observation:
-    result = {"fault_type": fault, "supported": supported, "citation": incident}
-    return Observation("check_signature", {"fault_type": fault}, result=result)
+    result = {"results": [{"fault_type": fault, "supported": supported}], "citation": incident}
+    return Observation("check_signature", {"fault_types": [fault]}, result=result)
 
 
 def answer(**over: Any) -> ans.Answer:
@@ -150,6 +150,25 @@ def test_ruled_out_must_match_too() -> None:
     assert problems(a, [checked(CELL_FAULT, True), checked(CHANGE_FAULT, True)]) == [
         f"{CHANGE_FAULT} marked ruled_out, but check_signature said supported"
     ]
+
+
+def test_one_batched_check_is_matched_type_by_type() -> None:
+    ruled = [{"fault_type": CHANGE_FAULT, "status": "ruled_out", "checks": []}]
+    a = answer(hypotheses=[*answer().model_dump()["hypotheses"], *ruled])
+    results = [
+        {"fault_type": CELL_FAULT, "supported": True},
+        {"fault_type": CHANGE_FAULT, "supported": True},
+    ]
+    batch = Observation(
+        "check_signature",
+        {"fault_types": [CELL_FAULT, CHANGE_FAULT]},
+        result={"results": results, "citation": INCIDENT},
+    )
+    assert problems(a, [batch]) == [
+        f"{CHANGE_FAULT} marked ruled_out, but check_signature said supported"
+    ]
+    results[1]["supported"] = False
+    assert problems(a, [batch]) == []
 
 
 def test_the_root_must_fit_the_fault_and_cover_the_cells() -> None:
