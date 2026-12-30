@@ -40,6 +40,35 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-30 | validation (**M12 hold-out**, read 1 of 2) | hold-out schedule 1b9391e5 (seed 20131212) | **M12 Step 1 baseline**, models and correlator as on main at 83c78fc | `detector` v1 + `correlation/8-4f645de4`, report run **0fb80c63** | isolated 33/34; 37/52 (71.2%); no-impact 6/6 | from full effect: config_push 12 [7, n/a], congestion not reached, others 0 | 0.29 (4 in 14 days) | 2013-12-02 → 12-15 (14) | isolated 24/27 (88.9%); degraded 7/7; compound 3/4 | – |
 | 2026-12-30 | validation (**M12 hold-out**, read 1 of 2) | hold-out schedule 1b9391e5; training 55ff746e; tuned on f76096d0 | **M12 Step 1 baseline** classification report | `classifier` v7, run **5bd291da** | – | – | – | 2013-12-02 → 12-15 (14) | – | 17.0% (8/47); signature baseline 10/47; link_cut 2/10, pool 6/37 (not met); real as `no_fault` 0/43 |
 
+## Milestone 12 Step 3b: the neighbor rule, offline trial, failed (tuning schedule f76096d0, 2026-12-30)
+
+One offline run, registered in `DECISIONS.md` before it ran; nothing logged to MLflow, registered or deployed, and the hold-out was not read. A rule member on `load_ratio_z_vs_area` (MODELED load z minus the mean over nearby sites, SYNTHETIC topology) joined to `detector` v2's two members. Threshold fit on the train schedule only, by the members' usual rule: **5.5** (alone 0.39 false incidents a day there; 5.0 gave 0.79). SYNTHETIC faults.
+
+| Tuning schedule | `detector` v2 | v2 + neighbor rule | Gate |
+|---|---|---|---|
+| False incidents per day | 0.43 (6) | **3.43 (48)** | **over the 1.0 cap: refused** |
+| Faults caught | 43/52 | 47/52 | more than v2: yes |
+| Congestion caught | 0/8 | 4/8 | – |
+
+- **The hoped-for gain did not appear.** Comparing with nearby sites was meant to cancel area-wide busy periods; it gave more false incidents than Milestone 11's plain-load rule on the same schedule (1.64 a day, joined to v1). So those are not explained by whole areas getting busy together. The cause was not diagnosed further.
+- **Verdict: this fix is not built. Congestion is a known limit** of this detector: three methods tried (M2 Step 6d, M11 C, this one). Each finds the signal; none holds the false-incident cap where it was tested as an alarm rule. Its delay bar stays not met.
+
+## Milestone 12 Step 3a: does load against the neighbors separate congestion? (train schedule, 2026-12-30)
+
+`make separation ARGS="--fault-type congestion --check neighbors"`, train schedule 55ff746e: 12 SYNTHETIC congestion faults (7 on a cell, 5 on a whole site), 114,681 normal busy rows (local 11-15). Definition fixed before measuring (`DECISIONS.md` 2026-12-30): MODELED load z minus its neighbors' mean at the same interval; separates if the median fault peak > normal p99.9. Hold-out not read.
+
+| Signal | Median fault peak | Normal p99.9 | Ratio | Faults above p99.9 | Separates |
+|---|---:|---:|---:|---:|---|
+| against the site's other cells | 6.70 | 4.87 | 1.38 | 8/12 | yes |
+| against nearby sites (same aggregation node) | 8.82 | 6.32 | **1.40** | 10/12 | yes |
+| against the site's other cells, 3-interval mean | 5.79 | 4.66 | 1.24 | 7/12 | yes |
+| against nearby sites, 3-interval mean | 8.17 | 5.97 | 1.37 | 9/12 | yes |
+| *informational:* plain load z | 8.73 | 4.50 | 1.94 | 11/12 | yes |
+| *informational:* plain load z, 3-interval mean | 8.01 | 3.93 | 2.04 | 11/12 | yes |
+
+- **The check passes; the signal chosen by the rule is load against nearby sites.** The site group misses most whole-site congestion, as expected (1 of 5 above p99.9).
+- **On train, comparing with neighbors separates worse than plain load.** Its one possible gain cannot show on train: plain load was refused at the gate for false incidents on the validation weeks (1.64 a day), and a rise shared by a whole area would cancel out against neighbors. Whether that is what caused them has not been measured.
+
 ## Milestone 12 Step 2b: the latency rule member (tuning schedule f76096d0, 2026-12-30)
 
 **Not the judgment** (Step 6, on the hold-out; not read here). After Step 2a the user changed this fix from a trend feature to a **rule member**: an alarm on `latency_ms_bad` (MODELED latency against load), joined to the autoencoder as one union. The method, threshold rule and expected effects were written in `DECISIONS.md` before any code. SYNTHETIC faults.

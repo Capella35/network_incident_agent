@@ -2,9 +2,10 @@
 
     python -m evaluation.separation --fault-type congestion [--data-dir data]
     python -m evaluation.separation --fault-type config_push --check trend
+    python -m evaluation.separation --fault-type congestion --check neighbors
 
 A `Check` says which weeks, signals, normal rows and fault window. `busy` (step 6d) is described
-first; `trend` (milestone 12, step 2a) at the end.
+first; `trend` and `neighbors` (milestone 12, steps 2a and 3a) at the end.
 
 Validation weeks with SYNTHETIC faults (`streaming.offline`). For each signal: the peak per fault
 of the type on its cells over its match window (`metrics.widened`; a detector needs one alarm),
@@ -24,6 +25,10 @@ Ground truth stays in this package (Rule 6). Markdown to stdout; writes nothing.
 (`before_full_effect`), against normal rows at every hour; signals: how much worse each detected
 KPI got over the last `features.yaml` windows (`with_changes`), and beside them the KPI's plain
 badness, to show what a change adds (definition fixed before measuring, DECISIONS.md 2026-12-30).
+
+`neighbors`: the training weeks, else as `busy`; signals: a cell's load z minus its neighbors'
+mean at the same interval (`with_neighbors`: MODELED load, SYNTHETIC topology), and beside them
+the plain load z (definition fixed before measuring, DECISIONS.md 2026-12-30).
 """
 
 from __future__ import annotations
@@ -44,7 +49,7 @@ from common import process, splits
 from common.domain import load_domain
 from evaluation import ground_truth, metrics, report
 from models import cli, detectors
-from producer import data_prep, kpi_model
+from producer import data_prep, kpi_model, topology
 from streaming import baseline, features, offline
 
 log = logging.getLogger("evaluation.separation")
@@ -120,6 +125,41 @@ def with_changes(frame: pl.DataFrame, cfg: features.Config) -> pl.DataFrame:
         for k in features.feature_kpis(cfg)
         for w in cfg.windows
     )
+
+
+def _load_signals(cfg: features.Config) -> list[str]:
+    """The load z and its mean over the shortest `features.yaml` window."""
+    load = f"{cfg.load_curve.load}_z"
+    return [load, f"{load}_mean_{min(cfg.windows)}"]
+
+
+def neighbor_signals(cfg: features.Config) -> list[str]:
+    """`with_neighbors`' columns: each load signal against each neighbor group."""
+    return [f"{s}_vs_{group}" for s in _load_signals(cfg) for group in ("site", "area")]
+
+
+def with_neighbors(
+    frame: pl.DataFrame, cfg: features.Config, index: topology.Index
+) -> pl.DataFrame:
+    """`frame` plus `neighbor_signals`: a cell's load signal minus its mean, at the same interval,
+    over the other cells of its site (`site`) or the cells of the other sites under its
+    aggregation node (`area`); null without a value or without a neighbor that has one."""
+    area = {s: index.aggregation_node(s) for s in frame["site_id"].unique()}
+    out = frame.with_columns(pl.col("site_id").replace_strict(area).alias("_area"))
+    at_site, at_area = ("site_id", "interval_start"), ("_area", "interval_start")
+    new = []
+    for s in _load_signals(cfg):
+        x = pl.col(s)
+        site_sum, site_n = x.sum().over(at_site), x.count().over(at_site)
+        others = {
+            "site": (site_sum - x, site_n - 1),
+            "area": (x.sum().over(at_area) - site_sum, x.count().over(at_area) - site_n),
+        }
+        new += [
+            pl.when(n > 0).then(x - total / n).alias(f"{s}_vs_{group}")
+            for group, (total, n) in others.items()
+        ]
+    return out.with_columns(new).drop("_area")
 
 
 def before_full_effect(f: ground_truth.Fault) -> tuple[datetime, datetime]:
@@ -244,6 +284,14 @@ CHECKS = {
         before_full_effect,
         "onset to before full effect",
     ),
+    "neighbors": Check(
+        splits.Split.TRAIN,
+        lambda cfg: neighbor_signals(cfg) + _load_signals(cfg),
+        BUSY_HOURS,
+        "normal busy",
+        metrics.widened,
+        "match window",
+    ),
 }
 
 
@@ -307,6 +355,8 @@ def measure(data_dir: Path, fault_type: str, names: Sequence[str], check: Check)
     del loaded  # raw telemetry with history: the largest frame, not needed below
     if set(changes(cfg)) & set(names):
         frame = with_changes(frame, cfg)
+    if set(neighbor_signals(cfg)) & set(names):
+        frame = with_neighbors(frame, cfg, topology.load_index(data_dir / "processed"))
     frame = frame.select(*features.KEYS, *names)
     process.check_budget("separation", detectors.load_config().memory_budget_mib)
     faults = ground_truth.read(data_dir, check.split).faults
