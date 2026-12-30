@@ -15,6 +15,8 @@ The bars are kept once, in `00-overview.md` → Definition of done (moved there 
 
 *Milestone 11 (2026-12-25):* measured on a **hold-out validation schedule** (seed 20131211), read once for the baseline and once for the judgment. Delay is per fault type, `config_push` counted from full effect (onset + ramp − 1, the ramp read from the ground truth inside `src/evaluation/`); categories under 10 incidents are pooled for the mislabel bar, with a Wilson 95% CI. Details: `00-overview.md` → Definition of done — Milestone 11.
 
+*Milestone 12 (2026-12-30):* measured on a **new hold-out validation schedule** (seed 20131212), read once for the baseline and once for the judgment; Milestone 11's hold-out is not read again. The bars are Milestone 11's, unchanged, plus a **guard**: real-fault incidents labeled `no_fault`, counted on the hold-out (≤ 1), printed beside the pooled mislabels. Details: `00-overview.md` → Definition of done — Milestone 12.
+
 ## Agent eval design (uses the domain model)
 
 ### Questions generated from ground truth + topology
