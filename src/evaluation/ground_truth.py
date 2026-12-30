@@ -4,7 +4,7 @@
 `data/processed/ground_truth/<split>-<seed>.parquet` with a `.meta.json` sidecar holding its
 fingerprint. Detectors, the correlator, the classifier, and the agent never see it; they get
 scores from `evaluation.metrics` as numbers. Inside `injector.holdout()` the validation weeks
-read the hold-out schedule (milestone 11).
+read the hold-out schedule (milestones 11 and 12, each its own).
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from producer import injector
 SCHEDULE_TAG = "validation_schedule"  # MLflow: which validation schedule a report read
 
 
-HOLDOUT_HELP = "the hold-out validation schedule (milestone 11: read twice only)"
+HOLDOUT_HELP = "the hold-out validation schedule (read twice only: baseline and judgment)"
 
 
 def schedule_name() -> str:

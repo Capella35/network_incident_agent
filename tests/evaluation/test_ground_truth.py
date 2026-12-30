@@ -1,4 +1,4 @@
-"""Which validation schedule the ground truth is read from (milestone 11: the hold-out)."""
+"""Which validation schedule the ground truth is read from (the tuning one or the hold-out)."""
 
 from __future__ import annotations
 

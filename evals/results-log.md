@@ -37,6 +37,32 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-25 | validation | mesh schedule f76096d0 (seed 20131210; links 6be4f925, transport calibration 1ac6196b); training 55ff746e | **M10 Step 8** classification report on `correlation/4-4f645de4` (study c08732a2) | `classifier` v6, run **e00f3fce** | – | – | – | 2013-12-02 → 12-15 (14) | – | **30.6% (15/49)**; baseline 32.7% (16/49); twin excused 9/49 vs 12/49; violations 9/49: identical to v5 |
 | 2026-12-29 | validation (**hold-out**, read 2 of 2) | hold-out schedule 0a02cdb8 (seed 20131211) | **M11 Step 7 judgment**, code 4157a94 (A: gasp tie-break) | `detector` v1 + `correlation/8-4f645de4`, report run **ec269533** | isolated 32/32; 38/45 (84.4%); no-impact 9/9 | from full effect: config_push 5 [4, n/a], congestion not reached, others 0 | 0.36 (5 in 14 days) | 2013-12-02 → 12-15 (14) | **isolated 24/27 (88.9%; baseline 21/27; A kept)**; degraded 5/5; compound 3/3 | – |
 | 2026-12-29 | validation (**hold-out**, read 2 of 2) | hold-out schedule 0a02cdb8; training 55ff746e; tuned on f76096d0 | **M11 Step 7 judgment** classification report (D-lite; B side by side) | `classifier` v7, run **74d49353** | – | – | – | 2013-12-02 → 12-15 (14) | – | **15.6% (7/45)**; with fallback 17.8% (8/45; **B dropped**); baseline 14/45; site_power 1/11, pool 6/23 (not met) |
+| 2026-12-30 | validation (**M12 hold-out**, read 1 of 2) | hold-out schedule 1b9391e5 (seed 20131212) | **M12 Step 1 baseline**, models and correlator as on main at 83c78fc | `detector` v1 + `correlation/8-4f645de4`, report run **0fb80c63** | isolated 33/34; 37/52 (71.2%); no-impact 6/6 | from full effect: config_push 12 [7, n/a], congestion not reached, others 0 | 0.29 (4 in 14 days) | 2013-12-02 → 12-15 (14) | isolated 24/27 (88.9%); degraded 7/7; compound 3/4 | – |
+| 2026-12-30 | validation (**M12 hold-out**, read 1 of 2) | hold-out schedule 1b9391e5; training 55ff746e; tuned on f76096d0 | **M12 Step 1 baseline** classification report | `classifier` v7, run **5bd291da** | – | – | – | 2013-12-02 → 12-15 (14) | – | 17.0% (8/47); signature baseline 10/47; link_cut 2/10, pool 6/37 (not met); real as `no_fault` 0/43 |
+
+## Milestone 12 hold-out baseline (validation weeks, new hold-out schedule, 2026-12-30)
+
+The models and correlator on `main` at 83c78fc (`detector` v1, `correlation/8-4f645de4`, `classifier` v7), plus the new hold-out seed and the guard's measurement (no model or correlator change), on the **Milestone 12 hold-out**: seed 20131212, fingerprint **1b9391e5**, 58 SYNTHETIC faults (52 impact: 34 `isolated`, 18 `degraded`; 6 `none`), the same 14 validation days as the tuning schedule (f76096d0). **Read 1 of 2**, bar lines and per-category counts only (misrank list, confusion matrix and per-incident rows not read). Runs **0fb80c63** (correlation report) and **5bd291da** (classification report). The three fixes are judged against these numbers, not Milestone 11's: it is another schedule.
+
+| Bar (specs/00-overview.md, Milestone 12) | Hold-out baseline | Met |
+|---|---|---|
+| Detection, isolated (>= 90%) | 33/34 (97.1%) | yes |
+| Detection, isolated + degraded (>= 70%) | 37/52 (71.2%) | yes |
+| KM delay from full effect, per fault type (<= 2) | backhaul, cell_outage, link_cut, site_power 0; **config_push 12 [7, n/a]** (from onset 16 [9, n/a]; 4/8 detected); **congestion not reached** (0/10 detected) | **no** (config_push, congestion) |
+| No incident, no-impact faults (>= 90%) | 6/6 | yes |
+| False incidents per day (<= 1.0) | 0.29 (4 in 14 days) | yes |
+| Root #1, isolated (>= 85%) | 24/27 (88.9%) | yes |
+| Root #1, degraded (>= 85%) | 7/7 | yes |
+| Compound: both links in the top 3 (>= 70%) | 3/4 (75.0%) | yes |
+| Mislabels, categories of >= 10 incidents (<= 10%) | **link_cut 2/10 (20.0%)** | **no** (link_cut) |
+| Mislabels, pooled smaller categories (<= 10%) | **6/37 (16.2%, 95% CI 7.7-31.1%)**: no_fault 4/4, cell_outage 1/9, site_power 1/9, backhaul 0/8, config_push 0/7 | **no** |
+| Guard: real incidents labeled `no_fault` (<= 1) | 0/43 (the `no_fault` rule is off, so 0 by construction) | yes |
+
+What the pre-registered keep criteria come to on this baseline: **T** config_push delay from full effect <= 11; **N** >= 2 of 10 congestion faults caught; both at <= 1.0 false incidents a day; **F** pooled mislabels down by >= 2.
+
+Also (not bars): KM delay degraded combined not reached [16, n/a]; signature baseline mislabels 10/47; constraint violations 1/47. **link_cut** is judged alone here (10 incidents; it was in Milestone 11's pool) and misses its bar; no Milestone 12 fix targets it.
+
+**Rehearsal on the tuning schedule (f76096d0) before the read**, same code: runs 899e2acf / 040068bd give the recorded numbers (root #1 isolated 20/26, 0.43 false/day, classifier 12/49, baseline 16/49), guard 0/43.
 
 ## Agent: check every fault type, measured and not adopted (validation, f76096d0, 2026-12-30)
 

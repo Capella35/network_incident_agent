@@ -85,7 +85,7 @@ def test_the_holdout_is_a_validation_schedule_only(caplog: pytest.LogCaptureFixt
 @pytest.mark.parametrize(
     ("old", "new"),
     [
-        ("holdout_seed: 20131211", "holdout_seed: 20131210"),  # a split's seed
+        ("holdout_seed: 20131212", "holdout_seed: 20131210"),  # a split's seed
         ("duration: [3, 36]", "duration: [36, 3]"),  # low > high
         ("ramp: [3, 6]", "ramp: [0, 6]"),  # ramp below 1
         ("  backhaul:", "  fibre_cut:"),  # not a real fault type
