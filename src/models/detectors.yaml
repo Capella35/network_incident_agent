@@ -26,13 +26,19 @@ candidates:
     max_train_rows: 100000
 
 # Rule members, added to the champion as union members for a named fault class (DECISIONS.md
-# 2026-11-27, 2026-12-29); never tuned by Optuna (`make congestion` fits the threshold).
+# 2026-11-27, 2026-12-29, 2026-12-30); never tuned by Optuna (`make member` fits the threshold).
+# Fit on the train schedule only: the lowest threshold, scanning `grid` (low, high, points; evenly
+# spaced, z is clipped at 20) down from the highest, before the member alone first exceeds
+# `max_false_incidents_per_day` (fixed 2026-12-29, before measuring; headroom under the 1.0 cap
+# for the champion's own rate).
 members:
-  congestion:
-    kpi: load_ratio          # MODELED load against its same-hour level (features.yaml level.modeled)
-    window: 3                # alarm on the mean z over this many intervals (a features.yaml window)
-    # Fit on the train schedule only: the lowest threshold, scanning a grid down from the highest,
-    # before the member alone first exceeds this many false incidents a day (fixed 2026-12-29,
-    # before measuring; headroom under the 1.0 cap for the champion's own rate).
+  congestion:              # M11 step 6: refused by the gate, not in use
+    kpi: load_ratio        # MODELED load against its same-hour level (features.yaml level.modeled)
+    feature: load_ratio_z_mean_3
     max_false_incidents_per_day: 0.5
-    grid: [1.0, 20.0, 39]    # thresholds: low, high, points (evenly spaced; z is clipped at 20)
+    grid: [1.0, 20.0, 39]
+  latency:                 # M12 step 2: config pushes, alarmed late by the autoencoder
+    kpi: latency_ms        # MODELED latency against load (features.yaml load_curve)
+    feature: latency_ms_bad
+    max_false_incidents_per_day: 0.5
+    grid: [1.0, 20.0, 39]

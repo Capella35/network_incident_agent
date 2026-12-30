@@ -1,14 +1,14 @@
-"""The congestion rule member, fit on the train schedule (M11 step 6; specs/03-detection.md).
+"""Rule members, fit on the train schedule (M11 step 6, M12 step 2; specs/03-detection.md).
 
-    python -m models.congestion [--data-dir data]   # make congestion
+    python -m models.members --member latency [--data-dir data]   # make member
 
-The member (`detectors.Congestion`) has nothing to fit but its threshold, fixed by a rule set
+A member (`detectors.Rule`) has nothing to fit but its threshold, fixed by a rule set
 before measuring (DECISIONS.md 2026-12-29): on the **train schedule only** (the training days with
 their SYNTHETIC faults injected, `common.splits` TRAIN), the `detectors.yaml` grid is scanned from
 the highest threshold down, and the fit is the lowest one before the member alone first exceeds
 `max_false_incidents_per_day`. The champion, the member and their union (`ensemble.union`) are then
 scored on the same days and logged to MLflow `detector-tuning` (role `member`); `make promote
-ARGS="--candidate congestion"` gates the union on the validation weeks. Train numbers are
+ARGS="--candidate <member>"` gates the union on the validation weeks. Train numbers are
 optimistic for the champion, which was fit on these weeks: they show the mechanism, not the score.
 """
 
@@ -33,10 +33,9 @@ from models.tracking import ALIAS, MODEL
 from producer import data_prep
 from streaming import features, offline
 
-log = logging.getLogger("models.congestion")
+log = logging.getLogger("models.members")
 
 ROLE = "member"  # `detector-tuning` runs of a fitted rule member (never an Optuna study)
-CANDIDATE = "congestion"
 
 
 @dataclass(frozen=True)
@@ -54,7 +53,7 @@ class Fit:
     fault_schedule: str
 
 
-def thresholds(p: detectors.CongestionParams) -> list[float]:
+def thresholds(p: detectors.RuleParams) -> list[float]:
     """The grid, highest first."""
     low, high, points = p.grid
     return [float(t) for t in np.linspace(high, low, points)]
@@ -70,7 +69,7 @@ def _score(data_dir: Path, alarms: pl.DataFrame, t: Train) -> tuple[metrics.Resu
     return report.score(data_dir, alarms, days=t.days, gaps=t.gaps, split=splits.Split.TRAIN)
 
 
-def fit(data_dir: Path, member: detectors.Congestion, t: Train) -> Fit:
+def fit(data_dir: Path, member: detectors.Rule, t: Train) -> Fit:
     """Scan the grid from the highest threshold down and stop at the first over the budget."""
     cfg = detectors.load_config()
     scored = member.score(t.frame)
@@ -85,35 +84,36 @@ def fit(data_dir: Path, member: detectors.Congestion, t: Train) -> Fit:
     return Fit(chosen, scanned, fingerprint)
 
 
-def run(data_dir: Path) -> str:
-    """Fit, score champion / member / union on the train schedule, log; returns the Markdown.
-    Raises ValueError if there is no champion or no threshold within the budget."""
+def run(data_dir: Path, name: str) -> str:
+    """Fit the member `name`, score champion / member / union on the train schedule, log;
+    returns the Markdown. Raises ValueError if there is no champion or no threshold within the
+    budget."""
     cfg = detectors.load_config()
-    member = detectors.congestion(cfg)
+    member = detectors.rule(name, cfg)
     champion = tracking.load_package(f"models:/{MODEL}@{ALIAS}").tuned
     t = load_train(data_dir)
     f = fit(data_dir, member, t)
     if f.threshold is None:
         raise ValueError(
-            f"congestion: every threshold over {member.p.max_false_incidents_per_day} false "
+            f"{name}: every threshold over {member.p.max_false_incidents_per_day} false "
             "incidents/day on the train schedule; nothing logged"
         )
     union = ensemble.union([(champion.detector, champion.threshold), (member, f.threshold)])
     results = {
         "champion": _score(data_dir, tune.tuned_alarms(champion, t.frame)[1], t)[0],
-        f"congestion >= {f.threshold:g}": f.scanned[f.threshold],
+        f"{name} >= {f.threshold:g}": f.scanned[f.threshold],
         "union": _score(data_dir, tune.tuned_alarms(union, t.frame)[1], t)[0],
     }
     snapshot = t.snapshot
     del t  # the train features: not needed to log
-    peak = process.check_budget(CANDIDATE, cfg.memory_budget_mib)
-    md = render(f, results)
-    with tracking.start_run(tune.EXPERIMENT, run_name=CANDIDATE):
+    peak = process.check_budget(name, cfg.memory_budget_mib)
+    md = render(name, f, results)
+    with tracking.start_run(tune.EXPERIMENT, run_name=name):
         mlflow.set_tags(
             {
                 **tracking.validation_tags(snapshot),
                 "role": ROLE,
-                "candidate": CANDIDATE,
+                "candidate": name,
                 "split": str(splits.Split.TRAIN),
                 "fault_schedule_fingerprint": f.fault_schedule,
             }
@@ -129,17 +129,17 @@ def run(data_dir: Path) -> str:
             },
             threshold=f.threshold,
         )
-        mlflow.log_text(md, "congestion.md")
+        mlflow.log_text(md, "member.md")
     return md
 
 
-def render(f: Fit, results: dict[str, metrics.Result]) -> str:
+def render(name: str, f: Fit, results: dict[str, metrics.Result]) -> str:
     scan = "\n".join(
         f"| {t:g} | {r.false_per_day:.2f} | {r.overall.detected}/{r.overall.observable} |"
         for t, r in f.scanned.items()
     )
     return (
-        "# Congestion member, train schedule (SYNTHETIC faults; optimistic for the champion)\n\n"
+        f"# {name} member, train schedule (SYNTHETIC faults; optimistic for the champion)\n\n"
         f"Threshold fit: {f.threshold:g}\n\n"
         "| Threshold | Member false incidents/day | Member faults detected |\n|---:|---:|---:|\n"
         f"{scan}\n\n{report.comparison_table(results)}\n"
@@ -148,12 +148,12 @@ def render(f: Fit, results: dict[str, metrics.Result]) -> str:
     )
 
 
-def latest() -> Run:
-    """The latest finished congestion member fit. ValueError if none, or fit under another
+def latest(name: str) -> Run:
+    """The latest finished fit of the member `name`. ValueError if none, or fit under another
     `features.yaml` (`tune.require_current`)."""
-    run = tune.latest_studies(role=ROLE).get(CANDIDATE)
+    run = tune.latest_studies(role=ROLE).get(name)
     if run is None:
-        raise ValueError(f"{CANDIDATE}: no member fit; run `make congestion`")
+        raise ValueError(f"{name}: no member fit; run `make member`")
     tune.require_current(run)
     return run
 
@@ -161,10 +161,11 @@ def latest() -> Run:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("--data-dir", type=Path, default=Path("data"))
+    ap.add_argument("--member", choices=detectors.load_config().members, required=True)
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     try:
-        sys.stdout.write(run(args.data_dir))
+        sys.stdout.write(run(args.data_dir, args.member))
     except cli.RUN_ERRORS as exc:
         log.error("%s", exc)
         return 1

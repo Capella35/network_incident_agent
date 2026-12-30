@@ -1,14 +1,15 @@
 """Promotion gate and rollback for the detector (milestone 2, step 7; specs/03-detection.md).
 
     python -m models.promote --candidate autoencoder [--data-dir data]   # gate, then promote
-    python -m models.promote --candidate congestion                      # champion + member
+    python -m models.promote --candidate latency                         # champion + member
     python -m models.promote --rollback                                  # previous champion
 
 The candidate is named, never chosen here (DECISIONS.md 2026-11-27): its latest feasible tuning
 study is re-scored on the validation weeks (SYNTHETIC faults; `tune.score_study`, which refuses a
 study tuned under another `features.yaml` or fault schedule) and judged by `gate` against the
-incumbent (re-scored on the same data when its tagged numbers are not comparable). `congestion`
-is the champion plus the latest rule member fit (`models.congestion`, M11 step 6) as one union. The
+incumbent (re-scored on the same data when its tagged numbers are not comparable). A rule
+member (`detectors.yaml` `members`) is the champion plus its latest fit (`models.members`) as one
+union. The
 incumbent is the version the registered model `MODEL` alias `ALIAS` points to. Promoted, it is
 registered as one package: fitted model, alarm threshold and settings, feature config, and the
 fitted reference (`tracking.Package`), with its validation numbers as version tags; the alias
@@ -32,7 +33,7 @@ from mlflow.entities.model_registry import ModelVersion
 
 from common import process
 from evaluation import metrics, report
-from models import cli, congestion, detectors, ensemble, tracking, tune
+from models import cli, detectors, ensemble, members, tracking, tune
 from models.cli import REFUSED, Verdict
 from models.tracking import ALIAS, MODEL, PREVIOUS, champion
 from streaming import features
@@ -214,23 +215,23 @@ TunedOf = Callable[[Path, tune.Validation], tune.ScoredStudy]
 
 def _resolve(candidate: str, current: ModelVersion | None) -> tuple[str, TunedOf]:
     """(the run the candidate comes from, how to score it on the validation weeks), without
-    reading data. A tuned candidate: its latest feasible study (`tune.score_study`). `congestion`:
-    the champion plus the latest congestion member fit as one union (`ensemble.union`); ValueError
+    reading data. A tuned candidate: its latest feasible study (`tune.score_study`). A rule
+    member: the champion plus the member's latest fit as one union (`ensemble.union`); ValueError
     with no champion, or one that already has the member (roll it back first: no nested union)."""
-    if candidate != congestion.CANDIDATE:
+    if candidate not in detectors.load_config().members:
         study = tune.current_study(candidate)
         return study.info.run_id, lambda d, v: tune.score_study(d, study, v)
     if current is None:
         raise ValueError(f"{candidate}: a union member needs a {ALIAS} to join")
     if current.tags.get("candidate") == candidate:
         raise ValueError(f"{ALIAS} v{current.version} already has a {candidate} member; roll back")
-    fit = congestion.latest()
+    fit = members.latest(candidate)
 
     def tuned_of(data_dir: Path, v: tune.Validation) -> tune.ScoredStudy:
         base = _package(current).tuned
         member = tracking.load_tuned(fit.info.run_id)
-        members = [(base.detector, base.threshold), (member.detector, member.threshold)]
-        return tune.score_tuned(data_dir, ensemble.union(members), v)
+        pair = [(base.detector, base.threshold), (member.detector, member.threshold)]
+        return tune.score_tuned(data_dir, ensemble.union(pair), v)
 
     return fit.info.run_id, tuned_of
 
@@ -294,7 +295,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("--data-dir", type=Path, default=Path("data"))
     what = ap.add_mutually_exclusive_group(required=True)
-    what.add_argument("--candidate", choices=[*tune.load_config().search, congestion.CANDIDATE])
+    candidates = [*tune.load_config().search, *detectors.load_config().members]
+    what.add_argument("--candidate", choices=candidates)
     what.add_argument("--rollback", action="store_true")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")

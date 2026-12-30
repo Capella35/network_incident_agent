@@ -40,6 +40,42 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-30 | validation (**M12 hold-out**, read 1 of 2) | hold-out schedule 1b9391e5 (seed 20131212) | **M12 Step 1 baseline**, models and correlator as on main at 83c78fc | `detector` v1 + `correlation/8-4f645de4`, report run **0fb80c63** | isolated 33/34; 37/52 (71.2%); no-impact 6/6 | from full effect: config_push 12 [7, n/a], congestion not reached, others 0 | 0.29 (4 in 14 days) | 2013-12-02 → 12-15 (14) | isolated 24/27 (88.9%); degraded 7/7; compound 3/4 | – |
 | 2026-12-30 | validation (**M12 hold-out**, read 1 of 2) | hold-out schedule 1b9391e5; training 55ff746e; tuned on f76096d0 | **M12 Step 1 baseline** classification report | `classifier` v7, run **5bd291da** | – | – | – | 2013-12-02 → 12-15 (14) | – | 17.0% (8/47); signature baseline 10/47; link_cut 2/10, pool 6/37 (not met); real as `no_fault` 0/43 |
 
+## Milestone 12 Step 2b: the latency rule member (tuning schedule f76096d0, 2026-12-30)
+
+**Not the judgment** (Step 6, on the hold-out; not read here). After Step 2a the user changed this fix from a trend feature to a **rule member**: an alarm on `latency_ms_bad` (MODELED latency against load), joined to the autoencoder as one union. The method, threshold rule and expected effects were written in `DECISIONS.md` before any code. SYNTHETIC faults.
+
+**Threshold fit, train schedule only (55ff746e; optimistic):** 4.5 (the member alone 0.11 false incidents a day there; 4.0 gave 0.57, over the 0.5 budget). Union on train: config_push 12/19 -> 19/19, KM delay from onset 15 -> 1. Run **69536172**.
+
+**Gate: promoted as `detector` v2** (run **82453bf6**): 43/52 faults at 0.43 false incidents a day, against v1's 42/52 at 0.43. The margin is one fault: the gate counts faults caught, not delay.
+
+| Tuning schedule (v1 run 899e2acf, v2 run 53e1fddf; `correlation/8-4f645de4`) | v1 | v2 | Expected before building |
+|---|---|---|---|
+| config_push delay from full effect (<= 2) | 4 [3, n/a], 10/11 | **0 [n/a, n/a], 11/11** | <= 1 (met) |
+| False incidents per day (<= 1.0) | 0.43 | 0.43 | <= 0.93 (met) |
+| Faults caught, gate count | 42/52 | 43/52 | > 42 (met) |
+| Congestion | 0/8 | 0/8 | no change |
+| Root #1, isolated (>= 85%) | 20/26 (76.9%) | **19/25 (76.0%)** | not predicted |
+| Root #1, degraded (>= 85%) | 9/10 (90.0%) | **7/8 (87.5%)** | not predicted |
+
+- **Side effect:** the misranked counts are unchanged (6 and 1) on 3 fewer multi-cell incidents, so both rates dip. The extra alarms regroup some incidents; no bar changed side.
+- **Streaming** on 2013-12-04 (it holds a config push): `detect-check` MATCH (357 = 357 alarms), `correlate-check` MATCH (10 = 10 incidents). A first `correlate-check` run mismatched because the sink had stopped (idle limit) before its replay, so the correlator had no telemetry evidence; rerun with the sink up.
+- **Memory:** detector container 1.40 of 1.5 GiB (1.36 at Milestone 11), no restart: within budget, little room for another member.
+- `classifier` v7 was gated on v1's incidents, so `make classification-report` refuses until `make classify` is run again (Step 4, or before the judgment if Step 4 builds nothing).
+
+## Milestone 12 Step 2a: does a config push's trend separate before full effect? (train schedule, 2026-12-30)
+
+`make separation ARGS="--fault-type config_push --check trend"`, train schedule 55ff746e, SYNTHETIC faults: 19 config_push faults, 562,440 normal rows (all hours). Definition fixed before measuring (`DECISIONS.md` 2026-12-30): peak from onset to **before** full effect; separates if the median fault peak > normal p99.9. Train is optimistic (the reference was fitted there). The hold-out was not read.
+
+| Signal | Fault peak min / median / max | Normal p99.9 / max | Faults above normal p99.9 | Separates |
+|---|---|---|---:|---|
+| latency change over 3 intervals | 4.11 / 7.84 / 11.76 | 4.35 / 7.20 | 17/19 | **yes** |
+| latency change over 6 intervals | 3.92 / **8.83** / 11.69 | 4.33 / 6.34 | 18/19 | **yes** (larger margin) |
+| traffic (internet, voice, sms) and load changes, 3 and 6 | medians -0.09 to 3.89 | 4.35 to 8.53 | 0-2/19 | no (8 of 8) |
+| *informational:* plain latency badness (`latency_ms_bad`, already a feature) | 4.59 / 7.97 / 11.46 | **3.06 / 4.82** | **19/19** | yes |
+
+- **The check passes** (MODELED latency only): a push is visible before full effect. By the rule fixed in advance, the window would be 6.
+- **But the change adds nothing the detector lacks.** The latency level it already receives separates better than either change: 19/19 against 18/19, over a lower normal tail. The late config_push alarms are therefore not a missing signal; the autoencoder is given it and does not alarm on it. Milestone 2 Step 6d found the same for congestion, and the feature built there did not fix congestion.
+
 ## Milestone 12 hold-out baseline (validation weeks, new hold-out schedule, 2026-12-30)
 
 The models and correlator on `main` at 83c78fc (`detector` v1, `correlation/8-4f645de4`, `classifier` v7), plus the new hold-out seed and the guard's measurement (no model or correlator change), on the **Milestone 12 hold-out**: seed 20131212, fingerprint **1b9391e5**, 58 SYNTHETIC faults (52 impact: 34 `isolated`, 18 `degraded`; 6 `none`), the same 14 validation days as the tuning schedule (f76096d0). **Read 1 of 2**, bar lines and per-category counts only (misrank list, confusion matrix and per-incident rows not read). Runs **0fb80c63** (correlation report) and **5bd291da** (classification report). The three fixes are judged against these numbers, not Milestone 11's: it is another schedule.

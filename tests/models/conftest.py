@@ -139,13 +139,13 @@ def logged_study(threshold: float, *, features_json: str | None = None) -> Run:
 
 
 def logged_member(threshold: float) -> Run:
-    """A finished congestion member fit (needs `local_mlflow`), logged like `models.congestion`."""
-    from models import congestion, detectors
+    """A finished latency member fit (needs `local_mlflow`), logged like `models.members`."""
+    from models import detectors, members
 
     return _logged_detector(
-        congestion.CANDIDATE,
-        {"role": congestion.ROLE, "candidate": congestion.CANDIDATE},
-        detectors.congestion(detectors.load_config()),
+        "latency",
+        {"role": members.ROLE, "candidate": "latency"},
+        detectors.rule("latency", detectors.load_config()),
         threshold,
         features.load_config().model_dump_json(),
     )

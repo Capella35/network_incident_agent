@@ -1,4 +1,4 @@
-.PHONY: help setup lint format typecheck test check data topology calibrate calibrate-transport baseline features candidates congestion evaluate validation-report correlation-report labels classify classification-report final-eval agent-questions agent-eval demo tune-correlation train union diagnose separation promote rollback inject clean clean-stack clean-plan \
+.PHONY: help setup lint format typecheck test check data topology calibrate calibrate-transport baseline features candidates member evaluate validation-report correlation-report labels classify classification-report final-eval agent-questions agent-eval demo tune-correlation train union diagnose separation promote rollback inject clean clean-stack clean-plan \
 	env-check up down ps logs spark-smoke detect detect-stop correlate correlate-stop correlate-check console console-stop console-user k8s-up k8s-down k8s-status corrections detect-check detect-reset db-migrate db-topology replay sink replay-check dashboards \
 	test-integration
 
@@ -100,8 +100,8 @@ tune-correlation: env-check  ## Milestone 3 Step 6: grid over the correlator's w
 union: env-check  ## Union of the latest tuned detectors (each at its own threshold) vs each alone, on validation weeks (MLflow)
 	$(LOAD_ENV) MLFLOW_DISABLE_AGENT_HINT=1 uv run python -m models.ensemble $(ARGS)
 
-congestion: env-check  ## Milestone 11 Step 6: fit the congestion rule member on the train schedule, score champion / member / union there (MLflow; then make promote ARGS="--candidate congestion")
-	$(LOAD_ENV) MLFLOW_DISABLE_AGENT_HINT=1 uv run python -m models.congestion $(ARGS)
+member: env-check  ## Fit a rule member's threshold on the train schedule, score champion / member / union there (ARGS="--member latency"; MLflow; then make promote ARGS="--candidate latency")
+	$(LOAD_ENV) MLFLOW_DISABLE_AGENT_HINT=1 uv run python -m models.members $(ARGS)
 
 diagnose: env-check  ## Why faults are missed: per-fault diagnosis of the latest tuned detectors on validation weeks (MLflow)
 	$(LOAD_ENV) MLFLOW_DISABLE_AGENT_HINT=1 uv run python -m evaluation.misses $(ARGS)
