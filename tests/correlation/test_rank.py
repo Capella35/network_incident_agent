@@ -104,7 +104,7 @@ def test_config_push_found_hours_after_its_change() -> None:
         }
         changes = (ChangeEvent("CHG-1", "SITE-1", t(at)),)
         rows = evidence(falling, range(at - 2, 5))
-        r = rank(incident, storm, Inputs(INDEX, rows, changes, SETTINGS))
+        r = rank(incident, storm, Inputs(INDEX, rows, changes, SETTINGS, ()))
         assert (r.root.signature == "config_push") is found, at
 
 
@@ -118,7 +118,7 @@ def test_constraints_on_a_given_root() -> None:
     cells = ["CELL-1-1", "CELL-1-2"]
     alarms = [alarm(c, 0) for c in cells]
     (incident,) = correlate(alarms)
-    inputs = Inputs(INDEX, evidence({}), (), SETTINGS)
+    inputs = Inputs(INDEX, evidence({}), (), SETTINGS, ())
     no_change = Candidate("SITE-1", SITE, 3.0, "config_push", matches=(), coverage=1.0, purity=1.0)
     assert violations(no_change, incident, inputs) == (
         "config_push without a change event on an affected site by onset",
@@ -135,7 +135,7 @@ def test_constraints_on_a_given_root() -> None:
     assert violations(elsewhere, incident, inputs) == (
         "affected cells not cut off by root CELL-3-1: ['CELL-1-1', 'CELL-1-2']",
     )
-    after = Inputs(INDEX, evidence({}), (ChangeEvent("CHG-1", "SITE-1", t(-1)),), SETTINGS)
+    after = Inputs(INDEX, evidence({}), (ChangeEvent("CHG-1", "SITE-1", t(-1)),), SETTINGS, ())
     assert violations(no_change, incident, after) == ()
 
 
@@ -147,7 +147,7 @@ def test_alarms_must_be_the_incidents() -> None:
     alarms = [alarm("CELL-1-1", 0)]
     (incident,) = correlate(alarms)
     with pytest.raises(ValueError, match="not the incident's alarms"):
-        rank(incident, [alarm("CELL-1-2", 0)], Inputs(INDEX, evidence({}), (), SETTINGS))
+        rank(incident, [alarm("CELL-1-2", 0)], Inputs(INDEX, evidence({}), (), SETTINGS, ()))
 
 
 # --- Milestone 10: transport candidates on MESH ------------------------------------------
@@ -189,6 +189,14 @@ def test_a_silent_site_ranks_after_the_links_it_ties_with() -> None:
         ]
 
 
+def test_with_no_power_loss_fault_no_site_is_silent(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rank_module, "power_loss_floor", lambda: None)
+    cells = ["CELL-1-1", "CELL-1-2"]
+    r = ranked_on_mesh(alarms(cells, (0, 1)), each(cells, (0, 1), traffic_ratio=0.0))
+    order = [c.node_id for c in r.candidates]
+    assert order.index("SITE-1") < order.index("LNK-1")  # no gasp to expect: the old order
+
+
 def test_a_gasp_for_an_earlier_outage_of_the_site_does_not_count() -> None:
     # SITE-1 lost power at -2 (and said so), came back at -1, and is cut off from 0
     cells = ["CELL-1-1", "CELL-1-2"]
@@ -215,7 +223,7 @@ def test_a_loss_of_service_outside_the_evidence_window_does_not_count() -> None:
     rows = {**each(cells, (-200,), traffic_ratio=0.0), **each(cells, (0, 1), traffic_ratio=0.6)}
     storm = alarms(cells, (0, 1))
     (incident,) = group(storm, MESH, settings=SETTINGS, until=t(100))
-    whole_days = Inputs(MESH, evidence(rows, range(-200, 8)), (), SETTINGS)
+    whole_days = Inputs(MESH, evidence(rows, range(-200, 8)), (), SETTINGS, ())
     order = [c.node_id for c in rank(incident, storm, whole_days).candidates]
     assert order.index("SITE-1") < order.index("LNK-1")
 

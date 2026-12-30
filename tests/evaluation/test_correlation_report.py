@@ -129,7 +129,7 @@ def test_detector_alarm_rows_are_stamped_grouped_and_ranked() -> None:
             for c in ("CELL-1-1", "CELL-1-2", "CELL-2-1", "CELL-3-1")
         ]
     ).select(COLUMNS)
-    inputs = Inputs(INDEX, evidence, (ChangeEvent("CHG-1", "SITE-1", t(9)),), SETTINGS)
+    inputs = Inputs(INDEX, evidence, (ChangeEvent("CHG-1", "SITE-1", t(9)),), SETTINGS, ())
     batch = cr.messages(rows, run=cr.RUN, detector="detector/1")
     got = correlate(batch, inputs, until=t(30))
     roots = sorted(

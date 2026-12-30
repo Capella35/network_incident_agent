@@ -264,7 +264,7 @@ def test_streamed_incidents_equal_the_offline_correlation_of_the_same_alarms() -
     clock.advance(61)
     streamed = c.due(CFG)
     everything = evidence.frame(rows(t(-20), t(40)), SPEC.reference, SPEC.config)
-    inputs = Inputs(INDEX, everything, (), SETTINGS)
+    inputs = Inputs(INDEX, everything, (), SETTINGS, ())
     offline = correlate(batch, inputs, until=t(40))
     assert [w.correlated for w in streamed] == offline  # the same incidents and rankings
     assert streamed == label([(o, inputs) for o in offline], [report], labeler)

@@ -227,12 +227,16 @@ def _resolve(candidate: str, current: ModelVersion | None) -> tuple[str, TunedOf
     fit = congestion.latest()
 
     def tuned_of(data_dir: Path, v: tune.Validation) -> tune.ScoredStudy:
-        base = tracking.load_package(f"models:/{MODEL}/{current.version}").tuned
+        base = _package(current).tuned
         member = tracking.load_tuned(fit.info.run_id)
         members = [(base.detector, base.threshold), (member.detector, member.threshold)]
         return tune.score_tuned(data_dir, ensemble.union(members), v)
 
     return fit.info.run_id, tuned_of
+
+
+def _package(version: ModelVersion) -> tracking.Package:
+    return tracking.load_package(f"models:/{MODEL}/{version.version}")
 
 
 def _incumbent(
@@ -246,8 +250,7 @@ def _incumbent(
     tagged = Numbers.from_tags(current.tags)
     if tagged.scored_on == cand.scored_on:
         return tagged, False
-    package = tracking.load_package(f"models:/{MODEL}/{current.version}")
-    s = tune.score_tuned(data_dir, package.tuned, v)
+    s = tune.score_tuned(data_dir, _package(current).tuned, v)
     now = Numbers.of(
         s.result, fault_schedule=s.fault_schedule, snapshot=v.snapshot, grouping=cand.grouping
     )

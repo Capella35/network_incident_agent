@@ -39,6 +39,7 @@ import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from functools import cache
 from typing import Any
 
 import polars as pl
@@ -105,7 +106,7 @@ class Inputs:
     evidence: pl.DataFrame
     changes: tuple[ChangeEvent, ...]
     settings: Settings
-    power: tuple[PowerEvent, ...] = ()
+    power: tuple[PowerEvent, ...]
 
 
 @dataclass(frozen=True)
@@ -239,53 +240,68 @@ def _silent_sites(
     incident: Incident, scored: Sequence[tuple[tuple[str, ...], Candidate]], inputs: Inputs
 ) -> frozenset[str]:
     """The site candidates that lost service in the incident's evidence window and sent no
-    dying gasp for it (`gasp_at_outage` False). A site that only degraded (a config push) sends
-    none either way, so it is not silent."""
+    dying gasp for it (`outage_gasps`). A site that only degraded (a config push) sends none
+    either way, so it is not silent."""
+    gasps = outage_gasps(incident, inputs)
     sites = {c.node_id for _, c in scored if c.level == inputs.index.site_type}
-    return frozenset(s for s in sites if gasp_at_outage(s, incident, inputs) is False)
+    return frozenset(s for s in sites if gasps.get(s) is False)
 
 
-def gasp_at_outage(site: str, incident: Incident, inputs: Inputs) -> bool | None:
-    """Whether `site` sent a SYNTHETIC dying gasp as it lost service in the outage `incident`
-    reports (`_lost_at`): at that interval or the one before (a gasp is sent as the power fails,
-    so one hours earlier reports something else). None if the site never lost service in the
-    incident's evidence window (it only degraded, or is fine)."""
+def outage_gasps(incident: Incident, inputs: Inputs) -> dict[str, bool]:
+    """For each site of the incident's evidence window that lost service in the outage the
+    incident reports (`_lost_at`), whether it sent a SYNTHETIC dying gasp as it did: at that
+    interval or the one before (a gasp is sent as the power fails, so an earlier one reports
+    something else). A site that never lost service there (it only degraded, or is fine) is
+    absent (every site, if no fault type loses power)."""
+    if (floor := power_loss_floor()) is None:
+        return {}
     window = evidence_window(incident, inputs.index)
-    if (lost := _lost_at(site, incident, window, inputs)) is None:
-        return None
-    return any(e.site_id == site and lost - INTERVAL <= e.sent_at <= lost for e in inputs.power)
-
-
-def _lost_at(
-    site: str, incident: Incident, window: EvidenceWindow, inputs: Inputs
-) -> datetime | None:
-    """When `site` lost service in the outage the incident reports: the start of the run of
-    intervals, in its evidence window (offline evidence covers whole days), with a cell of the
-    site below a power-loss signature's `traffic_ratio_max` that is nearest the incident's
-    opening (the last one begun by then, else the first after). A cut and a power loss both lose
-    service, a degradation does not: None if it never did."""
-    domain = load_domain()
-    floors = [
-        s.thresholds["traffic_ratio_max"]
-        for s in load_signatures().values()
-        if domain.fault(s.fault).power_loss
-    ]
-    if not floors:
-        return None
-    down = set(
+    site_of = inputs.index.cell_sites()
+    down: dict[str, set[datetime]] = {}
+    for cell, at in (
         inputs.evidence.filter(
-            pl.col("cell_id").is_in(inputs.index.cells_under(site)),
+            pl.col("cell_id").is_in(window.cells),
             pl.col("interval_start").is_between(window.start, window.end),
-            pl.col("traffic_ratio") < max(floors),
-        )["interval_start"].to_list()
+            pl.col("traffic_ratio") < floor,
+        )
+        .select("cell_id", "interval_start")
+        .iter_rows()
+    ):
+        down.setdefault(site_of[cell], set()).add(at)
+    gasps: dict[str, bool] = {}
+    for site, intervals in down.items():
+        lost = _lost_at(intervals, incident)
+        gasps[site] = any(
+            e.site_id == site and lost - INTERVAL <= e.sent_at <= lost for e in inputs.power
+        )
+    return gasps
+
+
+@cache
+def power_loss_floor() -> float | None:
+    """The `traffic_ratio_max` under which a cell has lost service: a `power_loss` fault's
+    signature's (a cut and a power loss both lose service, a degradation does not). None if no
+    fault type loses power."""
+    domain = load_domain()
+    return max(
+        (
+            s.thresholds["traffic_ratio_max"]
+            for s in load_signatures().values()
+            if domain.fault(s.fault).power_loss
+        ),
+        default=None,
     )
-    if not down:
-        return None
+
+
+def _lost_at(down: set[datetime], incident: Incident) -> datetime:
+    """When a site lost service in the outage the incident reports, from its `down` intervals in
+    the evidence window (offline evidence covers whole days): the start of the run of them
+    nearest the incident's opening (the last one begun by then, else the first after)."""
     before = [d for d in down if d <= incident.opened_at]
     at = max(before) if before else min(down)
     while at - INTERVAL in down:
         at -= INTERVAL
-    return at  # type: ignore[no-any-return]
+    return at
 
 
 def ranked(

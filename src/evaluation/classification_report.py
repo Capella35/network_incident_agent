@@ -235,7 +235,8 @@ def run(data_dir: Path) -> str:
         raise ValueError("the champion detector or the fault schedule changed: run again")
     frame = validation.frame
     classifier, baseline, labeler_version = scored(client, champion, frame)
-    if read == tags["fault_schedule_fingerprint"]:  # the hold-out's incidents are not the gate's
+    tuned_on = tags["fault_schedule_fingerprint"]
+    if read == tuned_on:  # the hold-out's incidents are not the gate's
         require_gated(champion, classifier, baseline)
     md = render(
         classifier,
@@ -251,11 +252,7 @@ def run(data_dir: Path) -> str:
             "Detector / correlator": f"{tracking.MODEL} v{tags['detector_version']} / "
             f"{tags['correlator_version']}",
             "Fault schedule": f"validation {read[:8]}, training {tags['train_fault_schedule'][:8]}"
-            + (
-                ""
-                if read == tags["fault_schedule_fingerprint"]
-                else f"; classifier tuned on validation {tags['fault_schedule_fingerprint'][:8]}"
-            ),
+            + ("" if read == tuned_on else f"; classifier tuned on validation {tuned_on[:8]}"),
             "Code": f"classifier fitted at {champion.tags.get('code_version', 'unknown')}, "
             f"this report at {tags['code_version']}",
         },

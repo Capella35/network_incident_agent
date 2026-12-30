@@ -151,18 +151,11 @@ def render(f: Fit, results: dict[str, metrics.Result]) -> str:
 def latest() -> Run:
     """The latest finished congestion member fit. ValueError if none, or fit under another
     `features.yaml` (`tune.require_current`)."""
-    runs = mlflow.search_runs(
-        experiment_names=[tune.EXPERIMENT],
-        filter_string=f"tags.role = '{ROLE}' and tags.candidate = '{CANDIDATE}' "
-        "and attributes.status = 'FINISHED'",
-        order_by=["attributes.start_time DESC"],
-        max_results=1,
-        output_format="list",
-    )
-    if not runs:
+    run = tune.latest_studies(role=ROLE).get(CANDIDATE)
+    if run is None:
         raise ValueError(f"{CANDIDATE}: no member fit; run `make congestion`")
-    tune.require_current(runs[0])
-    return runs[0]
+    tune.require_current(run)
+    return run
 
 
 def main(argv: list[str] | None = None) -> int:

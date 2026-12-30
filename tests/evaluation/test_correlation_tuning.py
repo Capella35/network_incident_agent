@@ -131,7 +131,7 @@ def test_run_logs_the_grid_and_the_chosen_point(
         faults=(),
         outcomes=(),
         sources=SOURCES,
-        inputs=Inputs(INDEX, pl.DataFrame(), (), SETTINGS),
+        inputs=Inputs(INDEX, pl.DataFrame(), (), SETTINGS, ()),
     )
     monkeypatch.setattr(cr, "prepare", lambda _d: prepared)
     rate = {1: 5, 6: 9}  # window 6 ranks better

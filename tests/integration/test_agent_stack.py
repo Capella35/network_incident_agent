@@ -83,12 +83,13 @@ def test_the_agent_writer_does_nothing_else(
 
 @pytest.fixture
 def investigation() -> Iterator[tuple[Scope, dict[str, Any]]]:
-    """A `readonly` scope on a stored incident whose ranking holds its signature checks."""
+    """A `readonly` scope on a stored incident whose top candidate was checked against at least
+    one signature (a candidate no fault type may be rooted at has none: nothing to check)."""
     with settings_for(Role.READONLY).connect() as conn:
         rows = dict_rows(
             conn,
             "SELECT incident_id, replay_run_id, opened_at, root_node_id, root_candidates "
-            "FROM incidents WHERE root_candidates -> 0 ? 'matches' "
+            "FROM incidents WHERE root_candidates -> 0 -> 'matches' <> '{}'::jsonb "
             "ORDER BY stored_at DESC LIMIT 1",
         )
         if not rows:

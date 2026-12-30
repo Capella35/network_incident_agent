@@ -277,12 +277,12 @@ def run_study(data_dir: Path, name: str) -> Best | None:
     return best
 
 
-def latest_studies() -> dict[str, Run]:
-    """The latest finished study run per candidate (what the comparison table and the promotion
-    gate read)."""
+def latest_studies(*, role: str = "study") -> dict[str, Run]:
+    """The latest finished run per candidate of `role` (studies: what the comparison table and
+    the promotion gate read; `models.congestion` reads its member fits)."""
     runs = mlflow.search_runs(
         experiment_names=[EXPERIMENT],
-        filter_string="tags.role = 'study' and attributes.status = 'FINISHED'",
+        filter_string=f"tags.role = '{role}' and attributes.status = 'FINISHED'",
         order_by=["attributes.start_time DESC"],
         output_format="list",
     )
