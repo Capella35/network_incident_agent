@@ -40,6 +40,38 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-30 | validation (**M12 hold-out**, read 1 of 2) | hold-out schedule 1b9391e5 (seed 20131212) | **M12 Step 1 baseline**, models and correlator as on main at 83c78fc | `detector` v1 + `correlation/8-4f645de4`, report run **0fb80c63** | isolated 33/34; 37/52 (71.2%); no-impact 6/6 | from full effect: config_push 12 [7, n/a], congestion not reached, others 0 | 0.29 (4 in 14 days) | 2013-12-02 → 12-15 (14) | isolated 24/27 (88.9%); degraded 7/7; compound 3/4 | – |
 | 2026-12-30 | validation (**M12 hold-out**, read 1 of 2) | hold-out schedule 1b9391e5; training 55ff746e; tuned on f76096d0 | **M12 Step 1 baseline** classification report | `classifier` v7, run **5bd291da** | – | – | – | 2013-12-02 → 12-15 (14) | – | 17.0% (8/47); signature baseline 10/47; link_cut 2/10, pool 6/37 (not met); real as `no_fault` 0/43 |
 
+## Milestone 12 judgment on the hold-out (validation weeks, hold-out schedule, 2026-12-30)
+
+**The second and last read of the Milestone 12 hold-out** (seed 20131212, fingerprint 1b9391e5, 58 SYNTHETIC faults), code at `f702be1` (clean): `detector` v2 (T, the latency rule member), `correlation/8-4f645de4`, `classifier` v8 (refit on v2's incidents). Runs **9dc1cc3f** (correlation report) and **89a364d3** (classification report), tagged `m12_judgment`. The criteria were fixed in Step 0 and are applied unchanged. Bar lines and per-category counts only; nothing is tuned or diagnosed on these numbers.
+
+| Fix | Pre-registered criterion | Measured against the Step 1 baseline | Verdict |
+|---|---|---|---|
+| **T** latency rule member | config_push delay from full effect down by >= 1 interval; <= 1.0 false incidents a day; memory within budget | **12 -> 0** (4/8 -> 8/8 caught); 0.29 -> 0.29; detector 1.42 of 1.5 GiB | **kept** |
+| **N** congestion against its neighbors | – | not built (Step 3: 3.43 false incidents a day on the tuning schedule) | – |
+| **F** `no_fault` as a class | – | not built (Step 4: 3 false incidents on train, 20 needed) | – |
+
+| Bar (specs/00-overview.md, Milestone 12) | Baseline (v1, v7) | Judgment (v2, v8) | Met |
+|---|---|---|---|
+| Detection, isolated (>= 90%) | 33/34 | 33/34 (97.1%) | yes |
+| Detection, isolated + degraded (>= 70%) | 37/52 | 41/52 (78.8%) | yes |
+| KM delay from full effect, config_push (<= 2) | 12 | **0** | **yes (was not met)** |
+| KM delay from full effect, congestion (<= 2) | not reached, 0/10 | not reached, 0/10 | **no** |
+| KM delay from full effect, the other four types (<= 2) | 0 | 0 | yes |
+| No incident, no-impact faults (>= 90%) | 6/6 | 6/6 | yes |
+| False incidents per day (<= 1.0) | 0.29 | 0.29 | yes |
+| Root #1, isolated (>= 85%) | 24/27 (88.9%) | 21/24 (87.5%) | yes |
+| Root #1, degraded (>= 85%) | 7/7 | **4/7 (57.1%)** | **no (was met)** |
+| Compound: both links in the top 3 (>= 70%) | 3/4 | 3/4 | yes |
+| Mislabels, categories of >= 10 incidents (<= 10%) | link_cut 2/10 | none that large | n/a |
+| Mislabels, pooled smaller categories (<= 10%) | 6/37 (16.2%) | **12/43 (27.9%, 95% CI 16.7-42.7%)** | **no** |
+| Guard: real incidents labeled `no_fault` (<= 1) | 0/43 | 0/39 | yes |
+
+**What got worse with T, reported as it stands:**
+- **Root #1 on degraded faults fell from 7/7 to 4/7**: a bar that was met no longer is.
+- **Mislabels rose from 8/47 to 12/43**, with config_push 0/7 -> 3/7 and link_cut 2/10 -> 3/9 (all categories are pooled here, so the pool also holds the incidents judged alone before). `classifier` v8 does no better than the signature baseline (11/43) on this schedule.
+- T's keep criterion covers neither ranking nor labels, so it is kept as registered (confirmed by the user, 2026-12-30, with these regressions known). Whether earlier alarms cause this (an incident ranked and labeled on less evidence) is a **hypothesis, not tested**; it can be tested on the train or tuning schedule, not here. A fix would need a new hold-out.
+- The tuning schedule had hinted at it: root #1 degraded 9/10 -> 7/8, and the signature baseline wrong on 5 of 8 config pushes (Steps 2 and 4).
+
 ## Milestone 12 Step 5: checks before the judgment (2026-12-30)
 
 `detector` v2, `correlation/8-4f645de4`, `classifier` v8, tuning schedule; the hold-out was not read. Streamed incidents equal the offline ones: `make correlate-check` **MATCH** on 2013-12-02 (5 = 5 incidents, 144 alarms) and 2013-12-06 (17 = 17, 777 alarms), labels and confidences included. `make test-integration`: 89 passed. Detector container 1.42 of 1.5 GiB after both replays.
@@ -148,6 +180,8 @@ What the pre-registered keep criteria come to on this baseline: **T** config_pus
 Also (not bars): KM delay degraded combined not reached [16, n/a]; signature baseline mislabels 10/47; constraint violations 1/47. **link_cut** is judged alone here (10 incidents; it was in Milestone 11's pool) and misses its bar; no Milestone 12 fix targets it.
 
 **Rehearsal on the tuning schedule (f76096d0) before the read**, same code: runs 899e2acf / 040068bd give the recorded numbers (root #1 isolated 20/26, 0.43 false/day, classifier 12/49, baseline 16/49), guard 0/43.
+| 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5 (seed 20131212) | **M12 Step 6 judgment**, code f702be1 (T: latency rule member) | `detector` v2 + `correlation/8-4f645de4`, report run **9dc1cc3f** | isolated 33/34; 41/52 (78.8%); no-impact 6/6 | from full effect: **config_push 0 (baseline 12; T kept)**, congestion not reached, others 0 | 0.29 (4 in 14 days) | 2013-12-02 → 12-15 (14) | isolated 21/24 (87.5%); **degraded 4/7 (57.1%; baseline 7/7)**; compound 3/4 | – |
+| 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5; training 55ff746e; tuned on f76096d0 | **M12 Step 6 judgment** classification report | `classifier` v8, run **89a364d3** | – | – | – | 2013-12-02 → 12-15 (14) | – | **27.9% (12/43; baseline 8/47)**; signature baseline 11/43; pool 12/43 (not met); real as `no_fault` 0/39 |
 
 ## Agent: check every fault type, measured and not adopted (validation, f76096d0, 2026-12-30)
 
