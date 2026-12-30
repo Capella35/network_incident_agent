@@ -40,6 +40,26 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-30 | validation (**M12 hold-out**, read 1 of 2) | hold-out schedule 1b9391e5 (seed 20131212) | **M12 Step 1 baseline**, models and correlator as on main at 83c78fc | `detector` v1 + `correlation/8-4f645de4`, report run **0fb80c63** | isolated 33/34; 37/52 (71.2%); no-impact 6/6 | from full effect: config_push 12 [7, n/a], congestion not reached, others 0 | 0.29 (4 in 14 days) | 2013-12-02 → 12-15 (14) | isolated 24/27 (88.9%); degraded 7/7; compound 3/4 | – |
 | 2026-12-30 | validation (**M12 hold-out**, read 1 of 2) | hold-out schedule 1b9391e5; training 55ff746e; tuned on f76096d0 | **M12 Step 1 baseline** classification report | `classifier` v7, run **5bd291da** | – | – | – | 2013-12-02 → 12-15 (14) | – | 17.0% (8/47); signature baseline 10/47; link_cut 2/10, pool 6/37 (not met); real as `no_fault` 0/43 |
 
+## Milestone 12 Step 5: checks before the judgment (2026-12-30)
+
+`detector` v2, `correlation/8-4f645de4`, `classifier` v8, tuning schedule; the hold-out was not read. Streamed incidents equal the offline ones: `make correlate-check` **MATCH** on 2013-12-02 (5 = 5 incidents, 144 alarms) and 2013-12-06 (17 = 17, 777 alarms), labels and confidences included. `make test-integration`: 89 passed. Detector container 1.42 of 1.5 GiB after both replays.
+
+## Milestone 12 Step 4: `no_fault` as a learned class, not built; `classifier` v8 (2026-12-30)
+
+**Step 4a, feasibility (train schedule 55ff746e, SYNTHETIC faults and reports):** `make labels ARGS="--split train"` on `detector` v2's incidents: 108 incidents, of which **3 are false; the condition fixed in Step 0 needs >= 20**. The fix stops there: too few examples to learn from. The second condition (the 6-class model on the tuning schedule) was not measured. Also counted: **32 of 105 real incidents (30%) match no signature** (cell_outage 13/31, config_push 7/18, site_power 6/18, link_cut 4/19, backhaul 2/19), so "no signature matches" still does not mean "nothing is wrong", and the signature rule stays off (on the tuning schedule the signature-only baseline labels 11 of 40 real incidents `no_fault`).
+
+**The classifier refit on v2's incidents (needed for the judgment, not a fix):** v7 was gated on `detector` v1's incidents. `make classify` (same features, same search) registered **`classifier` v8** (study 139ed79f): 9/46 mislabels on the tuning schedule against the signature baseline's 16/46. Checked by `make classification-report` (run **767c6842**).
+
+| Tuning schedule f76096d0 | `classifier` v7 on v1's incidents | v8 on v2's incidents |
+|---|---|---|
+| Mislabels, overall | 12/49 | 9/46 |
+| site_power (<= 10%) | 5/10 | 3/10 |
+| backhaul (<= 10%) | 0/11 | 0/10 |
+| Pooled smaller categories (<= 10%) | 6/18 (config_push judged alone: 1/10) | 6/26 (config_push 0/8 now in the pool), all 6 `no_fault` |
+| Guard: real incidents labeled `no_fault` (<= 1) | 0/43 | 0/40 |
+
+The incidents differ, so the two columns are not a like-for-like comparison. All 6 pooled mislabels are false incidents labeled as a fault: the miss this fix was meant for stays.
+
 ## Milestone 12 Step 3b: the neighbor rule, offline trial, failed (tuning schedule f76096d0, 2026-12-30)
 
 One offline run, registered in `DECISIONS.md` before it ran; nothing logged to MLflow, registered or deployed, and the hold-out was not read. A rule member on `load_ratio_z_vs_area` (MODELED load z minus the mean over nearby sites, SYNTHETIC topology) joined to `detector` v2's two members. Threshold fit on the train schedule only, by the members' usual rule: **5.5** (alone 0.39 false incidents a day there; 5.0 gave 0.79). SYNTHETIC faults.
