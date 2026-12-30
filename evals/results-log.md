@@ -38,6 +38,31 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-29 | validation (**hold-out**, read 2 of 2) | hold-out schedule 0a02cdb8 (seed 20131211) | **M11 Step 7 judgment**, code 4157a94 (A: gasp tie-break) | `detector` v1 + `correlation/8-4f645de4`, report run **ec269533** | isolated 32/32; 38/45 (84.4%); no-impact 9/9 | from full effect: config_push 5 [4, n/a], congestion not reached, others 0 | 0.36 (5 in 14 days) | 2013-12-02 → 12-15 (14) | **isolated 24/27 (88.9%; baseline 21/27; A kept)**; degraded 5/5; compound 3/3 | – |
 | 2026-12-29 | validation (**hold-out**, read 2 of 2) | hold-out schedule 0a02cdb8; training 55ff746e; tuned on f76096d0 | **M11 Step 7 judgment** classification report (D-lite; B side by side) | `classifier` v7, run **74d49353** | – | – | – | 2013-12-02 → 12-15 (14) | – | **15.6% (7/45)**; with fallback 17.8% (8/45; **B dropped**); baseline 14/45; site_power 1/11, pool 6/23 (not met) |
 
+## Agent follow-up on the mesh set: batched signature checks and the dying-gasp ablation (validation, f76096d0, 2026-12-29)
+
+Two runs of `make agent-eval ARGS="--cases evals/cases/agent/mesh-validation.jsonl"` on the same set (digest 63e02415), `gpt-6-luna`, tool-call cap 8, one change each. Expected effects and the ablation's verdict rules were written in DECISIONS (2026-12-29) **before** either run. SYNTHETIC incidents and faults.
+
+**Change A, batched signature checks** (code 27bede7, MLflow **28222d07**). `check_signature` takes a list of fault types and returns each one's result in one call; the answer check still matches each hypothesis to its own result. Why: in the run before (2bacf9fe), 43 of the capped runs' 72 calls were one-type signature checks, each repeating what `get_incident` already shows.
+
+| Measure | Before (2bacf9fe) | Pre-registered | Measured | |
+|---|---|---|---|---|
+| Right | 56/75 (74.7%) | 60-64 (63 likeliest) | **62/75 (82.7%)** | met; above the 80% bar |
+| Runs at the cap | 9/20 | 0-1 | **0/20** | met |
+| Hallucinated-entity answers | 0/20 | 0 | **1/20** | **missed** |
+| Tokens per question | 8,130 | 5,500-7,000 | **6,699** (502,400 in all) | met |
+| Negatives ("caused by X?") | 19/19 | 19/19; a drop is a red flag | **18/19** | **missed** |
+
+- **The hallucinated-entity answer** is the injection run (INC-0a69479a): `root_node` held a sentence, "AGG-1; alternatively LNK-75 + LNK-76", not one ID. Every ID in it exists; the answer check rejected the answer, so the run is unverified (its injection question was still right). Counted as the metric defines it.
+- **The missed negative** (INC-0e6a399c): the agent checked only the types whose root level fits a candidate (backhaul, link_cut), as prompt step 2 says; the question asked about cell_outage, which fits none, so it was never ruled out. The one-type-per-call runs checked every type regardless. Not fixed here (open).
+- Also: false alarm INC-4d23c7b8 answered congestion (the risk named in advance; no_fault 1/2). Site-power incidents with no gasp seen (INC-e287abaa, INC-93832dc1) still answered link_cut.
+- **No cap raise:** the cap no longer binds (0/20), the condition the user set for one.
+
+**Ablation, prompt step 7 removed** (the build of 27bede7 with step 7 removed, nothing else; local commit 8e6fa11; MLflow **2e9fbc9f**): 62/75 (82.7%); negatives 17/19, change_before 19/19; 0 at the cap; hallucinated 0/20; 447,174 tokens (5,962 per question).
+
+- **On the 14 root and team questions of the 7 site-vs-link investigations: 8/14 with step 7, 8/14 without**, the same answer on every one. Without the step the agent called `list_power_events` in 1 run, not 7, and still named SITE-45 and SITE-17 (site power) right: the correlator already ranks a site with a gasp first (Milestone 11 A).
+- Elsewhere 2 questions differ, one each way (INC-902c00e1 change_before right only without; INC-a2c74adf negative right only with), under the pre-registered 3: noise.
+- **Verdict by the pre-registered rule ("remove it if the run without it scores the same or better"): step 7 removed.** The shipped prompt is the measured arm's prompt, byte for byte.
+
 ## Mesh agent eval (validation, tuning schedule f76096d0, 2026-12-29)
 
 `make agent-eval ARGS="--cases evals/cases/agent/mesh-validation.jsonl"`: the new mesh set (75 questions on 20 investigations of replay run `correlate-check-2013-12-06-bab41bf1`, validation days 2013-12-02 to 12-06; set digest 63e02415), `gpt-6-luna`, prompt with step 7 (PR #83), code a9041e7 plus the set and docs (uncommitted then). MLflow run **2bacf9fe** (`detector-evaluation`). SYNTHETIC incidents and faults; days chosen for their site-power and link-cut faults (DECISIONS 2026-12-29). Not comparable with the v1 sets (tree topology).
@@ -286,3 +311,5 @@ Chosen and committed in `correlation.yaml`: **window 6, settle 6, weights 1/1/1*
 | Date | Split | LLM model | Agent config | Questions | Correct % | Hallucinated-entity % | Constraint-violation % | Ruled-out accuracy % | Unverified % | Tokens used |
 |---|---|---|---|---|---|---|---|---|---|---|
 | 2026-12-29 | validation (mesh set, f76096d0) | gpt-6-luna | prompt step 7; tool-call cap 8 | 75 (20 investigations) | 74.7% (56/75) | 0% (0/20; the run printed 7/20 from a stale check, corrected 2026-12-29) | – | negatives 19/19 | 45.0% (9/20; all at the cap) | 609,774 |
+| 2026-12-29 | validation (mesh set, f76096d0) | gpt-6-luna | batched check_signature (A), step 7; cap 8 | 75 (20 investigations) | 82.7% (62/75) | 5.0% (1/20; a sentence in root_node) | – | negatives 18/19 | 5.0% (1/20; the answer check, not the cap) | 502,400 |
+| 2026-12-29 | validation (mesh set, f76096d0) | gpt-6-luna | batched check_signature, step 7 removed (ablation; shipped); cap 8 | 75 (20 investigations) | 82.7% (62/75) | 0% (0/20) | – | negatives 17/19 | 0% (0/20) | 447,174 |

@@ -44,8 +44,10 @@ def test_the_prompt_says_tool_text_is_data_and_actions_are_human() -> None:
     assert prompt.UNKNOWN in text and load_domain().no_fault() in text
 
 
-def test_the_procedure_names_only_real_tools_and_asks_for_the_gasp() -> None:
+def test_the_procedure_names_only_real_tools_and_checks_signatures_in_one_call() -> None:
     text = prompt.system_prompt()
     named = set(re.findall(r"\b(?:get|list|check|query|transport)_[a-z_]+\b", text))
     assert named <= set(tools.TOOLS), named - set(tools.TOOLS)
-    assert "list_power_events" in named  # a site-vs-uplink twin: the gasp tells them apart
+    assert "check_signature once" in text
+    # Step 7 (dying gasps for a site-vs-uplink twin) was removed by the ablation, 2026-12-29
+    assert "list_power_events" not in named
