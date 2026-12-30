@@ -38,6 +38,23 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-29 | validation (**hold-out**, read 2 of 2) | hold-out schedule 0a02cdb8 (seed 20131211) | **M11 Step 7 judgment**, code 4157a94 (A: gasp tie-break) | `detector` v1 + `correlation/8-4f645de4`, report run **ec269533** | isolated 32/32; 38/45 (84.4%); no-impact 9/9 | from full effect: config_push 5 [4, n/a], congestion not reached, others 0 | 0.36 (5 in 14 days) | 2013-12-02 → 12-15 (14) | **isolated 24/27 (88.9%; baseline 21/27; A kept)**; degraded 5/5; compound 3/3 | – |
 | 2026-12-29 | validation (**hold-out**, read 2 of 2) | hold-out schedule 0a02cdb8; training 55ff746e; tuned on f76096d0 | **M11 Step 7 judgment** classification report (D-lite; B side by side) | `classifier` v7, run **74d49353** | – | – | – | 2013-12-02 → 12-15 (14) | – | **15.6% (7/45)**; with fallback 17.8% (8/45; **B dropped**); baseline 14/45; site_power 1/11, pool 6/23 (not met) |
 
+## Agent: check every fault type, measured and not adopted (validation, f76096d0, 2026-12-30)
+
+One run of `make agent-eval ARGS="--cases evals/cases/agent/mesh-validation.jsonl"` (digest 63e02415, `gpt-6-luna`, cap 8) on the shipped build (#86) with one prompt change: steps 2-3 list **every** fault type, not only those whose root level fits a candidate, so a type that fits none comes back not supported and is ruled out. Why: the shipped build scores negatives 17/19, because the asked type fit no candidate and was never checked. Code a22feb2 (local branch, not merged), MLflow **5c1e7205**. Expected effects in DECISIONS (2026-12-29) before the run. SYNTHETIC incidents and faults.
+
+| Measure | Shipped (#86) | Pre-registered | Measured | |
+|---|---|---|---|---|
+| Negatives ("caused by X?") | 17/19 | 19/19 | **19/19** | met |
+| Right | 62/75 (82.7%) | 63-65 | **60/75 (80.0%)** | **missed** |
+| Root, team | 12/17, 12/17 | unchanged | **10/17, 10/17** | **missed** (a drop of 4; over the 3 named as a side effect) |
+| Runs at the cap | 0/20 | 0 | **1/20** | **missed** |
+| Hallucinated-entity answers | 0/20 | 0 | **1/20** | **missed** |
+| Tokens per question | 5,962 | 5,900-6,700 | **6,037** (452,784) | met |
+
+- **A new failure, caused by the change:** 3 real outages whose signatures all fail (INC-0e6a399c at AGG-3, INC-0a1321cf at SITE-48, INC-b40a168b at SITE-30) were answered **no_fault**, "looks like a false alarm", where the shipped build answered unknown. With every type ruled out, the prompt's false-alarm clause fires. Their questions were wrong either way, but telling an engineer a real outage is a false alarm is the worse answer.
+- **Lost questions:** INC-9b0e9ed7 named both twins in root_node ("SITE-17 or (LNK-17 + LNK-55)", also the hallucinated-entity count); one INC-0a69479a run hit the cap. Both were right on the shipped build. With one run each, they may be noise.
+- **Verdict (the user, 2026-12-30): not adopted.** The shipped build (#86, 62/75) stays. The negatives gap (17/19) stays open. A second prompt fix was not tried: more tuning on the same 75 questions would fit the prompt to this one set.
+
 ## Agent follow-up on the mesh set: batched signature checks and the dying-gasp ablation (validation, f76096d0, 2026-12-29)
 
 Two runs of `make agent-eval ARGS="--cases evals/cases/agent/mesh-validation.jsonl"` on the same set (digest 63e02415), `gpt-6-luna`, tool-call cap 8, one change each. Expected effects and the ablation's verdict rules were written in DECISIONS (2026-12-29) **before** either run. SYNTHETIC incidents and faults.
@@ -313,3 +330,4 @@ Chosen and committed in `correlation.yaml`: **window 6, settle 6, weights 1/1/1*
 | 2026-12-29 | validation (mesh set, f76096d0) | gpt-6-luna | prompt step 7; tool-call cap 8 | 75 (20 investigations) | 74.7% (56/75) | 0% (0/20; the run printed 7/20 from a stale check, corrected 2026-12-29) | – | negatives 19/19 | 45.0% (9/20; all at the cap) | 609,774 |
 | 2026-12-29 | validation (mesh set, f76096d0) | gpt-6-luna | batched check_signature (A), step 7; cap 8 | 75 (20 investigations) | 82.7% (62/75) | 5.0% (1/20; a sentence in root_node) | – | negatives 18/19 | 5.0% (1/20; the answer check, not the cap) | 502,400 |
 | 2026-12-29 | validation (mesh set, f76096d0) | gpt-6-luna | batched check_signature, step 7 removed (ablation; shipped); cap 8 | 75 (20 investigations) | 82.7% (62/75) | 0% (0/20) | – | negatives 17/19 | 0% (0/20) | 447,174 |
+| 2026-12-30 | validation (mesh set, f76096d0) | gpt-6-luna | shipped + every fault type checked (not adopted); cap 8 | 75 (20 investigations) | 80.0% (60/75) | 5.0% (1/20; both twins in root_node) | – | negatives 19/19 | 5.0% (1/20; at the cap) | 452,784 |
