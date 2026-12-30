@@ -126,3 +126,24 @@ The Milestone 10 bars apply, measured on the hold-out, with two changes:
 - Congestion union member: kept if it catches **≥ 2 more** congestion faults, false incidents stay ≤ 1.0 a day, and the detector stays within its memory budget.
 
 **Outcome (2026-12-29, the user closed the milestone as done with three bars not met; no bar was changed after the results).** On the hold-out (0a02cdb8), against its baseline: dying gasp kept (root #1 isolated 21/27 -> 24/27, bar met), change flag kept (mislabels 14/45 -> 7/45; its gate on the tuning schedule f76096d0: 12/49 vs the signature baseline 16/49), constraint fallback dropped and removed (7/45 -> 8/45); the congestion member was dropped before the hold-out (refused by the gate on f76096d0: 1.64 false incidents a day > 1.0). **Not met on the hold-out:** delay from full effect for `config_push` (5 [4, n/a]) and `congestion` (never reached, 0/6 detected), and the pooled smaller-category mislabels (6/23, 26.1%; `no_fault` 5/5). Milestone 10's misses on f76096d0 stay as reported. Numbers and runs: `evals/results-log.md`.
+
+## Definition of done — Milestone 12 (the three bars Milestone 11 left unmet, stretch)
+
+*Set on 2026-12-30 by the user, before any Milestone 12 code (Rule 5). Milestone 11's three misses (`config_push` delay from full effect 5, congestion never reached 0/6, pooled smaller-category mislabels 6/23 with `no_fault` 5/5) stay reported as they stand; nothing below rewrites them.*
+
+**Where it is measured.** On a **new hold-out validation schedule**: the validation weeks with a fresh injector seed (20131212), generated once and read **twice only**, for the baseline (the code at 83c78fc, bar numbers only) and for the judgment (Milestone 12 code). Milestone 11's hold-out (seed 20131211, 0a02cdb8) is used up and not read again. Tuning, the gates and correlator settings keep the tuning schedule (seed 20131210, f76096d0); feasibility checks use the train schedule (seed 20131111) or the tuning schedule, never the hold-out. Test weeks are not touched (Rule 7). Faults, the hold-out and any MODELED feature are SYNTHETIC or MODELED (Rule 9). Every result is reported beside the baseline on the same hold-out.
+
+**The bars:** Milestone 11's, **unchanged**, measured on the new hold-out, plus one **guard**:
+
+| Guard | Value | Reported as |
+|---|---|---|
+| Real-fault incidents labeled `no_fault` | **≤ 1** on the hold-out | the count, beside the pooled mislabels |
+
+*Reason for the guard (`DECISIONS.md` 2026-12-30).* A false alarm that keeps a fault label costs an engineer a look; a real outage labeled a false alarm can be dismissed. Three earlier attempts at `no_fault` failed on this point (the signature rule switched off in Milestone 4, a confidence abstain rejected in Milestone 11, the agent's rule-out-every-type change on 2026-12-30, which called 3 real outages false alarms), so the guard keeps a `no_fault` fix from trading the first error for the second.
+
+**Fix criteria, fixed before any code** (each fix is checked for feasibility on the train or tuning schedule first and not built if the check fails; then judged against the baseline on the new hold-out; a fix that fails is removed before the milestone closes, and its bar is recorded as not met):
+- **Config_push trend feature:** built only if a push's KPI change separates from normal rows before full effect (median fault peak > normal p99.9, the Milestone 2 Step 6d test). Kept if the `config_push` delay from full effect falls by **≥ 1 interval**, false incidents stay **≤ 1.0 a day**, and the detector stays within its memory budget.
+- **Congestion against its site neighbors:** built only if a cell's load against its site neighbors at the same interval separates congestion from normal busy rows (same test). Kept if it catches **≥ 2 more** congestion faults, false incidents stay **≤ 1.0 a day**, and memory stays within budget. If it fails, congestion is recorded as a known limit (three methods tried).
+- **`no_fault` as a learned class:** built only if the train weeks hold **≥ 20** false incidents and, on the tuning schedule, the 6-class model labels **≤ 1** real incident `no_fault`. Kept if the pooled smaller-category mislabels fall by **≥ 2**, no category rises by more than 1, and the guard holds.
+
+Order: the two detector fixes before the classifier fix, because the classifier learns from the detector's incidents.
