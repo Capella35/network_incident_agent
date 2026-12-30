@@ -35,6 +35,34 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-24 | validation | mesh schedule f76096d0 (seed 20131210; links 6be4f925, transport calibration 1ac6196b); training 55ff746e (seed 20131111) | **M10 Step 7** classification report: features revision 3, rule-off first trial | `classifier` v5, run **50e6c1cc** | – | – | – | 2013-12-02 → 12-15 (14) | – | **30.6% (15/49)**; baseline 32.7% (16/49); twin excused 9/49 vs 12/49; per category not met |
 | 2026-12-25 | validation | mesh schedule f76096d0 (seed 20131210; links 6be4f925, transport calibration 1ac6196b) | **M10 Step 8** after the milestone review (tie order fix, `REVISION` 4; code db4c25b + review changes) | `detector` v1 + `correlation/4-4f645de4`, report run **0890902f** | isolated 32/32; 42/51 (82.4%); no-impact 7/7 | isolated 0 [0, 0]; degraded 14 [9, n/a] | 0.43 (6 in 14 days) | 2013-12-02 → 12-15 (14) | isolated 21/26 (80.8%; twin 25/26); degraded 9/10; compound 3/3: identical to e53b8d64 | – |
 | 2026-12-25 | validation | mesh schedule f76096d0 (seed 20131210; links 6be4f925, transport calibration 1ac6196b); training 55ff746e | **M10 Step 8** classification report on `correlation/4-4f645de4` (study c08732a2) | `classifier` v6, run **e00f3fce** | – | – | – | 2013-12-02 → 12-15 (14) | – | **30.6% (15/49)**; baseline 32.7% (16/49); twin excused 9/49 vs 12/49; violations 9/49: identical to v5 |
+| 2026-12-29 | validation (**hold-out**, read 2 of 2) | hold-out schedule 0a02cdb8 (seed 20131211) | **M11 Step 7 judgment**, code 4157a94 (A: gasp tie-break) | `detector` v1 + `correlation/8-4f645de4`, report run **ec269533** | isolated 32/32; 38/45 (84.4%); no-impact 9/9 | from full effect: config_push 5 [4, n/a], congestion not reached, others 0 | 0.36 (5 in 14 days) | 2013-12-02 → 12-15 (14) | **isolated 24/27 (88.9%; baseline 21/27; A kept)**; degraded 5/5; compound 3/3 | – |
+| 2026-12-29 | validation (**hold-out**, read 2 of 2) | hold-out schedule 0a02cdb8; training 55ff746e; tuned on f76096d0 | **M11 Step 7 judgment** classification report (D-lite; B side by side) | `classifier` v7, run **74d49353** | – | – | – | 2013-12-02 → 12-15 (14) | – | **15.6% (7/45)**; with fallback 17.8% (8/45; **B dropped**); baseline 14/45; site_power 1/11, pool 6/23 (not met) |
+
+## Milestone 11 judgment on the hold-out (validation weeks, hold-out schedule, 2026-12-29)
+
+**The second and last read of the hold-out** (seed 20131211, fingerprint 0a02cdb8, 54 SYNTHETIC faults), Milestone 11 code at `4157a94` (clean): `detector` v1 (unchanged; C dropped in Step 6), `correlation/8-4f645de4` (A), `classifier` v7 (D-lite; tuned on f76096d0). Runs **ec269533** (correlation report) and **74d49353** (classification report), both tagged `m11_judgment`. The criteria were fixed in Step 0 and are applied unchanged; nothing is tuned on these numbers.
+
+| Fix | Pre-registered criterion | Measured (vs Step 1 baseline on the hold-out) | Verdict |
+|---|---|---|---|
+| **A** dying gasp | abandon if root #1 isolated gains fewer than 2 | **21/27 -> 24/27** (+3; expected +2 to +3) | **kept** |
+| **D-lite** change flag | kept if the classifier gate passes (Step 4: 12/49 vs baseline 16/49) | passed in Step 4; hold-out mislabels classifier v7 **7/45** vs v6 14/45 (A and D together) | **kept** |
+| **B-variant** constraint fallback | keep if overall mislabels fall by >= 2 (A+B against A) and no category rises by more than 1 | **7/45 -> 8/45** (+1); cell_outage 0 -> 1/8, site_power 1 -> 2/11, no_fault 5 -> 4/5; 3 of 45 fell back | **dropped** (to be removed in its own PR) |
+| **C** congestion member | keep if >= 2 more congestion faults, <= 1.0 false/day, within memory | not measured on the hold-out: refused by the gate on the M10 schedule in Step 6 (1.64 false/day, run f0744d3e) | **dropped** (Step 6, the user) |
+
+| Bar (specs/00-overview.md, Milestone 11) | Hold-out, M11 (A + D-lite) | Hold-out baseline (Step 1) | Met |
+|---|---|---|---|
+| Detection, isolated (>= 90%) | 32/32 (100%) | 32/32 | yes |
+| Detection, isolated + degraded (>= 70%) | 38/45 (84.4%) | 38/45 | yes |
+| KM delay from full effect, per fault type (<= 2) | backhaul, cell_outage, link_cut, site_power 0; **config_push 5 [4, n/a]** (6/7 detected); **congestion not reached** (0/6) | same | **no** (config_push, congestion) |
+| No incident, no-impact faults (>= 90%) | 9/9 | 9/9 | yes |
+| False incidents per day (<= 1.0) | 0.36 (5 in 14 days) | 0.36 | yes |
+| Root #1, isolated (>= 85%) | **24/27 (88.9%)** | 21/27 (77.8%) | **yes** |
+| Root #1, degraded (>= 85%) | 5/5 | 5/5 | yes |
+| Compound: both links in the top 3 (>= 70%) | 3/3 | 3/3 | yes |
+| Mislabels, categories of >= 10 incidents (<= 10%) | **site_power 1/11 (9.1%)**, backhaul 0/11 | site_power 4/11 | **yes** |
+| Mislabels, pooled smaller categories (<= 10%) | **6/23 (26.1%, 95% CI 12.5-46.5%)**: cell_outage 0/8, link_cut 1/5, config_push 0/5, no_fault 5/5 | 10/23 | **no** |
+
+Also (not bars): root #1 or a twin, isolated 27/27; misranked multi-cell incidents 3 (1 merge, 2 scoring: a link_cut ranked to its aggregation node, a site_power ranked to its link); mislabels overall 7/45 (15.6%) vs the signature baseline 14/45; twin excused 5/45; constraint violations 3/45 (0 with the fallback). All five false incidents are labeled a fault (no_fault 5/5), as in the baseline. Milestone 11 bars **not met**: delay for config_push and congestion, and the pooled mislabel bar.
 
 ## Milestone 11 Step 5: the constraint fallback, record only (2026-12-25)
 
