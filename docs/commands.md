@@ -21,8 +21,9 @@ Every `make` target, what it does, and its cautions. `CLAUDE.md` keeps only the 
 | Train each detector candidate on training weeks, score a validation day, log to MLflow (stack running) | `make candidates` (`ARGS="--score-day 2013-12-02"`) |
 | Tune each detector with Optuna on validation weeks (≤ 1 false incident/day), log studies + best model + comparison table to MLflow (stack running) | `make train` (`python -m models.tune --compare` for the table only) |
 | Union of the latest tuned detectors vs each alone on validation weeks (ablation, MLflow; stack running) | `make union` |
+| M11 Step 6: fit the congestion rule member on the **train schedule** (threshold rule fixed in `detectors.yaml`, never tuned), score champion / member / union there (MLflow `detector-tuning`, role `member`; stack running). Then `make promote ARGS="--candidate congestion"` gates champion + member as one union (refused 2026-12-29: 1.64 false incidents/day) | `make congestion` |
 | Why faults are missed: per-fault diagnosis of the latest tuned detectors (MLflow; stack running) | `make diagnose` |
-| Promotion gate on validation weeks: register the named candidate as `detector@champion` if ≤ 1 false incident/day and more faults than the incumbent (exit 2 = refused; stack running) | `make promote ARGS="--candidate autoencoder"` |
+| Promotion gate on validation weeks: register the named candidate as `detector@champion` if ≤ 1 false incident/day and more faults than the incumbent (exit 2 = refused; an incumbent tagged on other validation data is re-scored first; stack running) | `make promote ARGS="--candidate autoencoder"` |
 | Move `champion` back to the version it replaced (logged; stack running) | `make rollback` |
 | Does a signal separate a fault type from normal busy rows? Validation weeks, SYNTHETIC faults, with fault-free control windows; Markdown to stdout | `make separation ARGS="--fault-type congestion"` |
 | Step 5 check: untuned z-score at a fixed threshold vs the SYNTHETIC ground truth (Markdown + MLflow, stack running) | `make evaluate ARGS="--threshold 4 [--start 2013-12-02 --end 2013-12-15]"` |

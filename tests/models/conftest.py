@@ -96,7 +96,13 @@ class FakeScore:
         self.calls = 0
 
     def __call__(
-        self, _d: Path, alarms: pl.DataFrame, *, days: list[date], gaps: pl.DataFrame
+        self,
+        _d: Path,
+        alarms: pl.DataFrame,
+        *,
+        days: list[date],
+        gaps: pl.DataFrame,
+        split: splits.Split = splits.Split.VALIDATION,
     ) -> tuple[metrics.Result, str]:
         self.calls += 1
         inside = alarms.filter(pl.col("interval_start").is_in(list(self.outage))).height
@@ -115,6 +121,22 @@ def logged_study(threshold: float, *, features_json: str | None = None) -> Run:
         mlflow.log_param("features", features_json or features.load_config().model_dump_json())
         tracking.log_detector(
             detectors.build("zscore", detectors.load_config()),
+            params={},
+            metrics={},
+            threshold=threshold,
+        )
+    return mlflow.get_run(run.info.run_id)
+
+
+def logged_member(threshold: float) -> Run:
+    """A finished congestion member fit (needs `local_mlflow`), logged like `models.congestion`."""
+    from models import congestion, detectors, tracking, tune
+
+    with tracking.start_run(tune.EXPERIMENT, run_name=congestion.CANDIDATE) as run:
+        mlflow.set_tags({"role": congestion.ROLE, "candidate": congestion.CANDIDATE})
+        mlflow.log_param("features", features.load_config().model_dump_json())
+        tracking.log_detector(
+            detectors.congestion(detectors.load_config()),
             params={},
             metrics={},
             threshold=threshold,

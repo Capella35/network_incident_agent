@@ -24,3 +24,15 @@ candidates:
     hidden: 8                # bottleneck size (inputs: every feature column)
     max_iter: 30
     max_train_rows: 100000
+
+# Rule members, added to the champion as union members for a named fault class (DECISIONS.md
+# 2026-11-27, 2026-12-29); never tuned by Optuna (`make congestion` fits the threshold).
+members:
+  congestion:
+    kpi: load_ratio          # MODELED load against its same-hour level (features.yaml level.modeled)
+    window: 3                # alarm on the mean z over this many intervals (a features.yaml window)
+    # Fit on the train schedule only: the lowest threshold, scanning a grid down from the highest,
+    # before the member alone first exceeds this many false incidents a day (fixed 2026-12-29,
+    # before measuring; headroom under the 1.0 cap for the champion's own rate).
+    max_false_incidents_per_day: 0.5
+    grid: [1.0, 20.0, 39]    # thresholds: low, high, points (evenly spaced; z is clipped at 20)

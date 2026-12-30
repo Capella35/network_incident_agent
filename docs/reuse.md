@@ -21,7 +21,7 @@ Search before you write (`CLAUDE.md` → Code quality). Existing helpers, by mod
 - `common.kafka.end_offsets`
 - `models.tracking.load_champion` / `load_version` (from a local copy, `cache=`)
 - `streaming.job.pinned_version` (the detector version a checkpoint is pinned to)
-- `models.detectors` (candidates, `alarms`)
+- `models.detectors` (candidates, `alarms`; `Union` of fitted members as one detector; `ensemble.union` wraps it as a tuned rule)
 - `models.tracking.start_run` (MLflow run by experiment ID)
 - `models.tracking.code_version`
 - `models.cli.RUN_ERRORS` (CLI one-line errors)

@@ -10,12 +10,19 @@ alone never alarms. Thresholds are not chosen here: Optuna tunes them on validat
   Contributions: the KPIs' bad-direction z (the forest itself does not attribute).
 - `autoencoder`: a scikit-learn MLP trained to reconstruct its standardized input through a
   small bottleneck; score = mean squared reconstruction error; contributions = per-KPI error.
+
+Not candidates (no Optuna study):
+- `Congestion`: a rule member for congestion, nothing to fit: score = the mean z of the MODELED
+  load over a window (`detectors.yaml` `members.congestion`); its alarms name the load KPI.
+- `Union`: fitted members with their own thresholds as one detector: score = the highest member
+  score / its threshold (ties: the earlier member), contributions from that member, so it alarms
+  at threshold 1.0 and packages, streams and checks like any detector.
 """
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from functools import cache
 from importlib.resources import files
 from typing import Any, ClassVar
@@ -31,6 +38,7 @@ from common.domain.loader import FrozenModel, read_config
 from streaming import features
 
 CONTRIB = "contrib_"
+MIN_MEMBERS = 2  # a union of one detector is that detector
 # The autoencoder scores in chunks of exactly this many rows, the last one padded with zero rows,
 # so every matrix product has the same shape and a row's score cannot depend on how many rows
 # were scored with it. BLAS takes other paths for small matrices and for the rows past its last
@@ -67,11 +75,28 @@ class CandidateParams(FrozenModel):
     autoencoder: AutoencoderParams
 
 
+class CongestionParams(FrozenModel):
+    kpi: str
+    window: PositiveInt
+    max_false_incidents_per_day: float = Field(ge=0)
+    grid: tuple[float, float, PositiveInt]  # thresholds: low, high, points
+
+
+class MemberParams(FrozenModel):
+    congestion: CongestionParams
+
+
+class UnionParams(FrozenModel):
+    members: tuple[str, ...]
+    thresholds: tuple[float, ...]
+
+
 class Config(FrozenModel):
     seed: int
     memory_budget_mib: PositiveInt
     alarm: AlarmParams
     candidates: CandidateParams
+    members: MemberParams
 
 
 @cache
@@ -194,8 +219,82 @@ class Autoencoder(Detector):
         return err.mean(axis=1), contrib
 
 
+class Congestion(Detector):
+    """Nothing to fit: score = `<kpi>_z_mean_<window>` (null where the window has no z yet),
+    contribution on `kpi` alone. Raises ValueError if `kpi` is not a detected KPI or `window` not
+    a `features.yaml` window."""
+
+    name = "congestion"
+    p: CongestionParams
+
+    def __init__(self, seed: int, p: CongestionParams) -> None:
+        super().__init__(seed, p)
+        if p.kpi not in self.kpis or p.window not in features.load_config().windows:
+            raise ValueError(f"congestion: no feature {p.kpi}_z_mean_{p.window}")
+        self.column = f"{p.kpi}_z_mean_{p.window}"
+
+    def fit(self, train: pl.DataFrame) -> Congestion:
+        return self
+
+    def _score(self, frame: pl.DataFrame) -> tuple[np.ndarray, pl.DataFrame]:
+        score = frame[self.column].cast(pl.Float64)
+        none = pl.lit(None, dtype=pl.Float64)
+        contrib = frame.select(
+            (pl.lit(score) if k == self.p.kpi else none).alias(k) for k in self.kpis
+        )
+        return score.to_numpy(), contrib
+
+
+class Union(Detector):
+    """`members`: (fitted detector, its threshold > 0), at least two. Raises ValueError
+    otherwise."""
+
+    name = "union"
+    p: UnionParams
+
+    def __init__(self, members: Sequence[tuple[Detector, float]]) -> None:
+        if len(members) < MIN_MEMBERS or any(t <= 0 for _, t in members):
+            raise ValueError(f"union: >= {MIN_MEMBERS} members, every threshold > 0")
+        names = tuple(d.name for d, _ in members)
+        super().__init__(
+            members[0][0].seed, UnionParams(members=names, thresholds=tuple(t for _, t in members))
+        )
+        self.members = tuple(members)
+        self.kpis = list(dict.fromkeys(k for d, _ in members for k in d.kpis))
+
+    def fit(self, train: pl.DataFrame) -> Union:
+        return self
+
+    def _score(self, frame: pl.DataFrame) -> tuple[np.ndarray, pl.DataFrame]:
+        scored = [d.score(frame) for d, _ in self.members]
+        ratios = np.column_stack(
+            [
+                s["score"].cast(pl.Float64).to_numpy() / t
+                for s, (_, t) in zip(scored, self.members, strict=True)
+            ]
+        )
+        best = np.where(np.isnan(ratios), -np.inf, ratios).argmax(axis=1)
+        rows = np.arange(frame.height)
+        nan = np.full(frame.height, np.nan)
+        contrib = {
+            k: np.column_stack(
+                [
+                    s[CONTRIB + k].cast(pl.Float64).to_numpy() if CONTRIB + k in s.columns else nan
+                    for s in scored
+                ]
+            )[rows, best]
+            for k in self.kpis
+        }
+        return ratios[rows, best], pl.DataFrame(contrib).fill_nan(None)
+
+
 _CLASSES: dict[str, type[Detector]] = {c.name: c for c in (ZScore, IForest, Autoencoder)}
 CANDIDATES = tuple(_CLASSES)
+
+
+def congestion(cfg: Config) -> Congestion:
+    """The congestion rule member, as `detectors.yaml` sets it."""
+    return Congestion(cfg.seed, cfg.members.congestion)
 
 
 def build(name: str, cfg: Config, overrides: Mapping[str, Any] | None = None) -> Detector:

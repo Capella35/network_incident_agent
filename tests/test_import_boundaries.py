@@ -53,6 +53,7 @@ RULES = (
             "models.tune",
             "models.promote",
             "models.ensemble",
+            "models.congestion",  # the congestion member's train-schedule fit (M11)
             "models.classify",  # the classifier's training labels and mislabel counts (M4)
         ),
         why="Rule 6",
