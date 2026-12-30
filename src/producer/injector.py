@@ -135,9 +135,15 @@ class Config(FrozenModel):
 
     @model_validator(mode="after")
     def _matches_domain(self) -> Config:
-        real = set(load_domain().real_faults())
+        domain = load_domain()
+        real = set(domain.real_faults())
         if set(self.types) != real:
             raise ValueError(f"types must be exactly the real fault types {sorted(real)}")
+        # the ranker reads `power_loss` (faults.yaml), so the two must agree on who gasps
+        if mismatched := sorted(
+            t for t, p in self.types.items() if (p.dying_gasp > 0) != domain.fault(t).power_loss
+        ):
+            raise ValueError(f"dying_gasp > 0 exactly for the power_loss fault types: {mismatched}")
         if set(self.seeds) != set(splits.Split):
             raise ValueError("one seed per split")
         if self.holdout_seed in self.seeds.values():
@@ -441,6 +447,15 @@ def schedule(
     return placed
 
 
+def _random_site_slots(
+    rng: random.Random, index: topology.Index, split: splits.Split, n: int
+) -> list[tuple[str, datetime]]:
+    """`n` random (site, interval) draws over the split's days: decoy changes, false gasps."""
+    sites = index.of_type(index.site_type)
+    slots = [t for day in splits.days(split) for t in milan.day_intervals(day)]
+    return [(rng.choice(sites), rng.choice(slots)) for _ in range(n)]
+
+
 def change_events(
     faults: Sequence[InjectedFault], index: topology.Index, cfg: Config, split: splits.Split
 ) -> list[ChangeEvent]:
@@ -453,11 +468,11 @@ def change_events(
         for f in faults
         if f.change_id is not None
     ]
-    sites = index.of_type(index.site_type)
-    slots = [t for day in splits.days(split) for t in milan.day_intervals(day)]
     decoys = [
-        (change.make_id(n=len(real) + 1 + i), rng.choice(sites), rng.choice(slots))
-        for i in range(len(faults) * cfg.decoy_changes_per_fault)
+        (change.make_id(n=len(real) + 1 + i), site, at)
+        for i, (site, at) in enumerate(
+            _random_site_slots(rng, index, split, len(faults) * cfg.decoy_changes_per_fault)
+        )
     ]
     events = [ChangeEvent(*e) for e in (*real, *decoys)]
     return sorted(events, key=lambda e: (e.applied_at, e.change_id))
@@ -480,12 +495,7 @@ def power_events(
             )
         if p and rng.random() < p:
             real.append((f.root_node, f.onset))
-    sites = index.of_type(index.site_type)
-    slots = [t for day in splits.days(split) for t in milan.day_intervals(day)]
-    false = [
-        (rng.choice(sites), rng.choice(slots))
-        for _ in range(len(faults) * cfg.false_gasps_per_fault)
-    ]
+    false = _random_site_slots(rng, index, split, len(faults) * cfg.false_gasps_per_fault)
     entity = load_domain().entity("PowerEvent")
     events = [
         PowerEvent(entity.make_id(n=n), site, at)
@@ -517,8 +527,10 @@ def for_days(
     final_eval: bool = False,
     report_cfg: reports.Config | None = None,
 ) -> Injection:
-    """The split's faults that touch `days`, with the change events and field reports logged
-    on those days (both made from the whole schedule, so a day's do not depend on the range)."""
+    """The split's faults that touch `days`, with the change events, field reports and power
+    events logged on those days (all made from the whole schedule, so a day's do not depend on
+    the range), plus each kept fault's own change and dying gasp (either may fall just before
+    the first day)."""
     whole = schedule(split, index, cfg, loads=loads, final_eval=final_eval)
     start, end = milan.window(days)
     faults, events = in_window(whole, change_events(whole, index, cfg, split), start, end)
@@ -526,7 +538,7 @@ def for_days(
         whole, index, report_cfg or reports.load_config(), split, cfg.seeds[split]
     )
     logged = tuple(r for r in made if start <= r.reported_at < end)
-    gasps = tuple(e for e in power_events(whole, index, cfg, split) if start <= e.sent_at < end)
+    gasps = gasps_in_window(faults, power_events(whole, index, cfg, split), start, end)
     return Injection(faults, tuple(events), logged, fingerprint(whole), gasps)
 
 
@@ -538,6 +550,15 @@ def in_window(
     kept = tuple(f for f in faults if f.onset < end and f.end > start)
     theirs = {f.change_id for f in kept if f.change_id is not None}
     return kept, [e for e in events if start <= e.applied_at < end or e.change_id in theirs]
+
+
+def gasps_in_window(
+    kept: Sequence[InjectedFault], events: Sequence[PowerEvent], start: datetime, end: datetime
+) -> tuple[PowerEvent, ...]:
+    """Power events sent in [start, end), plus each `kept` fault's own gasp (sent at its onset,
+    which may fall just before `start`)."""
+    onsets = {(f.root_node, f.onset) for f in kept}
+    return tuple(e for e in events if start <= e.sent_at < end or (e.site_id, e.sent_at) in onsets)
 
 
 def ground_truth_path(processed: Path, split: splits.Split, cfg: Config) -> Path:

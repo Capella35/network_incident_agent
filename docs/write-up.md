@@ -99,6 +99,22 @@ The bars were fixed before the build. The test weeks (2013-12-16 → 2014-01-01,
 - **Labels:** the retrained classifier beats the signature baseline only narrowly (15 vs 16 of 49 incidents). Its misses are mostly twins, and every false incident still gets a fault label.
 - **Not comparable with the tree numbers:** the schedule, the fault types and what counts as a fault (rerouted faults) all differ.
 
+### Fixes on the mesh (Milestone 11; validation only)
+
+**How they were judged.** Before any code, each fix got a written keep-or-abandon criterion. Then a fresh **hold-out** schedule of SYNTHETIC faults on the same validation weeks was generated and read only twice: once for the baseline (Milestone 10 code) and once for the judgment. Nothing was tuned on it in between. This is the honest answer to "you tuned on validation": the fixes were never built against these faults.
+
+| Fix | Result on the hold-out | Verdict |
+|---|---|---|
+| **Dying gasp:** a site losing power sends a last message over its still-working uplink; a cut uplink can send nothing. Ties between a site and its uplinks go to the site only if it gasped (SYNTHETIC rates fixed from domain knowledge: 0.8 per power failure, 1 false gasp per fault) | root #1 for isolated faults 21/27 → **24/27** (bar met) | kept |
+| **Change and gasp flags as classifier features** | mislabels 14/45 → **7/45**; site_power 4/11 → 1/11 (bar met); its gate on f76096d0: 12/49 vs 16/49 | kept |
+| **Constraint fallback:** a label that breaks a domain rule takes the signature baseline's | 7/45 → 8/45 | dropped and removed |
+| **Congestion detector member** | not run on the hold-out: 1.64 false incidents a day on Milestone 10's validation schedule (f76096d0; cap 1.0) | dropped |
+
+**Reading them for an operator:**
+- **Twins:** with the dying gasp, root #1 for isolated faults rose from 21/27 to 24/27 on the hold-out (bar 85% met). The gasp rates are SYNTHETIC assumptions; real equipment that sends no gasp, or drops it, would give less. Milestone 10's 21/26 on its own schedule stays as reported.
+- **Three bars are still not met**, and all three are older than this milestone. Congestion is never detected: to a traffic detector, a load spike looks like busy-hour traffic. Config pushes are caught about 5 intervals after full effect, because they ramp up slowly. And every false incident is still labeled as some fault, because the "no fault" rule was switched off in the Milestone 4 tuning. The customer accepted closing the milestone with these reported as they stand.
+- **Fixes that do not pass are removed,** not kept switched off: the fallback's code and database column are gone.
+
 ## 6. Limits
 
 - **Circularity:** the project injects the faults it detects. Time splits, a separate test seed, new fault locations and unseen report templates limit this, but real faults will be messier.

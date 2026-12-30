@@ -11,6 +11,7 @@ import pytest
 from common import splits
 from common.changes import ChangeEvent
 from common.domain import load_domain
+from common.power import PowerEvent
 from producer import grid, kpi_model, milan, replay, reports, topology
 from producer import injector as inj
 from tests.factories import SOURCES
@@ -88,6 +89,7 @@ def test_the_holdout_is_a_validation_schedule_only(caplog: pytest.LogCaptureFixt
         ("duration: [3, 36]", "duration: [36, 3]"),  # low > high
         ("ramp: [3, 6]", "ramp: [0, 6]"),  # ramp below 1
         ("  backhaul:", "  fibre_cut:"),  # not a real fault type
+        ("dying_gasp: 0.8", "dying_gasp: 0.0"),  # a power_loss type that never gasps
     ],
 )
 def test_config_rejects_bad_values(tmp_path: Path, old: str, new: str) -> None:
@@ -244,7 +246,7 @@ def test_for_days_keeps_exactly_the_faults_touching_the_days(
         assert (f in got.faults) == inside
     assert got.change_events and all(start <= e.applied_at <= end for e in got.change_events)
     gasps = inj.power_events(whole, index, cfg, VAL)
-    assert got.power_events == tuple(e for e in gasps if start <= e.sent_at <= end)
+    assert got.power_events == inj.gasps_in_window(got.faults, gasps, start, end + inj.INTERVAL)
     assert got.power_events
     # the reports logged on these days: those of the whole schedule's reports that fall in them
     every = reports.generate(whole, index, report_cfg, VAL, cfg.seeds[VAL])
@@ -259,6 +261,15 @@ def test_window_keeps_a_kept_faults_change_from_before_the_window() -> None:
     kept, events = inj.in_window([push, late], [early, decoy], _at(0), _at(144))
     assert kept == (push,)
     assert events == [early]  # its own change comes along; a decoy outside the window does not
+
+
+def test_window_keeps_a_kept_faults_gasp_from_before_the_window() -> None:
+    lost = replace(SITE_POWER, onset=_at(0) - inj.INTERVAL)  # 23:50 the day before, still down
+    own = PowerEvent("PWR-1", lost.root_node, lost.onset)
+    false = PowerEvent("PWR-2", "SITE-2", _at(0) - inj.INTERVAL)
+    inside = PowerEvent("PWR-3", "SITE-2", _at(3))
+    got = inj.gasps_in_window([lost], [own, false, inside], _at(0), _at(144))
+    assert got == (own, inside)  # its own gasp comes along; a false one before the window does not
 
 
 def test_faults_only_rooted_where_there_are_cells(index: topology.Index) -> None:

@@ -7,7 +7,7 @@ are SYNTHETIC, and the MODELED KPIs (load, latency, drops) are modeled from load
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import polars as pl
@@ -85,9 +85,14 @@ _POWER = (
 def power_events(conn: Any, inc: dict[str, Any]) -> list[dict[str, Any]]:
     """The SYNTHETIC dying gasps (milestone 11) of the incident's sites over the evidence
     chart's range (`evidence_frame`), in time order."""
-    start = inc["opened_at"] - evidence_lookback()
-    end = inc["updated_at"] + EVIDENCE_AFTER
+    start, end = _evidence_range(inc)
     return dict_rows(conn, _POWER, (inc["replay_run_id"], start, end, inc["affected_cells"]))
+
+
+def _evidence_range(inc: dict[str, Any]) -> tuple[datetime, datetime]:
+    """From `evidence_lookback()` before the incident's first alarm to `EVIDENCE_AFTER` past
+    its last: the evidence chart's range."""
+    return inc["opened_at"] - evidence_lookback(), inc["updated_at"] + EVIDENCE_AFTER
 
 
 def evidence_frame(conn: Any, inc: dict[str, Any], spec: features.Spec) -> pl.DataFrame:
@@ -97,11 +102,7 @@ def evidence_frame(conn: Any, inc: dict[str, Any], spec: features.Spec) -> pl.Da
     alarm to `EVIDENCE_AFTER` past the last: `cell_id`, `interval_start` and
     `EVIDENCE_COLUMNS`. `spec` is the incident's detector version's feature spec."""
     rows = evidence.telemetry_rows(
-        conn,
-        inc["replay_run_id"],
-        inc["affected_cells"],
-        inc["opened_at"] - evidence_lookback(),
-        inc["updated_at"] + EVIDENCE_AFTER,
+        conn, inc["replay_run_id"], inc["affected_cells"], *_evidence_range(inc)
     )
     frame = evidence.frame(rows, spec.reference, spec.config)
     return frame.select("cell_id", "interval_start", *EVIDENCE_COLUMNS).sort(

@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date
 from functools import cache
 from pathlib import Path
+from typing import Any
 
 import mlflow
 import numpy as np
@@ -110,38 +111,44 @@ class FakeScore:
         return result_of(int(inside > 0), 0 if inside else None, false, len(days)), "fp"
 
 
+def _logged_detector(
+    run_name: str, tags: dict[str, str], detector: Any, threshold: float, features_json: str
+) -> Run:
+    from models import tracking, tune
+
+    with tracking.start_run(tune.EXPERIMENT, run_name=run_name) as run:
+        mlflow.set_tags(tags)
+        mlflow.log_param("features", features_json)
+        tracking.log_detector(detector, params={}, metrics={}, threshold=threshold)
+    return mlflow.get_run(run.info.run_id)
+
+
 def logged_study(threshold: float, *, features_json: str | None = None) -> Run:
     """A finished `detector-tuning` study run holding a tuned z-score model (needs
     `local_mlflow`), tagged and parameterized like `tune.run_study` logs them; `features_json`:
     the features config it claims to be tuned under (default: the current one)."""
-    from models import detectors, tracking, tune
+    from models import detectors
 
-    with tracking.start_run(tune.EXPERIMENT, run_name="zscore") as run:
-        mlflow.set_tags({"role": "study", "feasible": "yes", "fault_schedule_fingerprint": "fp"})
-        mlflow.log_param("features", features_json or features.load_config().model_dump_json())
-        tracking.log_detector(
-            detectors.build("zscore", detectors.load_config()),
-            params={},
-            metrics={},
-            threshold=threshold,
-        )
-    return mlflow.get_run(run.info.run_id)
+    return _logged_detector(
+        "zscore",
+        {"role": "study", "feasible": "yes", "fault_schedule_fingerprint": "fp"},
+        detectors.build("zscore", detectors.load_config()),
+        threshold,
+        features_json or features.load_config().model_dump_json(),
+    )
 
 
 def logged_member(threshold: float) -> Run:
     """A finished congestion member fit (needs `local_mlflow`), logged like `models.congestion`."""
-    from models import congestion, detectors, tracking, tune
+    from models import congestion, detectors
 
-    with tracking.start_run(tune.EXPERIMENT, run_name=congestion.CANDIDATE) as run:
-        mlflow.set_tags({"role": congestion.ROLE, "candidate": congestion.CANDIDATE})
-        mlflow.log_param("features", features.load_config().model_dump_json())
-        tracking.log_detector(
-            detectors.congestion(detectors.load_config()),
-            params={},
-            metrics={},
-            threshold=threshold,
-        )
-    return mlflow.get_run(run.info.run_id)
+    return _logged_detector(
+        congestion.CANDIDATE,
+        {"role": congestion.ROLE, "candidate": congestion.CANDIDATE},
+        detectors.congestion(detectors.load_config()),
+        threshold,
+        features.load_config().model_dump_json(),
+    )
 
 
 def use_validation(monkeypatch: pytest.MonkeyPatch, frame: pl.DataFrame) -> None:

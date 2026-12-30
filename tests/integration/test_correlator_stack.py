@@ -86,7 +86,7 @@ def test_unwritten_write_and_heartbeat_round_trip(writer_conn: psycopg.Connectio
             flat_baseline(["CELL-1-1"]),
             features.load_config(),
         )
-        ranking = rank(inc, stored, Inputs(INDEX, ev, (), SETTINGS))
+        ranking = rank(inc, stored, Inputs(INDEX, ev, (), SETTINGS, ()))
         label = Label("site_power", "major", "field_ops", 0.875, ("a note",), "classifier/4")
         written = Labeled(Correlated(inc, ranking), "power gone at the site", label)
         store.write([written])

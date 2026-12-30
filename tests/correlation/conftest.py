@@ -56,7 +56,7 @@ def evidence(overrides: Override, intervals: Iterable[int] = range(-2, 8)) -> pl
 
 
 def inputs(overrides: Override, changes: tuple[ChangeEvent, ...] = ()) -> Inputs:
-    return Inputs(INDEX, evidence(overrides), changes, SETTINGS)
+    return Inputs(INDEX, evidence(overrides), changes, SETTINGS, ())
 
 
 def correlated(
