@@ -200,9 +200,14 @@ def run_all(
     return records
 
 
+# Every kind of ID an answer may cite (`agent.answer`): topology nodes and links (milestone 10),
+# and the run's alarms, change events, power events (milestone 11) and incidents.
 _EXISTING = (
     "SELECT node_id FROM topology_nodes WHERE node_id = ANY(%(ids)s) "
+    "UNION SELECT link_id FROM topology_links WHERE link_id = ANY(%(ids)s) "
     "UNION SELECT alarm_id FROM alarms WHERE replay_run_id = %(run)s AND alarm_id = ANY(%(ids)s) "
+    "UNION SELECT event_id FROM power_events "
+    "WHERE replay_run_id = %(run)s AND event_id = ANY(%(ids)s) "
     "UNION SELECT change_id FROM change_events "
     "WHERE replay_run_id = %(run)s AND change_id = ANY(%(ids)s) "
     "UNION SELECT incident_id FROM incidents "

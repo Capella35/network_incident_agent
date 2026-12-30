@@ -24,6 +24,7 @@ from agent.provider import Llm
 from agent.run import ANSWERED, Question, investigate, store
 from agent.tools import Scope, call
 from common.db import Role, dict_rows
+from common.domain import load_domain
 from common.domain.loader import Severity
 from tests.agent.conftest import FakeClock, ScriptedProvider, text_reply, tool_reply
 from tests.integration.conftest import incident_id, settings_for
@@ -84,13 +85,15 @@ def test_the_agent_writer_does_nothing_else(
 @pytest.fixture
 def investigation() -> Iterator[tuple[Scope, dict[str, Any]]]:
     """A `readonly` scope on a stored incident whose top candidate was checked against at least
-    one signature (a candidate no fault type may be rooted at has none: nothing to check)."""
+    one signature (a candidate no fault type may be rooted at has none: nothing to check) and is a
+    topology node (the node tools below take its root; a link root is `transport_paths`')."""
     with settings_for(Role.READONLY).connect() as conn:
         rows = dict_rows(
             conn,
             "SELECT incident_id, replay_run_id, opened_at, root_node_id, root_candidates "
             "FROM incidents WHERE root_candidates -> 0 -> 'matches' <> '{}'::jsonb "
-            "ORDER BY stored_at DESC LIMIT 1",
+            "AND root_node_level <> %s ORDER BY stored_at DESC LIMIT 1",
+            (load_domain().transport_type().name,),
         )
         if not rows:
             pytest.skip("no ranked incidents stored: replay a day with detect, sink, correlate")
