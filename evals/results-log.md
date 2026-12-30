@@ -45,9 +45,9 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | Fix | Pre-registered criterion | Measured (vs Step 1 baseline on the hold-out) | Verdict |
 |---|---|---|---|
 | **A** dying gasp | abandon if root #1 isolated gains fewer than 2 | **21/27 -> 24/27** (+3; expected +2 to +3) | **kept** |
-| **D-lite** change flag | kept if the classifier gate passes (Step 4: 12/49 vs baseline 16/49) | passed in Step 4; hold-out mislabels classifier v7 **7/45** vs v6 14/45 (A and D together) | **kept** |
+| **D-lite** change flag | kept if the classifier gate passes (Step 4, tuning schedule f76096d0: 12/49 vs baseline 16/49) | passed in Step 4; hold-out mislabels classifier v7 **7/45** vs v6 14/45 (A and D together) | **kept** |
 | **B-variant** constraint fallback | keep if overall mislabels fall by >= 2 (A+B against A) and no category rises by more than 1 | **7/45 -> 8/45** (+1); cell_outage 0 -> 1/8, site_power 1 -> 2/11, no_fault 5 -> 4/5; 3 of 45 fell back | **dropped** (to be removed in its own PR) |
-| **C** congestion member | keep if >= 2 more congestion faults, <= 1.0 false/day, within memory | not measured on the hold-out: refused by the gate on the M10 schedule in Step 6 (1.64 false/day, run f0744d3e) | **dropped** (Step 6, the user) |
+| **C** congestion member | keep if >= 2 more congestion faults, <= 1.0 false/day, within memory | not measured on the hold-out: refused by the gate on the M10 tuning schedule f76096d0 in Step 6 (1.64 false/day, run f0744d3e) | **dropped** (Step 6, the user) |
 
 | Bar (specs/00-overview.md, Milestone 11) | Hold-out, M11 (A + D-lite) | Hold-out baseline (Step 1) | Met |
 |---|---|---|---|
@@ -63,6 +63,10 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | Mislabels, pooled smaller categories (<= 10%) | **6/23 (26.1%, 95% CI 12.5-46.5%)**: cell_outage 0/8, link_cut 1/5, config_push 0/5, no_fault 5/5 | 10/23 | **no** |
 
 Also (not bars): root #1 or a twin, isolated 27/27; misranked multi-cell incidents 3 (1 merge, 2 scoring: a link_cut ranked to its aggregation node, a site_power ranked to its link); mislabels overall 7/45 (15.6%) vs the signature baseline 14/45; twin excused 5/45; constraint violations 3/45 (0 with the fallback). All five false incidents are labeled a fault (no_fault 5/5), as in the baseline. Milestone 11 bars **not met**: delay for config_push and congestion, and the pooled mislabel bar.
+
+Milestone 10's misses on its own schedule (f76096d0) stay as recorded above: root #1 isolated 21/26, KM delay degraded 14, mislabels per category not met. **The user closed Milestone 11 as done with these three bars not met** (2026-12-29).
+
+**Review check (2026-12-29, M11 Step 8, tuning schedule f76096d0, not the hold-out):** after `/simplify` (the gasp lookup made one pass per incident; `Inputs.power` required) the reports give the recorded numbers: correlation report run **c15b8226** root #1 isolated 20/26, 0.43 false/day (as 9a2cde23); classification report run **ac41f5d4** classifier 12/49, baseline 16/49 (as the Step 4 gate). `make correlate-check --day 2013-12-03` MATCH (8 = 8; run `correlate-check-2013-12-03-8e260b74`, streaming on the pre-review code); after the `/code-review` fixes, correlator rebuilt: MATCH again (run `correlate-check-2013-12-03-326f0c20`).
 
 ## Milestone 11 Step 5: the constraint fallback, record only (2026-12-25)
 

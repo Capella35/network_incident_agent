@@ -164,6 +164,33 @@ The v1 numbers above were measured on a strict tree, where the root is nearly al
 
 Reports: correlation report run `0890902f` (correlator `correlation/4-4f645de4`), classification report run `e00f3fce` (`classifier` v6). Each run is listed in [`evals/results-log.md`](evals/results-log.md).
 
+## Fixes on the mesh (Milestone 11, validation only)
+
+Milestone 11 tried four fixes for what Milestone 10 missed, each judged **once** on a fresh **hold-out** schedule (seed 20131211, 54 SYNTHETIC faults on the same validation weeks) that no fix was built against. The keep/abandon criteria were fixed before any code; the hold-out was read twice: for the baseline (Milestone 10 code) and for the judgment.
+
+| Fix | What it does | Criterion | Hold-out result | Verdict |
+|---|---|---|---|---|
+| **A** dying gasp | A site whose power fails sends one last SYNTHETIC "dying gasp" (rate 0.8, plus 1 false gasp per fault; never tuned); a tie between a site and its uplinks goes to the site only if it gasped | root #1 isolated must gain ≥ 2 | 21/27 → **24/27** | kept |
+| **D-lite** change flag | The classifier gets `change_seen` and `gasp_seen` as features | classifier gate (passed on f76096d0: 12/49 vs the signature baseline 16/49) | mislabels 14/45 → **7/45** (with A) | kept |
+| **B-variant** constraint fallback | A label that breaks a domain constraint takes the signature baseline's label | mislabels −2 or more, no category +1 | 7/45 → 8/45 | dropped, removed |
+| **C** congestion member | A rule-based detector member for congestion (load against its same-hour history) | ≥ 2 more congestion faults at ≤ 1.0 false/day | not run on the hold-out: the gate refused it on Milestone 10's validation schedule (f76096d0), 1.64 false/day | dropped |
+
+Bars on the hold-out (Milestone 11 Definition of done; the Milestone 10 bars, with delay per fault type and small categories pooled):
+
+| Bar | Baseline (M10 code) | Milestone 11 | Met |
+|---|---|---|---|
+| Detection, isolated / isolated + degraded | 32/32, 38/45 | 32/32, 38/45 | yes |
+| False incidents ≤ 1 per day | 0.36 | 0.36 | yes |
+| Root #1, isolated ≥ 85% | 21/27 (77.8%) | **24/27 (88.9%)** | **yes** (was no) |
+| Root #1, degraded / compound | 5/5, 3/3 | 5/5, 3/3 | yes |
+| Mislabels, site_power / backhaul ≤ 10% | 4/11, 0/11 | **1/11**, 0/11 | **yes** (was no) |
+| Mislabels, smaller categories pooled ≤ 10% | 10/23 | 6/23 (26.1%) | **no** |
+| KM delay from full effect ≤ 2, per fault type | config_push 5, congestion never | same | **no** |
+
+Milestone 10's misses on its own schedule (f76096d0) stay as reported above: root #1 isolated 21/26 against the unchanged 85% bar, degraded delay 14, mislabels per category. No bar was changed after the results.
+
+**Milestone 11 is done with three bars not met**, and they all predate it: congestion has been missed since v1 (to a traffic detector a load spike looks like busy-hour traffic); every false incident still gets a fault label (5/5 of the pooled misses: the `no_fault` rule was switched off in Milestone 4 tuning); and config pushes ramp up over several intervals, which the v1 delay bar hid by mixing them with instant faults. Runs: correlation report `ec269533`, classification report `74d49353` (baseline `27529147` / `f027e322`).
+
 ## Quick start
 
 Needs Docker Desktop (~5 GB memory), [`uv`](https://docs.astral.sh/uv/) and Python 3.11; on macOS also `brew install libomp` (XGBoost).
@@ -230,7 +257,8 @@ specs/  evals/  docs/   # specs and milestone plans; eval cases and results; com
 - **Validation numbers are optimistic:** detectors, correlator settings and the classifier were all tuned on those weeks. Only the test numbers are unbiased, and they are measured on one 17-day window.
 - **Congestion is mostly missed** (3/13 on test), and **false incidents exceed the budget on the holiday weeks** (1.59/day).
 - **The classifier never labels "no fault"** as tuned, so every false incident is mislabeled; on real faults it beats the signature baseline.
-- **The meshed topology (Milestone 10) is measured on validation weeks only;** its own test numbers would need a fresh test window.
+- **The meshed topology (Milestones 10-11) is measured on validation weeks only;** its own test numbers would need a fresh test window. The dying-gasp rates are assumptions from domain knowledge, not measured from any network.
+- **A site whose outage began before the evidence window is judged silent** (no dying gasp seen), so its uplinks rank first. Left as it was: fixing it changes ranking after the hold-out judgment, so a fix would need a fresh schedule and its own judgment.
 - **Small scale:** 144 grid squares, one aggregation layer, 73 test faults, and 6 test incidents for the agent (25 questions). The confidence intervals are wide.
 - **The data is from 2013–2014** and covers voice, SMS and internet activity, not modern 5G RAN counters.
 - **Kubernetes is a one-node local cluster.** It shows replicas, load balancing and queue-based autoscaling, not failover across machines; the data services stay in Compose.
