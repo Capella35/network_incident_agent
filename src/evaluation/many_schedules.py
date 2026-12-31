@@ -5,8 +5,8 @@
 
 One schedule holds too few cases to judge a ranking (DECISIONS.md 2026-12-30), so each seed of a
 set gives the validation weeks its own SYNTHETIC schedule, in memory (`injector.validation_seed`),
-and two **arms** see the same alarms of `DETECTOR`: the **baseline** (`correlation.yaml`'s
-settings and `BASELINE_CLASSIFIER`) and the **candidate** (the current settings and
+and two **arms** see the same alarms of `DETECTOR`: the **baseline** (Milestone 12's
+correlator, `split` off, and `BASELINE_CLASSIFIER`) and the **candidate** (the current settings and
 `classifier@champion`). How it is judged was fixed before any code (specs/09-evals.md, Milestone
 13; the bars in specs/00-overview.md):
 - **per fault, not per incident**, over impact faults a baseline incident matches: **shared** if
@@ -534,7 +534,7 @@ def run(data_dir: Path, *, judgment: bool = False, workers: int = WORKERS) -> st
         job = Job(
             data_dir,
             Path(cache),
-            baseline=Arm(load_settings(), BASELINE_CLASSIFIER),
+            baseline=Arm(load_settings().model_copy(update={"split": False}), BASELINE_CLASSIFIER),
             candidate=Arm(load_settings(), str(champion.version)),
         )
         if judgment:

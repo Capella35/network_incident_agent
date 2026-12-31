@@ -42,6 +42,7 @@ class Settings(FrozenModel):
     window: PositiveInt  # max gap (intervals) from an incident's last alarm to one that joins
     settle: PositiveInt  # gap (intervals) beyond which an incident takes no more alarms
     weights: Weights
+    split: bool  # one incident per cause (milestone 13; `correlation.split`)
 
     @model_validator(mode="after")
     def _settle_covers_window(self) -> Self:
@@ -61,8 +62,9 @@ def load_settings() -> Settings:
 # (transport candidates, twins ranked as one). 4: milestone 10 review, footprints tied on score
 # keep the candidates' order (deeper first) instead of sorting by cell ID. 8: milestone 11, a site
 # that lost service and sent no dying gasp as it did ranks after the links it ties with (5 to 7:
-# local builds of this rule, never committed; DECISIONS.md 2026-12-25).
-REVISION = 8
+# local builds of this rule, never committed; DECISIONS.md 2026-12-25). 9: milestone 13, an
+# incident that one root does not explain is split by cause (`correlation.split`).
+REVISION = 9
 
 
 def correlator_version(settings: Settings) -> str:

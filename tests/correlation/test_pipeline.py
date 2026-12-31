@@ -7,7 +7,7 @@ from tests.correlation.conftest import SETTINGS, alarm, each, evidence, t
 from tests.factories import INDEX
 
 
-def test_correlate_is_group_then_rank_with_each_incidents_alarms() -> None:
+def test_with_one_cause_each_correlate_is_group_then_rank() -> None:
     batch = [alarm("CELL-1-1", i) for i in range(3)] + [alarm("CELL-2-1", 5)]  # 2 incidents
     inputs = Inputs(
         INDEX, evidence(each(["CELL-1-1"], range(3), traffic_ratio=0.0)), (), SETTINGS, ()

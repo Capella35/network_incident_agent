@@ -23,7 +23,7 @@ as `reported_description`. The replay logs a run's reports before its telemetry,
 incident's attach window (`ATTACH_MARGIN` past its last alarm) has passed in data time when it
 is written (`settle` = 6 intervals = the margin); only one written unsettled at a run's finish
 may see a report stamped after the run's last interval, as offline labeling does.
-Grouping and ranking are `correlation.group` / `correlation.rank`, as offline
+Grouping, splitting by cause and ranking are `correlation.group` / `split` / `rank`, as offline
 (`correlation.pipeline`); evidence is read from Postgres `telemetry_raw` / `change_events` as
 `readonly`, against the fitted reference packaged with each incident's detector version.
 Incidents and `incident_alarms` are upserted as `pipeline_writer` (deterministic IDs), with one
@@ -67,7 +67,8 @@ from correlation import evidence
 from correlation.config import Settings, correlator_version, load_settings
 from correlation.group import Incident, group
 from correlation.pipeline import Correlated
-from correlation.rank import EvidenceWindow, Inputs, Ranking, evidence_window, rank
+from correlation.rank import EvidenceWindow, Inputs, evidence_window
+from correlation.split import split
 from producer.topology import Index, index_from_db
 from streaming import features
 
@@ -245,7 +246,7 @@ class Correlator:
             spec = self._spec_of(inc.detector_model_version)
             ev = evidence.frame(frame, spec.reference, spec.config)
             inputs = Inputs(self.index, ev, changes, self.settings, power)
-            ranked.append((Correlated(inc, self._rank(inc, state, inputs, gap)), inputs))
+            ranked += [(c, inputs) for c in self._ranked(inc, state, inputs, gap)]
         # Labeled before the state changes: a failed report read or prediction leaves the
         # alarms pending, as Postgres has them.
         labeled = label(ranked, self.store.reports(run), self.labeler) if ranked else []
@@ -257,13 +258,20 @@ class Correlator:
             state.waiting_since = None
         return labeled
 
-    def _rank(self, inc: Incident, state: RunState, inputs: Inputs, gap: int) -> Ranking:
+    def _ranked(self, inc: Incident, state: RunState, inputs: Inputs, gap: int) -> list[Correlated]:
+        """`inc` split by cause, each part ranked; a `gap` in its evidence is noted on each."""
         members = [state.pending[a] for a in inc.alarm_ids]
-        ranking = rank(inc, members, inputs)
+        parts = [Correlated(i, r) for i, r in split(inc, members, inputs)]
         if not gap:
-            return ranking
+            return parts
         note = f"evidence incomplete: {gap} telemetry rows of the incident's span missing"
-        return dataclasses.replace(ranking, violations=(*ranking.violations, note))
+        return [
+            Correlated(
+                p.incident,
+                dataclasses.replace(p.ranking, violations=(*p.ranking.violations, note)),
+            )
+            for p in parts
+        ]
 
     def pending(self) -> int:
         return sum(len(s.pending) for s in self.runs.values())

@@ -118,6 +118,14 @@ def group(
     ]
 
 
+def part(incident: Incident, alarms: Iterable[AlarmMessage], index: Index) -> Incident:
+    """The incident some of `incident`'s alarms form (at least one; `correlation.split`): its ID
+    from its own first alarm, settled as the whole."""
+    ordered = sorted(alarms, key=lambda a: (a.interval_start, a.alarm_id))
+    chain = _Chain(incident.replay_run_id, incident.detector_model_version, set(), ordered)
+    return _incident(chain, index, incident.correlator_version, settled=incident.settled)
+
+
 def _uplink_nodes(alarm: AlarmMessage, index: Index) -> tuple[str, ...]:
     # The cell must hang off the alarm's site, or the incident would claim a cell under
     # another aggregation node.
