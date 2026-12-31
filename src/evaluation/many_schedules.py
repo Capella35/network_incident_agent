@@ -1,4 +1,4 @@
-"""Milestone 13: two versions of the correlator and classifier on many fault schedules.
+"""Two versions of the correlator and classifier on many fault schedules (milestones 13 and 14).
 
     python -m evaluation.many_schedules [--judgment [--rerun REASON]] [--workers N]
         [--data-dir data]
@@ -6,15 +6,17 @@
 
 One schedule holds too few cases to judge a ranking (DECISIONS.md 2026-12-30), so each seed of a
 set gives the validation weeks its own SYNTHETIC schedule, in memory (`injector.validation_seed`),
-and two **arms** see the same alarms of `DETECTOR`: the **baseline** (Milestone 12's
-correlator, `split` off, and `BASELINE_CLASSIFIER`) and the **candidate** (the current settings and
-`classifier@champion`). How it is judged was fixed before any code (specs/09-evals.md, Milestone
-13; the bars in specs/00-overview.md):
-- **per fault, not per incident**, over impact faults a baseline incident matches: **shared** if
-  one of those incidents matches another impact fault too, else **single**. The baseline alone
-  decides, so a candidate cannot choose its own denominator;
+and two **arms** see the same alarms of `DETECTOR`: the **baseline** (Milestone 13's correlator and
+`BASELINE_CLASSIFIER`) and the **candidate** (the current settings and `classifier@champion`). The
+bar, guards and keep rule are Milestone 14's, fixed before any code (specs/00-overview.md; method:
+specs/09-evals.md):
+- **per fault, not per incident**, over the impact faults an incident matches **before** any
+  splitting: **shared** if one of those incidents matches another impact fault too, else
+  **single**. Neither arm can choose its own denominator;
 - a fault is **right** if its **main incident**, the one holding most of its cells (then the
   one opened first), ranks its root #1; a fault no incident matches is wrong;
+- wrong labels are per incident, each arm over its own (`labels.mislabels`). Beside them, per
+  fault: whether any incident graded against it has another label;
 - 95% intervals from a paired bootstrap over schedules.
 Beside it the report prints Milestone 11's bars pooled over the schedules (`pooled_bars`).
 
@@ -46,6 +48,8 @@ from mlflow import MlflowClient
 from classification import columns
 from classification.model import Classifier
 from common import alarms, process, splits
+from common.domain import load_domain
+from common.domain.signatures import Predicate, load_signatures
 from correlation.config import Settings, correlator_version, load_settings
 from correlation.pipeline import Correlated, correlate
 from correlation.service import load_labeler
@@ -61,6 +65,7 @@ from evaluation import (
     report,
 )
 from evaluation.ground_truth import Fault
+from evaluation.m11_bars import MAX_MISLABELS
 from evaluation.mesh_bars import IMPACTS, MAX_FALSE_PER_DAY, SEVERAL, Bar, bar_table
 from models import cli, detectors, tracking
 from producer import data_prep, injector
@@ -69,14 +74,15 @@ log = logging.getLogger("evaluation.many_schedules")
 
 EXPERIMENT = "many-schedules"
 DEVELOPMENT = range(900001, 900161)
-JUDGMENT = range(910001, 910161)
-DETECTOR = "2"  # both arms': Milestone 13 changes no detector
-BASELINE_CLASSIFIER = "8"
+JUDGMENT = range(920001, 920161)
+JUDGMENT_ROLE = "judgment-m14"  # its runs' tag: Milestone 13's judgment ("judgment") is not one
+DETECTOR = "2"  # both arms'
+BASELINE_CLASSIFIER = "7"
 WORKERS = 4  # processes, each with its own model and days of telemetry (R1)
 
-ROOT_BAR = 0.60  # shared faults, root #1
-MIN_GAIN = 0.10  # shared faults' gain, at the interval's lower end, to keep the fix
-MAX_WORSE = 0.01  # each single-fault guard
+MIN_FALL = 0.01  # the judged wrong-label rate's, at the interval's cautious end, to keep the fix
+MAX_WORSE = 0.01  # each guard on a rate
+_WORSE = f"{MAX_WORSE * 100:.0f} point"
 _DRAWS = 10_000
 
 
@@ -91,6 +97,7 @@ class Tally:
     root_first: int = 0  # the main incident ranks the fault's root #1
     spread: int = 0  # matched by 2+ incidents
     labeled: int = 0  # the main incident is labeled with the fault's type
+    mislabeled: int = 0  # some incident graded against it is not
 
     def __add__(self, other: Tally) -> Tally:
         return Tally(*(a + b for a, b in zip(astuple(self), astuple(other), strict=True)))
@@ -113,54 +120,70 @@ class ArmResult:
 
     incidents: Sequence[Correlated]
     category: Mapping[str, str]  # incident ID -> predicted fault category
+    mislabels: labels.Mislabels
 
 
 @dataclass(frozen=True)
 class Graded:
-    """One schedule: its shared and single faults by fault type, and each arm's false
-    incidents (matching no fault)."""
+    """One schedule: its shared and single faults by fault type, and per arm (baseline,
+    candidate) the false incidents (matching no fault) and the wrong labels by true category."""
 
     seed: int
     days: int
     shared: dict[str, Pair]
     single: dict[str, Pair]
-    false_incidents: tuple[int, int]  # baseline, candidate
+    false_incidents: tuple[int, int]
+    mislabels: tuple[labels.Mislabels, labels.Mislabels]
 
 
 def grade(
-    seed: int, days: int, faults: Sequence[Fault], baseline: ArmResult, candidate: ArmResult
+    seed: int,
+    days: int,
+    faults: Sequence[Fault],
+    *,
+    unsplit: Sequence[Correlated],
+    arms: tuple[ArmResult, ArmResult],
 ) -> Graded:
-    """Both arms' incidents on one schedule against its SYNTHETIC `faults` (module docstring)."""
-    base, base_false = _by_fault(baseline, faults)
-    cand, cand_false = _by_fault(candidate, faults)
+    """Both `arms`' incidents (baseline, candidate) on one schedule against its SYNTHETIC
+    `faults`, grouped by the `unsplit` incidents (module docstring)."""
+    whole = _by_fault(unsplit, faults)
+    base, cand = (_by_fault(a.incidents, faults) for a in arms)
     shared: dict[str, Pair] = defaultdict(Pair)
     single: dict[str, Pair] = defaultdict(Pair)
     for f in faults:
-        if f.fault_id in base:
-            several = any(len(_impact_faults(c, faults)) >= SEVERAL for c in base[f.fault_id])
+        if f.fault_id in whole:
+            several = any(len(_impact_faults(c, faults)) >= SEVERAL for c in whole[f.fault_id])
             group = shared if several else single
             group[f.fault_type] += Pair(
-                _tally(f, base[f.fault_id], baseline.category),
-                _tally(f, cand.get(f.fault_id, []), candidate.category),
+                *(
+                    _tally(f, found.get(f.fault_id, []), arm.category, faults)
+                    for found, arm in zip((base, cand), arms, strict=True)
+                )
             )
-    return Graded(seed, days, dict(shared), dict(single), (base_false, cand_false))
+    false = [sum(not metrics.matched_faults(c.incident, faults) for c in a.incidents) for a in arms]
+    return Graded(
+        seed,
+        days,
+        dict(shared),
+        dict(single),
+        (false[0], false[1]),
+        (arms[0].mislabels, arms[1].mislabels),
+    )
 
 
 def _impact_faults(c: Correlated, faults: Sequence[Fault]) -> list[Fault]:
     return [f for f in metrics.matched_faults(c.incident, faults) if f.impact in IMPACTS]
 
 
-def _by_fault(arm: ArmResult, faults: Sequence[Fault]) -> tuple[dict[str, list[Correlated]], int]:
-    """Impact fault ID -> the incidents matching it; and how many incidents match no fault."""
+def _by_fault(
+    incidents: Sequence[Correlated], faults: Sequence[Fault]
+) -> dict[str, list[Correlated]]:
+    """Impact fault ID -> the incidents matching it."""
     found: dict[str, list[Correlated]] = defaultdict(list)
-    false = 0
-    for c in arm.incidents:
-        matched = metrics.matched_faults(c.incident, faults)
-        false += not matched
-        for f in matched:
-            if f.impact in IMPACTS:
-                found[f.fault_id].append(c)
-    return found, false
+    for c in incidents:
+        for f in _impact_faults(c, faults):
+            found[f.fault_id].append(c)
+    return found
 
 
 def main_incident(fault: Fault, incidents: Sequence[Correlated]) -> Correlated:
@@ -175,7 +198,12 @@ def main_incident(fault: Fault, incidents: Sequence[Correlated]) -> Correlated:
     return min(incidents, key=order)
 
 
-def _tally(fault: Fault, incidents: Sequence[Correlated], category: Mapping[str, str]) -> Tally:
+def _tally(
+    fault: Fault,
+    incidents: Sequence[Correlated],
+    category: Mapping[str, str],
+    faults: Sequence[Fault],
+) -> Tally:
     if not incidents:
         return Tally(faults=1)
     main = main_incident(fault, incidents)
@@ -184,6 +212,13 @@ def _tally(fault: Fault, incidents: Sequence[Correlated], category: Mapping[str,
         root_first=int(fault.rank_in(main.ranking.candidates) == 1),
         spread=int(len(incidents) >= SEVERAL),
         labeled=int(category[main.incident.incident_id] == fault.fault_type),
+        mislabeled=int(
+            any(
+                category[c.incident.incident_id] != fault.fault_type
+                for c in incidents
+                if labels.graded_of(c.incident, faults) == fault
+            )
+        ),
     )
 
 
@@ -201,23 +236,25 @@ class Estimate:
     change_ci: tuple[float, float]
 
 
-def estimate(rows: Sequence[tuple[float, float, float]]) -> Estimate:
-    """From one (baseline count, candidate count, total) per schedule: the pooled rates, and
-    percentile intervals over schedules drawn with replacement, the same draw for both arms.
-    Raises ValueError if the totals are all 0."""
+def estimate(rows: Sequence[tuple[float, float, float, float]]) -> Estimate:
+    """From one (baseline count and total, candidate count and total) per schedule: the pooled
+    rates, and percentile intervals over schedules drawn with replacement, the same draw for both
+    arms. Raises ValueError if an arm's totals are all 0."""
     table = np.array(rows, dtype=float)
-    base, cand, total = table.sum(axis=0)
-    if total == 0:
+    base, base_total, cand, cand_total = table.sum(axis=0)
+    if not (base_total and cand_total):
         raise ValueError("nothing to rate: no schedule has any")
     draws = np.random.default_rng(0).integers(len(table), size=(_DRAWS, len(table)))
-    b, c, n = np.moveaxis(table[draws].sum(axis=1), -1, 0)
-    b, c, n = b[n > 0], c[n > 0], n[n > 0]
+    b, bn, c, cn = np.moveaxis(table[draws].sum(axis=1), -1, 0)
+    some = (bn > 0) & (cn > 0)
+    b, bn, c, cn = b[some], bn[some], c[some], cn[some]
     return Estimate(
-        base / total,
-        cand / total,
-        _interval(c / n),
-        (cand - base) / total,
-        _interval((c - b) / n),
+        base / base_total,
+        cand / cand_total,
+        _interval(c / cn),
+        # From the counts: a difference of two rates would round a change on a limit past it.
+        (cand * base_total - base * cand_total) / (base_total * cand_total),
+        _interval((c * bn - b * cn) / (bn * cn)),
     )
 
 
@@ -238,8 +275,32 @@ class Result:
     single_spread: Estimate
     single_labeled: Estimate
     false_per_day: Estimate
+    mislabels: dict[str, Estimate]  # wrong labels per incident, by `judged` and `guarded` type
+    any_mislabel: Estimate  # faults of the `judged` type with any wrongly labeled incident
     shared: dict[str, Pair]  # by fault type, over all schedules
     single: dict[str, Pair]
+
+
+def judged() -> str:
+    """The fault type whose labels Milestone 14 is about: sites cut off by a failed node (the
+    other type with that signature is rooted at a link)."""
+    domain, link = load_domain(), load_domain().transport_type().name
+    (fault,) = (
+        s.fault
+        for s in load_signatures().values()
+        if s.predicate is Predicate.SITES_UNREACHABLE
+        and link not in domain.fault(s.fault).root_levels
+    )
+    return fault
+
+
+def guarded() -> list[str]:
+    """The other real fault types, but an overload: nearly never caught, so hardly any incident."""
+    return sorted(
+        s.fault
+        for s in load_signatures().values()
+        if s.predicate is not Predicate.OVERLOAD and s.fault != judged()
+    )
 
 
 def summarize(graded: Sequence[Graded]) -> Result:
@@ -248,10 +309,19 @@ def summarize(graded: Sequence[Graded]) -> Result:
     def rate(pairs: Sequence[Pair], field: str) -> Estimate:
         return estimate(
             [
-                (getattr(p.baseline, field), getattr(p.candidate, field), p.baseline.faults)
+                (
+                    getattr(p.baseline, field),
+                    p.baseline.faults,
+                    getattr(p.candidate, field),
+                    p.candidate.faults,
+                )
                 for p in pairs
             ]
         )
+
+    def wrong(category: str) -> Estimate:
+        pairs = [[m.by_category[category] for m in g.mislabels] for g in graded]
+        return estimate([(b.wrong, b.total, c.wrong, c.total) for b, c in pairs])
 
     return Result(
         shared_root=rate(shared, "root_first"),
@@ -259,7 +329,14 @@ def summarize(graded: Sequence[Graded]) -> Result:
         single_root=rate(single, "root_first"),
         single_spread=rate(single, "spread"),
         single_labeled=rate(single, "labeled"),
-        false_per_day=estimate([(*g.false_incidents, g.days) for g in graded]),
+        false_per_day=estimate(
+            [(g.false_incidents[0], g.days, g.false_incidents[1], g.days) for g in graded]
+        ),
+        mislabels={t: wrong(t) for t in (judged(), *guarded())},
+        any_mislabel=rate(
+            [g.shared.get(judged(), Pair()) + g.single.get(judged(), Pair()) for g in graded],
+            "mislabeled",
+        ),
         shared=_by_type([g.shared for g in graded]),
         single=_by_type([g.single for g in graded]),
     )
@@ -274,27 +351,20 @@ def _by_type(rows: Sequence[Mapping[str, Pair]]) -> dict[str, Pair]:
 
 
 def guards(r: Result) -> list[Bar]:
-    """Milestone 13's guards: the whole interval inside the limit."""
-    points = f"{MAX_WORSE * 100:.0f} point"
+    """Milestone 14's guards: the whole interval inside the limit."""
+
+    def falls(name: str, e: Estimate) -> Bar:
+        return Bar(name, f"falls <= {_WORSE}", _change(e), e.change_ci[0] >= -MAX_WORSE)
+
+    def rises(name: str, e: Estimate) -> Bar:
+        return Bar(name, f"rises <= {_WORSE}", _change(e), e.change_ci[1] <= MAX_WORSE)
+
     return [
-        Bar(
-            "Single faults, root #1",
-            f"falls <= {points}",
-            _change(r.single_root),
-            r.single_root.change_ci[0] >= -MAX_WORSE,
-        ),
-        Bar(
-            "Single faults matched by 2+ incidents",
-            f"rises <= {points}",
-            _change(r.single_spread),
-            r.single_spread.change_ci[1] <= MAX_WORSE,
-        ),
-        Bar(
-            "Single faults, main incident labeled right",
-            f"falls <= {points}",
-            _change(r.single_labeled),
-            r.single_labeled.change_ci[0] >= -MAX_WORSE,
-        ),
+        falls("Shared faults, root #1", r.shared_root),
+        falls("Single faults, root #1", r.single_root),
+        rises("Single faults matched by 2+ incidents", r.single_spread),
+        falls("Single faults, main incident labeled right", r.single_labeled),
+        *(rises(f"Wrong labels, {t}", r.mislabels[t]) for t in guarded()),
         Bar(
             "False incidents per day",
             f"<= {MAX_FALSE_PER_DAY:.1f}",
@@ -306,21 +376,22 @@ def guards(r: Result) -> list[Bar]:
 
 
 def bars(r: Result) -> list[Bar]:
-    root = r.shared_root
+    wrong = r.mislabels[judged()]
     return [
         Bar(
-            "Shared faults, root #1",
-            f">= {ROOT_BAR:.0%}",
-            _change(root),
-            root.candidate >= ROOT_BAR,
+            f"Wrong labels, {judged()}",
+            f"<= {MAX_MISLABELS:.0%}",
+            _change(wrong),
+            wrong.candidate <= MAX_MISLABELS,
         ),
         *guards(r),
     ]
 
 
 def keep(r: Result) -> bool:
-    """Whether the candidate is kept: every guard holds and shared faults gain enough."""
-    return all(g.met for g in guards(r)) and r.shared_root.change_ci[0] >= MIN_GAIN
+    """Whether the candidate is kept: every guard holds and the judged wrong labels fall
+    enough."""
+    return all(g.met for g in guards(r)) and r.mislabels[judged()].change_ci[1] <= -MIN_FALL
 
 
 def _change(e: Estimate) -> str:
@@ -413,19 +484,23 @@ def score(loaded: _Loaded, seed: int) -> SeedScore:
         scoring.alarms, truth.faults, days=days, index=index, gaps=gaps
     ).outcomes
 
+    until = correlation_report.last_interval(days)
+    no_split = job.baseline.settings.model_copy(update={"split": False})
+    unsplit = correlate(messages, replace(context.inputs, settings=no_split), until=until)
+
     def run_arm(arm: Arm) -> tuple[ArmResult, pooled_bars.ArmBars]:
         inputs = replace(context.inputs, settings=arm.settings)
-        incidents = correlate(messages, inputs, until=correlation_report.last_interval(days))
+        incidents = correlate(messages, inputs, until=until)
         rows = labels.incident_frame(incidents, replace(context, inputs=inputs), truth.faults)
         predicted = loaded.classifiers[arm.classifier].predict(rows)
         category = predicted.select(columns.KEY, columns.CATEGORY).iter_rows()
         mesh = mesh_bars.measure(outcomes, incidents, truth.faults, days=days, index=index)
-        earlier = pooled_bars.ArmBars(mesh, labels.mislabels(rows, predicted))
-        return ArmResult(incidents, dict(category)), earlier
+        wrong = labels.mislabels(rows, predicted)
+        return ArmResult(incidents, dict(category), wrong), pooled_bars.ArmBars(mesh, wrong)
 
     (base, base_bars), (cand, cand_bars) = run_arm(job.baseline), run_arm(job.candidate)
     return SeedScore(
-        grade(seed, len(days), truth.faults, base, cand),
+        grade(seed, len(days), truth.faults, unsplit=unsplit, arms=(base, cand)),
         pooled_bars.ScheduleBars(seed, outcomes, tuple(truth.faults), base_bars, cand_bars),
         truth.fingerprint,
     )
@@ -476,7 +551,7 @@ def render(
 ) -> str:
     return "\n".join(
         [
-            "# Two-fault incidents on many schedules (Milestone 13)",
+            "# Backhaul labels on many schedules (Milestone 14)",
             "",
             *(f"- {k}: {v}" for k, v in provenance.items()),
             "",
@@ -486,10 +561,11 @@ def render(
             "",
             *bar_table(bars(r)),
             "",
-            f"Keep rule (every guard holds, shared faults gain >= {MIN_GAIN * 100:.0f} points at "
-            f"the interval's lower end): **{'met' if keep(r) else 'not met'}**.",
+            f"Keep rule (every guard holds, the {judged()} rate falls >= {MIN_FALL * 100:.0f} "
+            f"point at the interval's cautious end): **{'met' if keep(r) else 'not met'}**.",
             "",
-            f"Reported, no bar: shared faults labeled right {_change(r.shared_labeled)}.",
+            f"Reported, no bar: {judged()} faults with any wrongly labeled incident "
+            f"{_change(r.any_mislabel)}; shared faults labeled right {_change(r.shared_labeled)}.",
             *_type_table("Shared faults", r.shared),
             *_type_table("Single faults", r.single),
             *pooled_bars.render(earlier),
@@ -504,12 +580,14 @@ def _type_table(title: str, by_type: Mapping[str, Pair]) -> list[str]:
         "",
         f"## {title} (baseline -> candidate)",
         "",
-        "| Fault type | Faults | Root #1 | Matched by 2+ incidents | Labeled right |",
-        "|---|---:|---:|---:|---:|",
+        "| Fault type | Faults | Root #1 | Matched by 2+ incidents | Labeled right "
+        "| Any wrong label |",
+        "|---|---:|---:|---:|---:|---:|",
         *(
             f"| {t} | {p.baseline.faults} | {p.baseline.root_first} -> {p.candidate.root_first} "
             f"| {p.baseline.spread} -> {p.candidate.spread} "
-            f"| {p.baseline.labeled} -> {p.candidate.labeled} |"
+            f"| {p.baseline.labeled} -> {p.candidate.labeled} "
+            f"| {p.baseline.mislabeled} -> {p.candidate.mislabeled} |"
             for t, p in rows
         ),
     ]
@@ -523,6 +601,8 @@ def mlflow_metrics(r: Result) -> dict[str, float]:
         "single.spread": r.single_spread,
         "single.labeled": r.single_labeled,
         "false_per_day": r.false_per_day,
+        "any_mislabel": r.any_mislabel,
+        **{f"mislabels.{t}": e for t, e in r.mislabels.items()},
     }
     out = {"keep": float(keep(r))}
     for name, e in named.items():
@@ -542,13 +622,13 @@ def run(
     """Score the development (or, once, the judgment) schedules and log one MLflow run; returns
     the report. Raises cli.RefusedError (`require_judgment_allowed`), ValueError as `score`."""
     champion = classification_report.classifier_champion(MlflowClient())
-    role, seeds = ("judgment", JUDGMENT) if judgment else ("development", DEVELOPMENT)
+    role, seeds = (JUDGMENT_ROLE, JUDGMENT) if judgment else ("development", DEVELOPMENT)
     code = tracking.code_version()
     with tempfile.TemporaryDirectory() as cache:
         job = Job(
             data_dir,
             Path(cache),
-            baseline=Arm(load_settings().model_copy(update={"split": False}), BASELINE_CLASSIFIER),
+            baseline=Arm(load_settings(), BASELINE_CLASSIFIER),
             candidate=Arm(load_settings(), str(champion.version)),
         )
         if judgment:
