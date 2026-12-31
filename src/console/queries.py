@@ -14,6 +14,7 @@ import polars as pl
 
 from agent.service import EVAL_OPERATOR
 from common.db import dict_rows
+from common.power import PowerKind
 from correlation import evidence
 from correlation.rank import evidence_lookback
 from streaming import features
@@ -78,7 +79,8 @@ def audit(conn: Any, incident_id: str) -> list[dict[str, Any]]:
 _POWER = (
     "SELECT event_id, site_id, sent_at, description FROM power_events "
     "WHERE replay_run_id = %s AND sent_at BETWEEN %s AND %s AND site_id IN "
-    "(SELECT parent_id FROM topology_nodes WHERE node_id = ANY(%s)) ORDER BY sent_at, event_id"
+    "(SELECT parent_id FROM topology_nodes WHERE node_id = ANY(%s)) AND kind = %s "
+    "ORDER BY sent_at, event_id"
 )
 
 
@@ -86,7 +88,8 @@ def power_events(conn: Any, inc: dict[str, Any]) -> list[dict[str, Any]]:
     """The SYNTHETIC dying gasps (milestone 11) of the incident's sites over the evidence
     chart's range (`evidence_frame`), in time order."""
     start, end = _evidence_range(inc)
-    return dict_rows(conn, _POWER, (inc["replay_run_id"], start, end, inc["affected_cells"]))
+    asked = (inc["replay_run_id"], start, end, inc["affected_cells"], PowerKind.DYING_GASP)
+    return dict_rows(conn, _POWER, asked)
 
 
 def _evidence_range(inc: dict[str, Any]) -> tuple[datetime, datetime]:

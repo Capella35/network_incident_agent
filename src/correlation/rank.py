@@ -48,7 +48,7 @@ from common.alarms import AlarmMessage
 from common.changes import ChangeEvent
 from common.domain import load_domain
 from common.domain.signatures import Predicate, load_signatures
-from common.power import PowerEvent
+from common.power import PowerEvent, PowerKind
 from common.telemetry import INTERVAL
 from correlation.config import Settings
 from correlation.group import Incident
@@ -252,7 +252,8 @@ def outage_gasps(incident: Incident, inputs: Inputs) -> dict[str, bool]:
     incident reports (`_lost_at`), whether it sent a SYNTHETIC dying gasp as it did: at that
     interval or the one before (a gasp is sent as the power fails, so an earlier one reports
     something else). A site that never lost service there (it only degraded, or is fine) is
-    absent (every site, if no fault type loses power)."""
+    absent (every site, if no fault type loses power). Battery alarms are not read yet
+    (milestone 15, step 3)."""
     if (floor := power_loss_floor()) is None:
         return {}
     window = evidence_window(incident, inputs.index)
@@ -272,7 +273,10 @@ def outage_gasps(incident: Incident, inputs: Inputs) -> dict[str, bool]:
     for site, intervals in down.items():
         lost = _lost_at(intervals, incident)
         gasps[site] = any(
-            e.site_id == site and lost - INTERVAL <= e.sent_at <= lost for e in inputs.power
+            e.kind is PowerKind.DYING_GASP
+            and e.site_id == site
+            and lost - INTERVAL <= e.sent_at <= lost
+            for e in inputs.power
         )
     return gasps
 

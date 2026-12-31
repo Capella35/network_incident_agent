@@ -25,7 +25,8 @@ under `degraded_latency_min`).
 (+ a `.meta.json` with its fingerprint) for `src/evaluation/` only (Rule 6). The injector also
 produces the **change events** (operational data: one before each config push, plus harmless
 decoys) and, since milestone 11, the **power events** (SYNTHETIC dying gasps from failed sites,
-some lost, plus false ones), which the replay writes to Postgres for its run.
+some lost, plus false ones; since milestone 15 also "running on battery" alarms), which the
+replay writes to Postgres for its run.
 
 Milestone 11: a second validation schedule, the **hold-out** (`holdout_seed`: the same days,
 other faults), judges fixes that were built against the tuning one. It is chosen only inside
@@ -65,7 +66,7 @@ from common import splits, telemetry
 from common.changes import ChangeEvent
 from common.domain import load_domain
 from common.domain.loader import FrozenModel, read_config, require_ordered
-from common.power import PowerEvent
+from common.power import PowerEvent, PowerKind
 from common.reports import FieldReport
 from producer import integrity, manifest, milan, reports, topology, transport_load
 from producer.kpi_model import CALIBRATION_FILE as CELL_CALIBRATION
@@ -75,7 +76,10 @@ log = logging.getLogger("producer.injector")
 INTERVAL = telemetry.INTERVAL
 GROUND_TRUTH_DIR = "ground_truth"  # under data/processed/; read only by src/evaluation/
 CHANGE_DESCRIPTION = "Configuration change (SYNTHETIC)"
-POWER_DESCRIPTION = "Dying gasp: mains power lost (SYNTHETIC)"
+POWER_DESCRIPTIONS = {
+    PowerKind.DYING_GASP: "Dying gasp: mains power lost (SYNTHETIC)",
+    PowerKind.ON_BATTERY: "Running on battery: mains power lost (SYNTHETIC)",
+}
 _MAX_TRIES = 200  # placement attempts per fault before giving up on that slot
 
 
@@ -150,6 +154,23 @@ class TransportParams(FrozenModel):
     min_effect: float = Field(ge=0, lt=1)  # a smaller change is neither applied nor recorded
 
 
+class BatteryParams(FrozenModel):
+    """Sites that run on a battery between losing the mains and going down (milestone 15)."""
+
+    seed: int  # draws the sites that have one, the same in every schedule
+    site_share: float = Field(ge=0, le=1)
+    intervals: tuple[int, int]  # from the mains loss to the site going down
+    alarm_arrives: float = Field(ge=0, le=1)
+    false_alarms_per_fault: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _ordered(self) -> BatteryParams:
+        require_ordered(intervals=self.intervals)
+        if self.intervals[0] < 1:
+            raise ValueError("a battery lasts at least 1 interval")
+        return self
+
+
 class ImpactParams(FrozenModel):
     lost_service_max: float = Field(ge=0, le=1)  # traffic factor at or below: service lost
     degraded_latency_min: float = Field(ge=1)  # a reroute this much slower counts as degraded
@@ -162,6 +183,7 @@ class Config(FrozenModel):
     decoy_changes_per_fault: int = Field(ge=0)
     false_gasps_per_fault: int = Field(ge=0)  # milestone 11
     change_lead_intervals: tuple[int, int]
+    battery: BatteryParams
     transport: TransportParams
     impact: ImpactParams
     types: dict[str, TypeParams]
@@ -542,10 +564,10 @@ def schedule(
 
 
 def _random_site_slots(
-    rng: random.Random, index: topology.Index, split: splits.Split, n: int
+    rng: random.Random, sites: Sequence[str], split: splits.Split, n: int
 ) -> list[tuple[str, datetime]]:
-    """`n` random (site, interval) draws over the split's days: decoy changes, false gasps."""
-    sites = index.of_type(index.site_type)
+    """`n` random (site, interval) draws over the split's days: decoy changes, false power
+    events."""
     slots = [t for day in splits.days(split) for t in milan.day_intervals(day)]
     return [(rng.choice(sites), rng.choice(slots)) for _ in range(n)]
 
@@ -565,14 +587,19 @@ def change_events(
     decoys = [
         (change.make_id(n=len(real) + 1 + i), site, at)
         for i, (site, at) in enumerate(
-            _random_site_slots(rng, index, split, len(faults) * cfg.decoy_changes_per_fault)
+            _random_site_slots(
+                rng,
+                index.of_type(index.site_type),
+                split,
+                len(faults) * cfg.decoy_changes_per_fault,
+            )
         )
     ]
     events = [ChangeEvent(*e) for e in (*real, *decoys)]
     return sorted(events, key=lambda e: (e.applied_at, e.change_id))
 
 
-def power_events(
+def dying_gasps(
     faults: Sequence[InjectedFault], index: topology.Index, cfg: Config, split: splits.Split
 ) -> list[PowerEvent]:
     """A dying gasp at onset from each failed site, with its type's `dying_gasp` probability,
@@ -589,11 +616,50 @@ def power_events(
             )
         if p and rng.random() < p:
             real.append((f.root_node, f.onset))
-    false = _random_site_slots(rng, index, split, len(faults) * cfg.false_gasps_per_fault)
+    sites = index.of_type(index.site_type)
+    false = _random_site_slots(rng, sites, split, len(faults) * cfg.false_gasps_per_fault)
     entity = load_domain().entity("PowerEvent")
     events = [
         PowerEvent(entity.make_id(n=n), site, at)
         for n, (site, at) in enumerate((*real, *false), start=1)
+    ]
+    return sorted(events, key=lambda e: (e.sent_at, e.event_id))
+
+
+def battery_sites(index: topology.Index, cfg: Config) -> list[str]:
+    """The sites with a battery: a fixed share, the same in every schedule."""
+    sites = sorted(index.of_type(index.site_type))
+    rng = random.Random(cfg.battery.seed)  # noqa: S311 - seeded simulation
+    return sorted(rng.sample(sites, round(cfg.battery.site_share * len(sites))))
+
+
+def battery_alarms(
+    faults: Sequence[InjectedFault],
+    index: topology.Index,
+    cfg: Config,
+    split: splits.Split,
+    *,
+    first_id: int,
+) -> list[PowerEvent]:
+    """A "running on battery" alarm from each site with a battery that loses its power
+    (milestone 15), `battery.intervals` before the site goes down (the fault's onset: a schedule
+    is the same with or without batteries), with probability `alarm_arrives`; plus false ones at
+    random sites with a battery. IDs count on from `first_id`."""
+    # own stream, so these alarms shift neither the schedule nor the gasps
+    rng = random.Random(cfg.seeds[split] + 4)  # noqa: S311
+    battery, domain, sites = cfg.battery, load_domain(), battery_sites(index, cfg)
+    sent: list[tuple[str, datetime]] = []
+    for f in faults:
+        if domain.fault(f.fault_type).power_loss and f.root_node in sites:
+            mains_lost = f.onset - rng.randint(*battery.intervals) * INTERVAL
+            if rng.random() < battery.alarm_arrives:
+                sent.append((f.root_node, mains_lost))
+    if sites:
+        sent += _random_site_slots(rng, sites, split, len(faults) * battery.false_alarms_per_fault)
+    entity = domain.entity("PowerEvent")
+    events = [
+        PowerEvent(entity.make_id(n=n), site, at, PowerKind.ON_BATTERY)
+        for n, (site, at) in enumerate(sent, start=first_id)
     ]
     return sorted(events, key=lambda e: (e.sent_at, e.event_id))
 
@@ -624,7 +690,7 @@ def for_days(
     """The split's faults that touch `days`, with the change events, field reports and power
     events logged on those days (all made from the whole schedule, so a day's do not depend on
     the range), plus each kept fault's own change and dying gasp (either may fall just before
-    the first day)."""
+    the first day), and the battery alarms of the hours before (`alarms_in_window`)."""
     whole = schedule(split, index, cfg, loads=loads, final_eval=final_eval)
     start, end = milan.window(days)
     faults, events = in_window(whole, change_events(whole, index, cfg, split), start, end)
@@ -632,8 +698,13 @@ def for_days(
         whole, index, report_cfg or reports.load_config(), split, cfg.seeds[split]
     )
     logged = tuple(r for r in made if start <= r.reported_at < end)
-    gasps = gasps_in_window(faults, power_events(whole, index, cfg, split), start, end)
-    return Injection(faults, tuple(events), logged, fingerprint(whole), gasps)
+    gasps = dying_gasps(whole, index, cfg, split)
+    on_battery = battery_alarms(whole, index, cfg, split, first_id=len(gasps) + 1)
+    power = (
+        *gasps_in_window(faults, gasps, start, end),
+        *alarms_in_window(faults, on_battery, start, end, longest=cfg.battery.intervals[1]),
+    )
+    return Injection(faults, tuple(events), logged, fingerprint(whole), power)
 
 
 def in_window(
@@ -653,6 +724,21 @@ def gasps_in_window(
     which may fall just before `start`)."""
     onsets = {(f.root_node, f.onset) for f in kept}
     return tuple(e for e in events if start <= e.sent_at < end or (e.site_id, e.sent_at) in onsets)
+
+
+def alarms_in_window(
+    kept: Sequence[InjectedFault],
+    events: Sequence[PowerEvent],
+    start: datetime,
+    end: datetime,
+    *,
+    longest: int,
+) -> tuple[PowerEvent, ...]:
+    """Battery alarms sent before `end` and at most `longest` intervals before `start` (or before
+    the onset of a `kept` fault already running then): true and false ones alike, so what the
+    system sees before a day's first fault does not depend on the range."""
+    since = min([start, *(f.onset for f in kept)]) - longest * INTERVAL
+    return tuple(e for e in events if since <= e.sent_at < end)
 
 
 def ground_truth_path(processed: Path, split: splits.Split, cfg: Config) -> Path:
@@ -879,11 +965,22 @@ def write_power_events(
     """Upsert a run's power events (operational data, not ground truth)."""
     with conn.transaction(), conn.cursor() as cur:
         cur.executemany(
-            "INSERT INTO power_events (replay_run_id, event_id, site_id, sent_at, description)"
-            " VALUES (%s, %s, %s, %s, %s) ON CONFLICT (replay_run_id, event_id)"
+            "INSERT INTO power_events"
+            " (replay_run_id, event_id, site_id, sent_at, kind, description)"
+            " VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (replay_run_id, event_id)"
             " DO UPDATE SET site_id = EXCLUDED.site_id, sent_at = EXCLUDED.sent_at,"
-            " description = EXCLUDED.description",
-            [(replay_run_id, e.event_id, e.site_id, e.sent_at, POWER_DESCRIPTION) for e in events],
+            " kind = EXCLUDED.kind, description = EXCLUDED.description",
+            [
+                (
+                    replay_run_id,
+                    e.event_id,
+                    e.site_id,
+                    e.sent_at,
+                    e.kind,
+                    POWER_DESCRIPTIONS[e.kind],
+                )
+                for e in events
+            ],
         )
 
 

@@ -8,7 +8,7 @@ import pytest
 
 from common.changes import ChangeEvent
 from common.domain.signatures import Predicate, load_signatures
-from common.power import PowerEvent
+from common.power import PowerEvent, PowerKind
 from correlation import rank as rank_module
 from correlation.group import group
 from correlation.rank import PREDICATES, Candidate, Inputs, rank, violations
@@ -180,7 +180,8 @@ def test_a_silent_site_ranks_after_the_links_it_ties_with() -> None:
     late = PowerEvent("PWR-1", "SITE-1", t(1))  # after it lost service: not its gasp
     early = PowerEvent("PWR-3", "SITE-1", t(-2))  # two intervals before: reports something else
     other = PowerEvent("PWR-2", "SITE-2", t(0))  # another site's gasp says nothing of SITE-1
-    for power in [(), (late, early, other)]:
+    battery = PowerEvent("PWR-4", "SITE-1", t(0), PowerKind.ON_BATTERY)  # not read yet (M15)
+    for power in [(), (late, early, other), (battery,)]:
         r = ranked_on_mesh(alarms(cells, (0, 1)), rows, power)
         assert [c.failed for c in r.candidates[:4]] == [
             ("LNK-1",),  # its uplink was cut: the links before every node

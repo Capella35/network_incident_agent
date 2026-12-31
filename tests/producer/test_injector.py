@@ -11,7 +11,7 @@ import pytest
 from common import splits
 from common.changes import ChangeEvent
 from common.domain import load_domain
-from common.power import PowerEvent
+from common.power import PowerEvent, PowerKind
 from producer import grid, kpi_model, milan, replay, reports, topology
 from producer import injector as inj
 from tests.factories import SOURCES
@@ -109,6 +109,7 @@ def test_the_holdout_is_a_validation_schedule_only(caplog: pytest.LogCaptureFixt
         ("  backhaul:", "  fibre_cut:"),  # not a real fault type
         ("dying_gasp: 0.8", "dying_gasp: 0.0"),  # a power_loss type that never gasps
         ("peak: [1.1, 1.8]", "peak: [0.9, 1.8]"),  # an overload under the capacity
+        ("intervals: [3, 24]          #", "intervals: [0, 24]  #"),  # a battery that never lasts
         ("min_intervals: 3", "min_intervals: 4"),  # longer than the shortest congestion fault
     ],
 )
@@ -218,20 +219,20 @@ def test_power_events_are_the_configured_gasps_plus_false_ones(
     gasping = {n for n, tp in cfg.types.items() if tp.dying_gasp}
     failed = [f for f in faults if f.fault_type in gasping]
     assert failed, "the small schedule needs a fault of a gasping type"
-    every = inj.power_events(faults, index, _gasping(cfg, 1.0), VAL)
+    every = inj.dying_gasps(faults, index, _gasping(cfg, 1.0), VAL)
     assert sorted((e.site_id, e.sent_at) for e in every) == sorted(
         (f.root_node, f.onset) for f in failed
     )
-    assert inj.power_events(faults, index, _gasping(cfg, 0.0), VAL) == []
-    events = inj.power_events(faults, index, cfg, VAL)
+    assert inj.dying_gasps(faults, index, _gasping(cfg, 0.0), VAL) == []
+    events = inj.dying_gasps(faults, index, cfg, VAL)
     pattern = load_domain().entity("PowerEvent")
     assert all(pattern.matches(e.event_id) for e in events)
     assert len({e.event_id for e in events}) == len(events)
     no_false = cfg.model_copy(update={"false_gasps_per_fault": 0})
-    real = {(e.site_id, e.sent_at) for e in inj.power_events(faults, index, no_false, VAL)}
+    real = {(e.site_id, e.sent_at) for e in inj.dying_gasps(faults, index, no_false, VAL)}
     assert real <= {(e.site_id, e.sent_at) for e in events}  # false ones drawn after the real
     assert len(events) == len(real) + len(faults) * cfg.false_gasps_per_fault
-    assert events == inj.power_events(faults, index, cfg, VAL)  # seeded: the same every time
+    assert events == inj.dying_gasps(faults, index, cfg, VAL)  # seeded: the same every time
 
 
 def test_gasps_never_shift_the_schedule(index: topology.Index, cfg: inj.Config) -> None:
@@ -249,7 +250,7 @@ def test_a_gasp_from_a_type_not_rooted_at_a_site_is_refused(
         other.fault_type: cfg.types[other.fault_type].model_copy(update={"dying_gasp": 0.5}),
     }
     with pytest.raises(inj.InjectorError, match="dying gasp"):
-        inj.power_events(faults, index, cfg.model_copy(update={"types": types}), VAL)
+        inj.dying_gasps(faults, index, cfg.model_copy(update={"types": types}), VAL)
 
 
 def test_for_days_keeps_exactly_the_faults_touching_the_days(
@@ -265,9 +266,15 @@ def test_for_days_keeps_exactly_the_faults_touching_the_days(
         inside = any(start <= f.onset + k * inj.INTERVAL <= end for k in range(f.duration))
         assert (f in got.faults) == inside
     assert got.change_events and all(start <= e.applied_at <= end for e in got.change_events)
-    gasps = inj.power_events(whole, index, cfg, VAL)
-    assert got.power_events == inj.gasps_in_window(got.faults, gasps, start, end + inj.INTERVAL)
-    assert got.power_events
+    gasps = inj.dying_gasps(whole, index, cfg, VAL)
+    after = end + inj.INTERVAL
+    alarms = inj.battery_alarms(whole, index, cfg, VAL, first_id=len(gasps) + 1)
+    assert got.power_events == (
+        *inj.gasps_in_window(got.faults, gasps, start, after),
+        *inj.alarms_in_window(got.faults, alarms, start, after, longest=24),
+    )
+    assert {e.kind for e in got.power_events} == set(PowerKind)
+    assert len({e.event_id for e in got.power_events}) == len(got.power_events)
     # the reports logged on these days: those of the whole schedule's reports that fall in them
     every = reports.generate(whole, index, report_cfg, VAL, cfg.seeds[VAL])
     assert got.field_reports == tuple(r for r in every if start <= r.reported_at <= end)
@@ -290,6 +297,62 @@ def test_window_keeps_a_kept_faults_gasp_from_before_the_window() -> None:
     inside = PowerEvent("PWR-3", "SITE-2", _at(3))
     got = inj.gasps_in_window([lost], [own, false, inside], _at(0), _at(144))
     assert got == (own, inside)  # its own gasp comes along; a false one before the window does not
+
+
+def _battery(cfg: inj.Config, **changes: float) -> inj.Config:
+    return cfg.model_copy(update={"battery": cfg.battery.model_copy(update=changes)})
+
+
+def test_batteries_are_a_fixed_share_of_the_sites(index: topology.Index, cfg: inj.Config) -> None:
+    some = inj.battery_sites(index, cfg)
+    assert len(some) == 2  # 0.7 of three sites
+    reseeded = cfg.model_copy(update={"seeds": {**cfg.seeds, VAL: 1}})
+    assert inj.battery_sites(index, reseeded) == some  # the same sites in every schedule
+
+
+def test_battery_alarms_come_before_the_site_goes_down_plus_false_ones(
+    index: topology.Index, cfg: inj.Config
+) -> None:
+    faults = inj.schedule(VAL, index, cfg, loads=FLAT)
+    lost = [f for f in faults if f.fault_type == "site_power"]
+    sure = _battery(cfg, site_share=1.0, alarm_arrives=1.0, false_alarms_per_fault=0)
+    every = inj.battery_alarms(faults, index, sure, VAL, first_id=9)
+    assert lost and len(every) == len(lost)
+    assert {e.kind for e in every} == {PowerKind.ON_BATTERY}
+    assert sorted(e.event_id for e in every) == sorted(f"PWR-{9 + i}" for i in range(len(lost)))
+    for f in lost:
+        assert any(
+            e.site_id == f.root_node and 3 <= (f.onset - e.sent_at) / inj.INTERVAL <= 24
+            for e in every
+        )
+    never = _battery(cfg, site_share=1.0, alarm_arrives=0.0, false_alarms_per_fault=0)
+    assert inj.battery_alarms(faults, index, never, VAL, first_id=1) == []
+    false = inj.battery_alarms(faults, index, _battery(cfg, alarm_arrives=0.0), VAL, first_id=1)
+    assert len(false) == len(faults) * cfg.battery.false_alarms_per_fault
+    assert {e.site_id for e in false} <= set(inj.battery_sites(index, cfg))
+    nowhere = _battery(cfg, site_share=0.0)
+    assert inj.battery_alarms(faults, index, nowhere, VAL, first_id=1) == []
+
+
+def test_batteries_shift_neither_the_schedule_nor_the_gasps(
+    index: topology.Index, cfg: inj.Config
+) -> None:
+    faults, none = inj.schedule(VAL, index, cfg, loads=FLAT), _battery(cfg, site_share=0.0)
+    assert inj.schedule(VAL, index, none, loads=FLAT) == faults
+    assert inj.dying_gasps(faults, index, none, VAL) == inj.dying_gasps(faults, index, cfg, VAL)
+
+
+def test_battery_alarms_from_the_hours_before_the_window_come_along() -> None:
+    def alarm(n: int, at: int) -> PowerEvent:
+        return PowerEvent(f"PWR-{n}", "SITE-1", _at(at), PowerKind.ON_BATTERY)
+
+    too_old, before, inside, after = alarm(1, -25), alarm(2, -24), alarm(3, 5), alarm(4, 144)
+    events = [too_old, before, inside, after]
+    got = inj.alarms_in_window([], events, _at(0), _at(144), longest=24)
+    assert got == (before, inside)
+    running = replace(SITE_POWER, onset=_at(-2))  # down since before the window
+    got = inj.alarms_in_window([running], events, _at(0), _at(144), longest=24)
+    assert got == (too_old, before, inside)
 
 
 def test_faults_only_rooted_where_there_are_cells(index: topology.Index) -> None:

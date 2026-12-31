@@ -1,4 +1,4 @@
-"""Two versions of the correlator and classifier on many fault schedules (milestones 13 and 14).
+"""Two versions of the correlator and classifier on many fault schedules (milestones 13 to 15).
 
     python -m evaluation.many_schedules [--judgment [--rerun REASON]] [--workers N]
         [--data-dir data]
@@ -6,10 +6,10 @@
 
 One schedule holds too few cases to judge a ranking (DECISIONS.md 2026-12-30), so each seed of a
 set gives the validation weeks its own SYNTHETIC schedule, in memory (`injector.validation_seed`),
-and two **arms** see the same alarms of `DETECTOR`: the **baseline** (Milestone 13's correlator and
-`BASELINE_CLASSIFIER`) and the **candidate** (the current settings and `classifier@champion`). The
-bar, guards and keep rule are Milestone 14's, fixed before any code (specs/00-overview.md; method:
-specs/09-evals.md):
+and two **arms** see the same alarms of `DETECTOR`: the **baseline** (Milestone 14's correlator and
+`BASELINE_CLASSIFIER`, blind to battery alarms) and the **candidate** (the current settings and
+`classifier@champion`). The bar, guards and keep rule are Milestone 15's, fixed before any code
+(specs/00-overview.md; method: specs/09-evals.md):
 - **per fault, not per incident**, over the impact faults an incident matches **before** any
   splitting: **shared** if one of those incidents matches another impact fault too, else
   **single**. Neither arm can choose its own denominator;
@@ -79,13 +79,13 @@ log = logging.getLogger("evaluation.many_schedules")
 
 EXPERIMENT = "many-schedules"
 DEVELOPMENT = range(900001, 900161)
-JUDGMENT = range(920001, 920161)
-JUDGMENT_ROLE = "judgment-m14"  # its runs' tag: Milestone 13's judgment ("judgment") is not one
+JUDGMENT = range(930001, 930161)
+JUDGMENT_ROLE = "judgment-m15"  # its runs' tag: earlier milestones' judgments are not one
 DETECTOR = "2"  # both arms'
 BASELINE_CLASSIFIER = "7"
 WORKERS = 4  # processes, each with its own model and days of telemetry (R1)
 
-MIN_FALL = 0.01  # the judged wrong-label rate's, at the interval's cautious end, to keep the fix
+MIN_FALL = 0.05  # the judged wrong-label rate's, at the interval's cautious end, to keep the fix
 MAX_WORSE = 0.01  # each guard on a rate
 _WORSE = f"{MAX_WORSE * 100:.0f} point"
 _DRAWS = 10_000
@@ -296,15 +296,8 @@ class Result:
 
 
 def judged() -> str:
-    """The fault type whose labels Milestone 14 is about: sites cut off by a failed node (the
-    other type with that signature is rooted at a link)."""
-    domain, link = load_domain(), load_domain().transport_type().name
-    (fault,) = (
-        s.fault
-        for s in load_signatures().values()
-        if s.predicate is Predicate.SITES_UNREACHABLE
-        and link not in domain.fault(s.fault).root_levels
-    )
+    """The fault type whose labels Milestone 15 is about: a site that loses its power."""
+    (fault,) = (f.name for f in load_domain().faults.values() if f.power_loss)
     return fault
 
 
@@ -374,7 +367,7 @@ def _by_type(rows: Sequence[Mapping[str, Pair]]) -> dict[str, Pair]:
 
 
 def guards(r: Result) -> list[Bar]:
-    """Milestone 14's guards: the whole interval inside the limit."""
+    """Milestone 15's guards: the whole interval inside the limit."""
 
     def falls(name: str, e: Estimate) -> Bar:
         return Bar(name, f"falls <= {_WORSE}", _change(e), e.change_ci[0] >= -MAX_WORSE)
@@ -579,7 +572,7 @@ def require_judgment_allowed(job: Job, *, code: str, earlier: int, rerun: str | 
 def render(r: Result, provenance: Mapping[str, str], seeds: Sequence[SeedScore]) -> str:
     return "\n".join(
         [
-            "# Backhaul labels on many schedules (Milestone 14)",
+            f"# {judged()} labels on many schedules (Milestone 15)",
             "",
             *(f"- {k}: {v}" for k, v in provenance.items()),
             "",
@@ -590,7 +583,7 @@ def render(r: Result, provenance: Mapping[str, str], seeds: Sequence[SeedScore])
             *bar_table(bars(r)),
             "",
             f"Keep rule (every guard holds, the {judged()} rate falls >= {MIN_FALL * 100:.0f} "
-            f"point at the interval's cautious end): **{'met' if keep(r) else 'not met'}**.",
+            f"points at the interval's cautious end): **{'met' if keep(r) else 'not met'}**.",
             "",
             f"Reported, no bar: {judged()} faults with any wrongly labeled incident "
             f"{_change(r.any_mislabel)}; shared faults labeled right {_change(r.shared_labeled)}.",
@@ -690,9 +683,7 @@ def run(
         job = Job(
             data_dir,
             Path(cache),
-            baseline=Arm(
-                load_settings().model_copy(update={"keep_overload": False}), BASELINE_CLASSIFIER
-            ),
+            baseline=Arm(load_settings(), BASELINE_CLASSIFIER),
             candidate=Arm(load_settings(), str(champion.version)),
         )
         if judgment:

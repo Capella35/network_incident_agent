@@ -129,18 +129,18 @@ def test_nothing_to_rate_is_an_error(row: tuple[int, int, int, int]) -> None:
         ms.estimate([row])
 
 
-def test_the_judged_and_guarded_types_are_the_ones_milestone_14_names() -> None:
-    assert ms.judged() == "backhaul"
-    assert ms.guarded() == ["cell_outage", "config_push", "link_cut", "site_power"]
+def test_the_judged_and_guarded_types_are_the_ones_milestone_15_names() -> None:
+    assert ms.judged() == "site_power"
+    assert ms.guarded() == ["backhaul", "cell_outage", "config_push", "link_cut"]
 
 
 def _result(wrong: tuple[int, int], single: tuple[int, int] = (90, 90)) -> ms.Result:
-    """100 equal schedules: `wrong` of 100 backhaul incidents mislabeled, `single` of 100 single
+    """100 equal schedules: `wrong` of 100 site-power incidents mislabeled, `single` of 100 single
     faults right."""
-    shared = {"backhaul": Pair(Tally(100, 70), Tally(100, 70))}
+    shared = {"site_power": Pair(Tally(100, 70), Tally(100, 70))}
     alone = {"cell_outage": Pair(Tally(100, single[0]), Tally(100, single[1]))}
     said = tuple(
-        replace(NO_LABELS, by_category={**NO_LABELS.by_category, "backhaul": labels.Rate(w, 100)})
+        replace(NO_LABELS, by_category={**NO_LABELS.by_category, "site_power": labels.Rate(w, 100)})
         for w in wrong
     )
     return ms.summarize(
@@ -155,8 +155,8 @@ def _result(wrong: tuple[int, int], single: tuple[int, int] = (90, 90)) -> ms.Re
     ("result", "bar", "kept"),
     [
         (_result((15, 10)), True, True),
-        (_result((15, 11)), False, True),  # kept, the bar recorded as not met
-        (_result((15, 15)), False, False),  # falls under 1 point
+        (_result((25, 12)), False, True),  # kept, the bar recorded as not met
+        (_result((13, 9)), True, False),  # falls under 5 points
         (_result((15, 10), single=(90, 89)), True, True),
         (_result((15, 10), single=(90, 88)), True, False),  # a guard fails
     ],
@@ -262,9 +262,9 @@ def test_a_bad_worker_count_does_not_use_up_the_judgment(scored_seeds: list[int]
 def test_a_failed_judgment_still_counts_as_the_one_read(
     scored_seeds: list[int], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # Milestone 13's judgment: other schedules, not a read of these.
+    # An earlier milestone's judgment: other schedules, not a read of these.
     with tracking.start_run(ms.EXPERIMENT, run_name="earlier"):
-        mlflow.set_tags({"role": "judgment", "split": str(splits.Split.VALIDATION)})
+        mlflow.set_tags({"role": "judgment-m14", "split": str(splits.Split.VALIDATION)})
     assert ms.main(["--judgment", "--data-dir", "broken"]) == 1
     assert scored_seeds == list(ms.JUDGMENT)
     val = splits.Split.VALIDATION

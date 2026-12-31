@@ -226,7 +226,8 @@ def test_list_power_events_reads_the_same_sites_in_the_run() -> None:
     sc, db = scope(answers)
     got = ok(sc, "list_power_events", node_ids=[AGG, CELL], **WINDOW)
     assert (got["power_events"][0]["event_id"], got["total"]) == (gasp, 1)
-    assert db.asked[-1][1][:2] == (RUN, [SITE])
+    asked = db.asked[-1][1]
+    assert asked[:2] == (RUN, [SITE]) and asked[-1] == "dying_gasp"
 
 
 # --- check_signature ------------------------------------------------------------------------

@@ -60,7 +60,7 @@ from common.alarms import AlarmMessage
 from common.changes import ChangeEvent
 from common.db import DbConfigError, DbSettings, Role, insert_into
 from common.domain.loader import FrozenModel, read_config
-from common.power import PowerEvent
+from common.power import PowerEvent, PowerKind
 from common.reports import FieldReport
 from common.telemetry import INTERVAL
 from correlation import evidence
@@ -424,9 +424,10 @@ class PgStore:
 
     def power(self, run: str) -> tuple[PowerEvent, ...]:
         rows = self.reader.execute(
-            "SELECT event_id, site_id, sent_at FROM power_events WHERE replay_run_id = %s", (run,)
+            "SELECT event_id, site_id, sent_at, kind FROM power_events WHERE replay_run_id = %s",
+            (run,),
         )
-        return tuple(PowerEvent(*r) for r in rows)
+        return tuple(PowerEvent(n, site, at, PowerKind(kind)) for n, site, at, kind in rows)
 
     def reports(self, run: str) -> tuple[FieldReport, ...]:
         rows = self.reader.execute(

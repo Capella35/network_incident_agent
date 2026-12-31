@@ -31,6 +31,14 @@ change_lead_intervals: [1, 2] # a config push's change event comes this many int
 false_gasps_per_fault: 1      # M11: dying gasps from sites that did not fail (a mains flicker the
                               # battery rides through), so a gasp alone is never a label
 
+battery:                      # M15: sites that run on a battery first, and say so (SYNTHETIC
+                              # assumptions, fixed before measuring, never tuned)
+  seed: 20131300              # which sites have one: the same in every schedule
+  site_share: 0.7
+  intervals: [3, 24]          # on battery before the site goes down: 30 minutes to 4 hours
+  alarm_arrives: 0.9
+  false_alarms_per_fault: 1   # the mains returns before the battery is empty
+
 transport:                    # MODELED reroute effects (specs/milestones/milestone-10.md)
   hop_latency: 0.1            # a rerouted site's latency x (1 + this x extra hops)
   compound_share: 0.4         # link cuts that cut two links at once (a shared duct)

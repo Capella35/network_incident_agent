@@ -88,7 +88,7 @@ classification-report: env-check  ## Milestone 4 classification report: classifi
 final-eval: env-check  ## Milestone 6 final evaluation: every Definition of done bar on a split, one MLflow run in final-evaluation (ARGS="--split validation"; the test weeks only with --final-eval, from a clean commit, once)
 	$(LOAD_ENV) MLFLOW_DISABLE_AGENT_HINT=1 uv run python -m evaluation.final_eval $(ARGS)
 
-many-schedules: env-check  ## Milestone 14: baseline vs current correlator and classifier on 160 SYNTHETIC validation schedules, ranking and labels (logged to many-schedules); ARGS="--judgment" once, from a clean commit
+many-schedules: env-check  ## Milestone 15: baseline vs current correlator and classifier on 160 SYNTHETIC validation schedules, ranking and labels (logged to many-schedules); ARGS="--judgment" once, from a clean commit
 	$(LOAD_ENV) MLFLOW_DISABLE_AGENT_HINT=1 uv run python -m evaluation.many_schedules $(ARGS)
 
 agent-questions: env-check  ## Milestone 5 Step D: freeze the agent eval set (evals/cases/agent/validation.jsonl) from a replay run's stored incidents + SYNTHETIC ground truth; never overwrites; ARGS="--run <replay run>"

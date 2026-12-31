@@ -38,6 +38,7 @@ from common.db import dict_rows
 from common.domain import load_domain
 from common.domain.loader import FrozenModel, KpiSource, validation_reasons
 from common.domain.signatures import load_signatures
+from common.power import PowerKind
 from correlation import explain
 from producer import topology
 
@@ -417,7 +418,7 @@ def list_change_events(scope: Scope, p: ChangeParams) -> dict[str, Any]:
 
 _POWER = (
     "SELECT event_id, site_id, sent_at, description FROM power_events "
-    "WHERE replay_run_id = %s AND site_id = ANY(%s) AND sent_at BETWEEN %s AND %s "
+    "WHERE replay_run_id = %s AND site_id = ANY(%s) AND sent_at BETWEEN %s AND %s AND kind = %s "
     "ORDER BY sent_at, event_id, site_id"
 )
 
@@ -426,8 +427,8 @@ def list_power_events(scope: Scope, p: PowerParams) -> dict[str, Any]:
     """The SYNTHETIC dying gasps (milestone 11) of the nodes' sites, as `list_change_events`
     finds them, in the time range: a site sends one as its power fails (some are lost, some are
     false); a site whose uplinks are cut stays powered and sends none."""
-    rows = dict_rows(scope.conn, _POWER, (scope.run, _sites_of(scope, p), p.start, p.end))
-    return _capped(rows, scope.limits, "power_events")
+    asked = (scope.run, _sites_of(scope, p), p.start, p.end, PowerKind.DYING_GASP)
+    return _capped(dict_rows(scope.conn, _POWER, asked), scope.limits, "power_events")
 
 
 def _sites_of(scope: Scope, p: ChangeParams | PowerParams) -> list[str]:

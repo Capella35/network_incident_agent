@@ -7,6 +7,7 @@ import polars as pl
 
 from agent.service import EVAL_OPERATOR
 from common import telemetry
+from common.power import PowerKind
 from console import queries
 from correlation.rank import evidence_lookback
 from streaming import features
@@ -63,7 +64,8 @@ def test_power_events_read_the_incidents_sites_over_the_evidence_range() -> None
     assert queries.power_events(db, inc) == [{"event_id": "PWR-1"}]
     _, params = db.asked[-1]
     start, end = first - evidence_lookback(), first + queries.EVIDENCE_AFTER
-    assert params == ("r", start, end, ["CELL-1-1"])
+    # battery alarms (milestone 15) are not shown yet
+    assert params == ("r", start, end, ["CELL-1-1"], PowerKind.DYING_GASP)
 
 
 def test_the_latest_draft_leaves_agent_eval_runs_out() -> None:
