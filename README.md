@@ -213,7 +213,9 @@ Milestone 12 took the three bars Milestone 11 left unmet and planned one untried
 | Mislabels, smaller categories pooled ≤ 10% | 6/37 | **12/43 (27.9%)** | **no** |
 | Real incidents labeled `no_fault` ≤ 1 (new guard) | 0/43 | 0/39 | yes |
 
-**The latency rule came with a cost its criterion did not cover.** It was judged on delay, false incidents and memory, and passed all three. But the right root is ranked first less often on degraded faults (7/7 → 4/7), and wrong labels rose from 8/47 to 12/43 incidents, where the retrained classifier (v8) does no better than the signature baseline (11/43). One possible cause, not tested, is that earlier alarms open incidents on less evidence. The rule was kept as registered, with the regressions reported; a fix would need a new hold-out.
+**The latency rule came with a cost its criterion did not cover.** It was judged on delay, false incidents and memory, and passed all three. But the right root is ranked first less often on degraded faults (7/7 → 4/7), and wrong labels rose from 8/47 to 12/43 incidents, where the retrained classifier (v8) does no better than the signature baseline (11/43). The rule was kept as registered, with the regressions reported; a fix would need a new hold-out.
+
+**Diagnosed afterwards on 160 fresh SYNTHETIC validation schedules:** the regression is real but small, and the hold-out overstated it. Root #1 on degraded faults went from 78.7% to 76.1% and mislabels from 22.7% to 24.7%. Earlier alarms are not the cause: a config push alone in its incident is ranked better than before (94.5% → 96.4%). The cost comes from pushes that share an incident with another fault, whose root is almost never ranked first (2/202). The larger sample also puts root #1 under the 85% bar with `detector` v1 already, on degraded (78.7%) and isolated (80.3%) faults: about 7 degraded incidents on one hold-out are too few to judge that bar. Details: `evals/results-log.md`.
 
 **Milestone 12 is done with three bars not met:** congestion delay, pooled mislabels, and root #1 on degraded faults. Runs: `9dc1cc3f` and `89a364d3` (baseline `0fb80c63` / `5bd291da`).
 
@@ -285,7 +287,7 @@ specs/  evals/  docs/   # specs and milestone plans; eval cases and results; com
 - **Validation numbers are optimistic:** detectors, correlator settings and the classifier were all tuned on those weeks. Only the test numbers are unbiased, and they are measured on one 17-day window.
 - **Congestion is mostly missed** (3/13 on test; 0/10 on the last hold-out, after three methods, none of which caught it within the false-incident cap), and **false incidents exceed the budget on the holiday weeks** (1.59/day).
 - **The classifier never labels "no fault"** as tuned, so every false incident is mislabeled; on real faults it beats the signature baseline on test, but not overall on Milestone 12's hold-out (12/43 against 11/43 mislabels).
-- **Earlier config-push alarms cost ranking and labels** (Milestone 12): on degraded faults the right root came first in 4/7 incidents, down from 7/7.
+- **An incident that holds a config push and another fault points at the wrong root** (Milestone 12): the push's root came first in 2 of 202 such incidents over 160 validation schedules. `detector` v2 catches more pushes, so it has more of them.
 - **The meshed topology (Milestones 10-12) is measured on validation weeks only;** its own test numbers would need a fresh test window. The dying-gasp rates are assumptions from domain knowledge, not measured from any network.
 - **A site whose outage began before the evidence window is judged silent** (no dying gasp seen), so its uplinks rank first. Left as it was: fixing it changes ranking after the hold-out judgment, so a fix would need a fresh schedule and its own judgment.
 - **Small scale:** 144 grid squares, one aggregation layer, 73 test faults, and 6 test incidents for the agent (25 questions). The confidence intervals are wide.
