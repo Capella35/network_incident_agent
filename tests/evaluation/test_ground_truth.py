@@ -5,9 +5,13 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from common import splits
 from evaluation import ground_truth
-from producer import injector
+from producer import injector, topology
+from tests.factories import SOURCES
+from tests.producer.conftest import flat_loads, small_index
 
 VAL = splits.Split.VALIDATION
 
@@ -30,3 +34,17 @@ def test_the_holdout_is_read_inside_its_block_and_the_tuning_schedule_still_name
         assert ground_truth.schedule_name() == "holdout"
     assert ground_truth.fingerprint(tmp_path, VAL) == "tuning-fp"
     assert ground_truth.schedule_name() == "tuning"
+
+
+def test_a_schedule_built_in_memory_equals_the_one_read_from_its_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    index, loads, cfg = small_index(), flat_loads(), injector.load_config()
+    monkeypatch.setattr(topology, "load_index", lambda _processed: index)
+    monkeypatch.setattr(injector, "split_loads", lambda *_args, **_kwargs: loads)
+    faults = injector.schedule(VAL, index, cfg, loads=loads)
+    injector.write_ground_truth(faults, VAL, cfg, tmp_path / "processed", sources=SOURCES)
+    assert ground_truth.built(tmp_path, VAL) == ground_truth.read(tmp_path, VAL)
+    with injector.validation_seed(900001):
+        other = ground_truth.built(tmp_path, VAL)
+    assert other.fingerprint != injector.fingerprint(faults)

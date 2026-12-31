@@ -42,6 +42,21 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5 (seed 20131212) | **M12 Step 6 judgment**, code f702be1 (T: latency rule member) | `detector` v2 + `correlation/8-4f645de4`, report run **9dc1cc3f** | isolated 33/34; 41/52 (78.8%); no-impact 6/6 | from full effect: **config_push 0 (baseline 12; T kept)**, congestion not reached, others 0 | 0.29 (4 in 14 days) | 2013-12-02 → 12-15 (14) | isolated 21/24 (87.5%); **degraded 4/7 (57.1%; baseline 7/7)**; compound 3/4 | – |
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5; training 55ff746e; tuned on f76096d0 | **M12 Step 6 judgment** classification report | `classifier` v8, run **89a364d3** | – | – | – | 2013-12-02 → 12-15 (14) | – | **27.9% (12/43; baseline 8/47)**; signature baseline 11/43; pool 12/43 (not met); real as `no_fault` 0/39 |
 
+## Milestone 13 Step 1: the many-schedule baseline (160 development schedules, 2026-12-30)
+
+**`make many-schedules`, MLflow run f000aa3f (`many-schedules`, role `development`), uncommitted Step 1 code on a89bf44.** Seeds 900001-900160, SYNTHETIC faults, 14 validation days, `detector` v2. Both arms were `correlation/8-4f645de4` + `classifier` v8, so every change is 0 as it must be; this run is the baseline and a check of the method. Rates are optimistic (the models were tuned on these days).
+
+| | Shared faults (1,802) | Single faults (4,893) |
+|---|---|---|
+| Root #1 (main incident) | 502 (27.9%) | 4,384 (89.6%) |
+| Matched by 2 or more incidents | 279 (15.5%) | 920 (18.8%) |
+| Main incident labeled right | 812 (45.1%) | 4,365 (89.2%) |
+
+False incidents: 760 in 2,240 days (0.34 a day). Shared faults' root #1 by type: config_push 4/396, congestion 0/28, site_power 23/366, cell_outage 54/417, link_cut 218/353, backhaul 203/242.
+
+- **Checked against the Milestone 12 diagnosis:** its saved incidents, graded by the new module, give the same totals.
+- **Tie rule changed first (the user, before any judgment):** about 11% of single faults have two equally large incidents. The lower incident ID decided; now the one opened first does. IDs are hashes, so another run name alone had moved shared root #1 from 487 to 494 on the same incidents (run 3778741e, the old rule: 494, 4,385 and 4,374 labels).
+
 ## Milestone 12 regression, diagnosed (160 fresh validation schedules, 2026-12-30)
 
 **Measure only: no code, model or bar changed, and the hold-out was not read again.** `detector` v1 and v2 on the same telemetry, `correlation/8-4f645de4`, over 160 fresh SYNTHETIC fault schedules on the 14 validation days (seeds 900001-900160, used for diagnosis only). A one-off script, not in the repo and not logged to MLflow; it first reproduced the recorded tuning-schedule numbers. Intervals: 95% bootstrap over schedules.

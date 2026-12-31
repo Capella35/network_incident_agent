@@ -4,7 +4,8 @@
 `data/processed/ground_truth/<split>-<seed>.parquet` with a `.meta.json` sidecar holding its
 fingerprint. Detectors, the correlator, the classifier, and the agent never see it; they get
 scores from `evaluation.metrics` as numbers. Inside `injector.holdout()` the validation weeks
-read the hold-out schedule (milestones 11 and 12, each its own).
+read the hold-out schedule (milestones 11 and 12, each its own). A schedule that has no file
+(`injector.validation_seed`, milestone 13) is built in memory (`built`).
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ import polars as pl
 
 from common import splits
 from correlation.rank import Candidate
-from producer import injector
+from producer import injector, topology
 
 SCHEDULE_TAG = "validation_schedule"  # MLflow: which validation schedule a report read
 
@@ -135,3 +136,30 @@ def read(data_dir: Path, split: splits.Split) -> GroundTruth:
         for r in frame.sort("onset", "fault_id").iter_rows(named=True)
     )
     return GroundTruth(faults, meta["fingerprint"])
+
+
+def built(data_dir: Path, split: splits.Split) -> GroundTruth:
+    """The split's schedule built from the current injector config, no file read or written:
+    equal to `read` for a schedule that has a file. Never the test split (Rule 7)."""
+    cfg = injector.load_config()
+    index = topology.load_index(data_dir / "processed")
+    loads = injector.split_loads(data_dir, split, index, cfg, final_eval=False)
+    whole = injector.schedule(split, index, cfg, loads=loads)
+    faults = (
+        Fault(
+            f.fault_id,
+            f.fault_type,
+            f.cells,
+            f.onset,
+            f.end,
+            f.root_node,
+            f.root_level,
+            f.impact,
+            f.second_root,
+            f.ramp,
+        )
+        for f in whole
+    )
+    return GroundTruth(
+        tuple(sorted(faults, key=lambda f: (f.onset, f.fault_id))), injector.fingerprint(whole)
+    )

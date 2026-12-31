@@ -1,4 +1,4 @@
-.PHONY: help setup lint format typecheck test check data topology calibrate calibrate-transport baseline features candidates member evaluate validation-report correlation-report labels classify classification-report final-eval agent-questions agent-eval demo tune-correlation train union diagnose separation promote rollback inject clean clean-stack clean-plan \
+.PHONY: help setup lint format typecheck test check data topology calibrate calibrate-transport baseline features candidates member evaluate validation-report correlation-report labels classify classification-report final-eval many-schedules agent-questions agent-eval demo tune-correlation train union diagnose separation promote rollback inject clean clean-stack clean-plan \
 	env-check up down ps logs spark-smoke detect detect-stop correlate correlate-stop correlate-check console console-stop console-user k8s-up k8s-down k8s-status corrections detect-check detect-reset db-migrate db-topology replay sink replay-check dashboards \
 	test-integration
 
@@ -87,6 +87,9 @@ classification-report: env-check  ## Milestone 4 classification report: classifi
 
 final-eval: env-check  ## Milestone 6 final evaluation: every Definition of done bar on a split, one MLflow run in final-evaluation (ARGS="--split validation"; the test weeks only with --final-eval, from a clean commit, once)
 	$(LOAD_ENV) MLFLOW_DISABLE_AGENT_HINT=1 uv run python -m evaluation.final_eval $(ARGS)
+
+many-schedules: env-check  ## Milestone 13: baseline vs current correlator and classifier on 160 SYNTHETIC validation schedules, per fault (logged to many-schedules); ARGS="--judgment" once, from a clean commit
+	$(LOAD_ENV) MLFLOW_DISABLE_AGENT_HINT=1 uv run python -m evaluation.many_schedules $(ARGS)
 
 agent-questions: env-check  ## Milestone 5 Step D: freeze the agent eval set (evals/cases/agent/validation.jsonl) from a replay run's stored incidents + SYNTHETIC ground truth; never overwrites; ARGS="--run <replay run>"
 	$(LOAD_ENV) uv run python -m evaluation.agent_questions $(ARGS)
