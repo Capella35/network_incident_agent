@@ -115,6 +115,22 @@ The bars were fixed before the build. The test weeks (2013-12-16 → 2014-01-01,
 - **Three bars are still not met**, and all three are older than this milestone. Congestion is never detected: to a traffic detector, a load spike looks like busy-hour traffic. Config pushes are caught about 5 intervals after full effect, because they ramp up slowly. And every false incident is still labeled as some fault, because the "no fault" rule was switched off in the Milestone 4 tuning. The customer accepted closing the milestone with these reported as they stand.
 - **Fixes that do not pass are removed,** not kept switched off: the fallback's code and database column are gone.
 
+### Second try at the missed bars (Milestone 12; validation only)
+
+**How it was judged.** One untried method per missed bar, each checked for feasibility before it was built, then judged on a second, new hold-out schedule of SYNTHETIC faults, read only for the baseline and the judgment.
+
+| Missed bar | What happened | Verdict |
+|---|---|---|
+| **Config pushes caught late** | The check showed the detector already received a clear latency signal and alarmed on it late, so a direct **latency rule** was added beside it instead of a new feature. Delay from full effect 12 → **0** intervals, 4/8 → **8/8** caught, false incidents unchanged at 0.29 a day | kept |
+| **Congestion never caught** | Comparing a cell's load with nearby sites found 4 of 8, at 3.43 false incidents a day (cap 1.0) in an offline trial on the tuning schedule | not built; a known limit after three methods |
+| **False incidents labeled as a fault** | The training weeks hold 3 false incidents; 20 were needed to learn from | not built |
+
+**Reading them for an operator:**
+- **Config-push alarms come about two hours sooner**, with no extra false incidents.
+- **Some of those incidents point the wrong way.** On degraded faults the right root was ranked first in 4 of 7 incidents, down from 7 of 7 (bar 85%, no longer met), and wrong labels rose from 8/47 to 12/43. An engineer should treat the root and cause of an early incident as a first guess. Whether opening earlier is the cause has not been tested.
+- **What the criteria missed.** The keep rule for this fix covered delay, false incidents and memory, not ranking or labels. It was applied as written, and the side effects are reported beside it. The next plan should register every downstream bar for a detector change.
+- **Three bars are not met:** congestion delay, pooled mislabels, and root ranking on degraded faults.
+
 ## 6. Limits
 
 - **Circularity:** the project injects the faults it detects. Time splits, a separate test seed, new fault locations and unseen report templates limit this, but real faults will be messier.
@@ -128,7 +144,7 @@ The bars were fixed before the build. The test weeks (2013-12-16 → 2014-01-01,
 ## 7. Next steps (as proposed to the customer)
 
 1. **Pilot on real alarms, read-only.** Point the replay at a historical alarm export and the assistant's tools at the operator's inventory and ticket APIs; measure root-node accuracy against tickets the NOC already resolved.
-2. **Congestion:** add a load-against-capacity signal and a congestion-specific detector, tuned on a fresh validation window.
+2. **Congestion:** three load-based methods were tried and none caught it within the false-incident cap, so it needs another kind of signal (real RAN counters such as resource-block use), not another threshold.
 3. **False alarms:** train on a window that includes holidays and special events, and reintroduce a "no fault" decision tuned against real dismissals; the console already records each human correction as labeled data for a reviewed retrain.
 4. **Retune with new numbers.** Any change needs a new validation round and a new held-out test window: these test weeks are spent.
 5. **Hardening for production:** move the local Kubernetes setup to a production cluster (several nodes, managed Postgres and Kafka, an ingress with TLS in front of the console), add single sign-on for the console, and use a managed model registry.

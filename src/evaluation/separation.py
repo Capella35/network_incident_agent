@@ -60,6 +60,8 @@ SURPRISE = "load_surprise"
 SHIFTED = "@"  # control window id: <fault_id>@<shift in days>
 
 Window = Callable[[ground_truth.Fault], tuple[datetime, datetime]]  # [start, end) of a fault
+# (features, telemetry rows with history, feature config, data dir) -> features + the signals
+Prepare = Callable[[pl.DataFrame, pl.DataFrame, features.Config, Path], pl.DataFrame]
 
 
 def signals(cfg: features.Config) -> list[str]:
@@ -165,7 +167,7 @@ def with_neighbors(
 def before_full_effect(f: ground_truth.Fault) -> tuple[datetime, datetime]:
     """From onset up to, not including, the interval the ramp reaches its whole effect: empty
     for an immediate fault (ramp 1)."""
-    return f.onset, f.onset + (f.ramp - 1) * metrics.INTERVAL
+    return f.onset, f.onset + f.ramp_up * metrics.INTERVAL
 
 
 def _windows(
@@ -270,27 +272,38 @@ class Check:
     normal: str  # what the report calls them
     window: Window  # where a fault's peak is looked for
     looked_at: str  # what the report calls it
+    prepare: Prepare  # adds the signals the features lack
 
 
+_BUSY = Check(
+    split=splits.Split.VALIDATION,
+    signals=signals,
+    hours=BUSY_HOURS,
+    normal="normal busy",
+    window=metrics.widened,
+    looked_at="match window",
+    prepare=lambda frame, rows, cfg, _dir: frame.join(
+        with_load_surprise(rows, cfg), on=["cell_id", "interval_start"], how="left"
+    ),
+)
 CHECKS = {
-    "busy": Check(
-        splits.Split.VALIDATION, signals, BUSY_HOURS, "normal busy", metrics.widened, "match window"
-    ),
+    "busy": _BUSY,
     "trend": Check(
-        splits.Split.TRAIN,
-        lambda cfg: changes(cfg) + [f"{k.name}_bad" for k in features.feature_kpis(cfg)],
-        (0, 23),
-        "normal",
-        before_full_effect,
-        "onset to before full effect",
+        split=splits.Split.TRAIN,
+        signals=lambda cfg: changes(cfg) + [f"{k.name}_bad" for k in features.feature_kpis(cfg)],
+        hours=(0, 23),
+        normal="normal",
+        window=before_full_effect,
+        looked_at="onset to before full effect",
+        prepare=lambda frame, _rows, cfg, _dir: with_changes(frame, cfg),
     ),
-    "neighbors": Check(
-        splits.Split.TRAIN,
-        lambda cfg: neighbor_signals(cfg) + _load_signals(cfg),
-        BUSY_HOURS,
-        "normal busy",
-        metrics.widened,
-        "match window",
+    "neighbors": dataclasses.replace(
+        _BUSY,
+        split=splits.Split.TRAIN,
+        signals=lambda cfg: neighbor_signals(cfg) + _load_signals(cfg),
+        prepare=lambda frame, _rows, cfg, data_dir: with_neighbors(
+            frame, cfg, topology.load_index(data_dir / "processed")
+        ),
     ),
 }
 
@@ -349,14 +362,8 @@ def measure(data_dir: Path, fault_type: str, names: Sequence[str], check: Check)
     days = sorted(data_prep.require_processed_days(data_dir, check.split))
     loaded = offline.telemetry_with_history(data_dir, days, inject=True)
     frame = offline.features_of(loaded.rows, days, ref)
-    if SURPRISE in names:
-        surprise = with_load_surprise(loaded.rows, cfg)
-        frame = frame.join(surprise, on=["cell_id", "interval_start"], how="left")
+    frame = check.prepare(frame, loaded.rows, cfg, data_dir)
     del loaded  # raw telemetry with history: the largest frame, not needed below
-    if set(changes(cfg)) & set(names):
-        frame = with_changes(frame, cfg)
-    if set(neighbor_signals(cfg)) & set(names):
-        frame = with_neighbors(frame, cfg, topology.load_index(data_dir / "processed"))
     frame = frame.select(*features.KEYS, *names)
     process.check_budget("separation", detectors.load_config().memory_budget_mib)
     faults = ground_truth.read(data_dir, check.split).faults

@@ -301,8 +301,9 @@ def test_a_rule_member_joins_the_champion_as_one_union_package(
     assert [(d.name, t) for d, t in union.members] == [("zscore", 1e9), ("latency", 10.0)]
     assert promote.champion(MlflowClient()).tags["study"] == member.info.run_id  # type: ignore[union-attr]
     logged_member(12.0)  # a newer fit does not nest inside the union
-    with pytest.raises(ValueError, match="already has a latency member"):
-        promote.promote(Path(), "latency")
+    for name in ("latency", "congestion"):  # nor does another member
+        with pytest.raises(ValueError, match="already has a latency member"):
+            promote.promote(Path(), name)
 
 
 def test_an_incumbent_scored_on_other_validation_data_is_rescored(

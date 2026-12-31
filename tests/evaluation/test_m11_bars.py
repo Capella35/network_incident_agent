@@ -19,11 +19,11 @@ def _seen(f_id: str, f_type: str, time: int, *, detected: bool = True) -> FaultO
 
 
 def test_full_effect_moves_a_ramped_fault_s_clock_and_no_other() -> None:
-    assert m11_bars.from_full_effect(_seen("P", "config_push", 5), 4).time == 2
-    assert m11_bars.from_full_effect(_seen("P", "config_push", 1), 4).time == 0  # in the ramp
+    assert m11_bars.from_full_effect(_seen("P", "config_push", 5), 3).time == 2
+    assert m11_bars.from_full_effect(_seen("P", "config_push", 1), 3).time == 0  # in the ramp
     missed = _seen("P", "config_push", 19, detected=False)
-    assert m11_bars.from_full_effect(missed, 4).time == 16  # the censoring time moves too
-    assert m11_bars.from_full_effect(_seen("O", "cell_outage", 3), 1).time == 3
+    assert m11_bars.from_full_effect(missed, 3).time == 16  # the censoring time moves too
+    assert m11_bars.from_full_effect(_seen("O", "cell_outage", 3), 0).time == 3
 
 
 def test_delay_per_type_counts_impact_faults_only_with_onset_beside() -> None:
