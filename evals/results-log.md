@@ -42,6 +42,41 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5 (seed 20131212) | **M12 Step 6 judgment**, code f702be1 (T: latency rule member) | `detector` v2 + `correlation/8-4f645de4`, report run **9dc1cc3f** | isolated 33/34; 41/52 (78.8%); no-impact 6/6 | from full effect: **config_push 0 (baseline 12; T kept)**, congestion not reached, others 0 | 0.29 (4 in 14 days) | 2013-12-02 → 12-15 (14) | isolated 21/24 (87.5%); **degraded 4/7 (57.1%; baseline 7/7)**; compound 3/4 | – |
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5; training 55ff746e; tuned on f76096d0 | **M12 Step 6 judgment** classification report | `classifier` v8, run **89a364d3** | – | – | – | 2013-12-02 → 12-15 (14) | – | **27.9% (12/43; baseline 8/47)**; signature baseline 11/43; pool 12/43 (not met); real as `no_fault` 0/39 |
 
+## Milestone 13 Step 4: which classifier labels the split incidents (160 development schedules, 2026-12-30)
+
+**Development set, not the judgment.** 160 SYNTHETIC validation schedules (seeds 900001-900160), `detector` v2, `correlation/9-5784e128`: 8,523 incidents after splitting, the same rows for every classifier. **Refit:** what `make classify` would fit on the 113 real split incidents of the training weeks (schedule 55ff746e; same seed, search and tuning schedule f76096d0), not registered. Mislabels per incident; paired 95% intervals over schedules.
+
+| True category | Incidents | v7 | v8 (champion) | Refit | Signature baseline |
+|---|---:|---:|---:|---:|---:|
+| **All** | 8,523 | **1,854 (21.8%)** | 1,964 (23.0%) | 1,904 (22.3%) | 2,458 (28.8%) |
+| backhaul | 1,358 | 15.3% | 13.6% | 14.8% | 19.7% |
+| cell_outage | 1,612 | 1.2% | 0.7% | 1.4% | 25.2% |
+| config_push | 1,281 | 4.1% | 1.9% | 4.4% | 29.5% |
+| congestion | 19 | 100% | 100% | 100% | 15.8% |
+| link_cut | 1,803 | 13.9% | 23.6% | 18.0% | 28.6% |
+| site_power | 1,626 | 29.6% | 29.2% | 28.0% | 43.2% |
+| no_fault | 824 | 100% | 100% | 100% | 22.6% |
+
+Difference in all mislabels, points: v7 - v8 **-1.3 [-1.8, -0.9]**; refit - v8 -0.7 [-1.2, -0.3]; refit - v7 +0.6 [+0.1, +1.1]. v7 leads through link cuts alone; v8 is better than v7 or equal in every other category.
+
+Per fault, against the Step 5 baseline (v8, no split): single faults labeled right v7 90.9% (+1.7 [+1.2, +2.2]), v8 89.4% (+0.1 [+0.0, +0.3]), refit 90.1% (+0.9 [+0.5, +1.4]); shared faults (no bar) v7 75.7%, v8 76.1%, refit 73.6%. The keep rule is met with each of them.
+
+On the gate's one tuning schedule (f76096d0, 49 incidents) the order is the other way round: v7 11, v8 9, refit 9, signature baseline 15.
+
+**Decision (the project owner, 2026-12-30): `classifier` v7 is champion again**, by the rule fixed before measuring (fewest mislabels on the development schedules), although the gate's 49 incidents favor v8. The refit is dropped. v7 was re-scored on the current detector and correlator (classification report run ec3d82e5: 11/49); its first gate's record is kept in the `first_gate.*` version tags. Chosen among three on these schedules, so its margin is slightly optimistic.
+
+**The development set with the code and models as they stand** (`make many-schedules`, run 967eb0cc; split from Step 3, v7 as champion; baseline: no split, v8):
+
+| Bar | Required | Measured | Met |
+|---|---|---|---|
+| Shared faults, root #1 | >= 60% | 27.8% -> 70.2% (+42.4 points [+39.4, +45.3]) | yes |
+| Single faults, root #1 | falls <= 1 point | 89.6% -> 89.8% (+0.2 [+0.1, +0.3]) | yes |
+| Single faults matched by 2+ incidents | rises <= 1 point | 18.8% -> 19.5% (+0.7 [+0.4, +0.9]) | yes |
+| Single faults, main incident labeled right | falls <= 1 point | 89.2% -> 90.9% (+1.7 [+1.2, +2.2]) | yes |
+| False incidents per day | <= 1.0 | 0.34 -> 0.37 [0.36, 0.38] | yes |
+
+Shared faults labeled right (no bar): 45.1% -> 75.7%. The split rule was chosen among 12 variants on 50 of these schedules, and v7 on all of them: optimistic. The judgment schedules are untouched.
+
 ## Milestone 13 Step 2: is splitting worth building? Yes (160 development schedules, 2026-12-30)
 
 **Measure only: no code in the repo changed, the judgment schedules not generated.** A one-off script (not in the repo, not logged to MLflow) on top of `evaluation.many_schedules` at 008c5ad: seeds 900001-900160, SYNTHETIC faults, `detector` v2, `correlation/8-4f645de4`, `classifier` v8. Definitions fixed before the results: the **perfect split** gives each alarm of a multi-fault incident to the fault whose cells and window hold it (the ground truth), strays to the largest part; the **leftover rule** takes out the cells of the best root a signature matches, and the rest leaves only if it matches a signature of its own; a **wrong cut** is an incident of exactly one impact fault split in two or more.
