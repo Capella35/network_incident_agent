@@ -27,3 +27,8 @@ split: true
 # traffic overloads its neighbors). false = Milestone 13's split: the baseline of
 # `make many-schedules`.
 keep_overload: true
+# Milestone 15: a site's SYNTHETIC "running on battery" alarm at most this many intervals before it
+# lost service says its power failed, as a dying gasp does. 24 (4 hours) is how long a site battery
+# may last: a domain assumption, not tuned. 0 = battery alarms are not read: the baseline of
+# `make many-schedules`.
+battery_lookback: 24

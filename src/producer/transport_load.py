@@ -59,19 +59,24 @@ class Loads:
     capacity: Mapping[str, float]
     onset: float  # utilisation above which an element slows its traffic
     max_utilisation: float
-    cells: Mapping[str, Mapping[datetime, float]]
+    cells: pl.DataFrame  # `interval_start`, then one column per cell
 
 
 def _cell_utilisation(
     frame: pl.DataFrame, index: topology.Index, load_kpi: str, capacity: Mapping[str, float]
-) -> dict[str, dict[datetime, float]]:
-    """`Loads.cells` from processed traffic (0 in a data gap, which carries no traffic)."""
-    cells = index.cells_by_square()
-    out: dict[str, dict[datetime, float]] = defaultdict(dict)
-    rows = telemetry.add_real_kpis(frame).select("square_id", "interval_start", load_kpi)
-    for square, at, load in rows.iter_rows():
-        out[cells[square]][at] = load / capacity[cells[square]]
-    return dict(out)
+) -> pl.DataFrame:
+    """`Loads.cells` from processed traffic (0 in a data gap, which carries no traffic). A table,
+    not a mapping per interval: labeling the training weeks has little memory to spare (R1)."""
+    cell = pl.col("square_id").replace_strict(index.cells_by_square(), return_dtype=pl.String)
+    return (
+        telemetry.add_real_kpis(frame)
+        .select("interval_start", cell.alias("cell_id"), pl.col(load_kpi).alias("load"))
+        .with_columns(
+            pl.col("load") / pl.col("cell_id").replace_strict(capacity, return_dtype=pl.Float64)
+        )
+        .pivot(on="cell_id", index="interval_start", values="load")
+        .sort("interval_start")
+    )
 
 
 def site_loads(frame: pl.DataFrame, index: topology.Index, load_kpi: str) -> pl.DataFrame:

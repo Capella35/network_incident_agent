@@ -29,6 +29,7 @@ SETTINGS = Settings.model_validate(
         "weights": {"signature": 1, "coverage": 1, "purity": 1},
         "split": True,
         "keep_overload": True,
+        "battery_lookback": 24,
     }
 )
 

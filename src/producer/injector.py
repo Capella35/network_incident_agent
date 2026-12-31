@@ -49,7 +49,7 @@ import math
 import random
 import sys
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
@@ -428,7 +428,7 @@ def _transport_effect(
 
 def _overload_starts(
     slots: Sequence[datetime],
-    normal: Sequence[Mapping[datetime, float]],
+    normal: Sequence[Sequence[float]],
     overload: OverloadParams,
     *,
     limits: tuple[float, float],
@@ -436,12 +436,12 @@ def _overload_starts(
     peak: float,
 ) -> list[tuple[datetime, float]]:
     """The onsets on one day (`slots`) from which `duration` intervals of demand peaking at `peak`
-    are an overload of the root's cells (`normal`: their no-fault utilisation), each with the
-    traffic factor it takes; only factors within `limits`."""
+    are an overload of the root's cells (`normal`: their no-fault utilisation at `slots`), each with
+    the traffic factor it takes; only factors within `limits`."""
     low, high = limits
     found = []
     for i in range(len(slots) - duration + 1):
-        usual = [[cell[t] for t in slots[i : i + duration]] for cell in normal]
+        usual = [cell[i : i + duration] for cell in normal]
         busiest = max(max(cell) for cell in usual)
         if not low * busiest <= peak <= high * busiest:
             continue
@@ -478,9 +478,10 @@ def _draw(
         root = rng.choice(_roots(index, level))
     duration = rng.randint(*params.duration)
     if params.overload:
+        day = loads.cells.filter(pl.col("interval_start").is_between(slots[0], slots[-1]))
         starts = _overload_starts(
             slots,
-            [loads.cells[c] for c in index.cells_under(root)],
+            [day[c].to_list() for c in index.cells_under(root)],
             params.overload,
             limits=params.traffic_factor,
             duration=duration,

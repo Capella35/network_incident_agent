@@ -42,6 +42,27 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5 (seed 20131212) | **M12 Step 6 judgment**, code f702be1 (T: latency rule member) | `detector` v2 + `correlation/8-4f645de4`, report run **9dc1cc3f** | isolated 33/34; 41/52 (78.8%); no-impact 6/6 | from full effect: **config_push 0 (baseline 12; T kept)**, congestion not reached, others 0 | 0.29 (4 in 14 days) | 2013-12-02 → 12-15 (14) | isolated 21/24 (87.5%); **degraded 4/7 (57.1%; baseline 7/7)**; compound 3/4 | – |
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5; training 55ff746e; tuned on f76096d0 | **M12 Step 6 judgment** classification report | `classifier` v8, run **89a364d3** | – | – | – | 2013-12-02 → 12-15 (14) | – | **27.9% (12/43; baseline 8/47)**; signature baseline 11/43; pool 12/43 (not met); real as `no_fault` 0/39 |
 
+## Milestone 15 Step 4: battery alarms used by the correlator only; keep rule not met (development schedules, 2026-12-31)
+
+160 SYNTHETIC development schedules (seeds 900001-900160), **the new faults (Milestone 15 Steps 2 and 3)**, `detector` v2. Baseline: `correlation/11-03e46142` (`battery_lookback` 0) + `classifier` v7. **Keep rule: site-power wrong labels fall by at least 5 points and every guard rises or falls by at most 1 point, each with its whole 95% interval.**
+
+| Candidate | site_power wrong (baseline 26.8%) | link_cut wrong (baseline 13.7%) | backhaul wrong (baseline 10.0%) | All wrong (baseline 20.1%) | Keep rule |
+|---|---:|---:|---:|---:|---|
+| **Kept: tie-break only, v7** (`correlation/11-0f18ba89`, run **58ff4ed1**) | 25.2% (-1.6 [-2.2, -1.0]) | 14.2% (+0.5 [+0.2, +1.0]) | 10.0% (0) | 19.9% | **not met** (every guard holds) |
+| + refit with a `battery_seen` feature (102 training incidents, never registered) | 16.1% (-10.7 [-12.6, -8.8]) | 18.1% (+4.4 [+3.3, +5.5]) | 11.1% (+1.1 [-0.7, +2.9]) | 19.2% | not met; config_push +0.3 [-0.5, +1.1] too |
+| + v7, any site's battery alarm read as a gasp | 15.0% (-11.8 [-13.5, -10.1]) | 15.4% (+1.7 [+1.1, +2.3]) | 11.4% (+1.4 [+0.7, +2.1]) | 18.6% | not met; cell_outage +0.7 [+0.3, +1.1] too |
+| + v7, the root site's battery alarm read as a gasp (run bb17c608) | 15.7% (-11.1 [-12.7, -9.5]) | 14.7% (+1.0 [+0.6, +1.6]) | 10.0% (0) | 18.2% | not met (link_cut only) |
+
+A fifth, a refit without the battery feature, was read on 40 schedules only: link_cut 18.1% wrong against v7's 13.6%, so the refit, not the alarm, does most of that damage. The second and third candidates were measured by one-off scripts.
+
+Kept version, root #1: single faults 90.9% -> 92.9% (+2.0 [+1.6, +2.5]), shared 70.5% -> 72.4% (+1.9 [+1.3, +2.5]). **Several versions were tried on these schedules and nothing was confirmed on unseen ones.**
+
+**Can the wrong labels be told apart?** Of the root-site rule's new site_power labels, 180 were right and 24 wrong. Alarm lead time and v7's confidence do not separate them. Field report wording does in part (a link-cut phrase in 8 of the 24, 1 of the 180), but those are the validation split's own templates, so no rule uses it.
+
+**Champions on the new stored schedule** (566156e5, 59 incidents; one schedule, small counts): `classifier` v7 mislabels 14/59 (23.7%), the signature baseline 20/59, the unregistered refit 12/59; correlation report d0ff7975: isolated root #1 25/29, 0.36 false incidents a day, congestion detected 0/7. `make classification-report` and `make validation-report` refuse the champions there: they were fitted or promoted on the earlier schedules, and their tags say so.
+
+**Streaming = offline:** correlate-check MATCH on 2013-12-02 (6 = 6) and 2013-12-06 (21 = 21). The rule changes no incident of the stored schedule, so the streaming `Correlator` was also run in process on seeds 900001-900024: 1,295 = 1,295 incidents, 0 differences, 44 rankings changed by the rule.
+
 ## Milestone 15 Step 3: battery alarms sent, and the baseline in the new world (development schedules, 2026-12-31)
 
 `make many-schedules`, run **41c9e7fd**, 160 SYNTHETIC development schedules (seeds 900001-900160) with **the new congestion faults and battery alarms (Milestone 15 Steps 2 and 3)**, `detector` v2, `correlation/10-c13e7ba8`, `classifier` v7. The alarms are sent but nothing reads them yet, so both arms are the same: this is the baseline Step 4 is measured against.

@@ -224,12 +224,18 @@ def _power(conn: Any, inc: dict[str, Any]) -> None:
     st.subheader("Power events (SYNTHETIC)")
     rows = queries.power_events(conn, inc)
     if not rows:
-        st.write("No dying gasp from this incident's sites over the evidence range.")
+        st.write("No power message from this incident's sites over the evidence range.")
         return
     st.caption(
         "A dying gasp is a site's last message as its power fails; a site whose uplinks are cut "
-        "stays powered and sends none. Some gasps are lost, some are false."
+        "stays powered and sends none. A site with a battery says it is running on it, up to "
+        "hours before it goes down. Some messages are lost, some are false."
     )
+    if sites := queries.battery_only_sites(rows, inc):
+        st.warning(
+            f"Battery alarm before the outage, no dying gasp ({', '.join(sites)}): check for a "
+            "power loss. The fault label does not use battery alarms."
+        )
     st.dataframe(rows, hide_index=True)
 
 

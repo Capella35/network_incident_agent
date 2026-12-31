@@ -30,7 +30,7 @@ A compact, auto-generated summary of `entities.yaml`, `kpis.yaml`, and `faults.y
 | `get_incident(incident_id)` | Incident record |
 | `check_signature(fault_types, incident_id)` | For each listed fault type, in one call (2026-12-29; it was one type per call, and on the mesh the checks used up the tool-call cap): its signature on each root candidate, true/false, measured value vs. threshold |
 | `list_change_events(node_ids, time_range)` | ChangeEvents |
-| `list_power_events(node_ids, time_range)` | Milestone 11: the SYNTHETIC dying gasps (PowerEvents) of the nodes' sites; some lost, some false |
+| `list_power_events(node_ids, time_range)` | Milestone 11: the SYNTHETIC power messages (PowerEvents) of the nodes' sites, with their kind: dying gasps and, since Milestone 15, battery alarms; some lost, some false |
 | `transport_paths(incident_id, site_id)` | Milestone 10: a site's uplinks, main and backup routes on the SYNTHETIC mesh, and its state (cut off, rerouted, unaffected) and route while the incident's top root candidate is down, PREDICTED from the topology only |
 | `describe_kpi(name)`, `describe_fault_type(name)` | Catalog entries |
 | `similar_past_incidents(incident_id)` | Past incidents with the same root level and fault type |

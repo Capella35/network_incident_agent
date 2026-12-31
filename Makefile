@@ -80,7 +80,8 @@ labels: env-check  ## Milestone 4 Step 3: a split's labeled incidents (champion 
 	$(LOAD_ENV) MLFLOW_DISABLE_AGENT_HINT=1 uv run python -m evaluation.labels $(ARGS)
 
 classify: env-check  ## Milestone 4 Step 4: tune the fault classifier on validation weeks (Optuna), score the signature-only baseline, register classifier@champion if it mislabels fewer (exit 2 = refused; MLflow; stack running)
-	$(LOAD_ENV) MLFLOW_DISABLE_AGENT_HINT=1 uv run python -m models.classify $(ARGS)
+	@# Polars holds buffers per thread: with every core the labeling passes the memory budget (R1).
+	$(LOAD_ENV) POLARS_MAX_THREADS=4 MLFLOW_DISABLE_AGENT_HINT=1 uv run python -m models.classify $(ARGS)
 
 classification-report: env-check  ## Milestone 4 classification report: classifier@champion vs the signature baseline on validation weeks (mislabels per category, constraint violations, confusion matrix; logged to detector-evaluation)
 	$(LOAD_ENV) MLFLOW_DISABLE_AGENT_HINT=1 uv run python -m evaluation.classification_report $(ARGS)

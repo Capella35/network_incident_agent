@@ -28,7 +28,8 @@ when it ranks an incident, so streamed and offline features agree. Columns (name
   evidence lookback, at or before its first alarm, followed by a decline or not (what the
   `config_push` constraint asks for; also read by the constraint check), else 0.0;
 - `gasp_seen` (milestone 11, A): 1.0 if a site of the incident sent a SYNTHETIC dying gasp as
-  it lost service (`rank.outage_gasps`), else 0.0;
+  it lost service (`rank.outage_power`), else 0.0. A battery alarm does not count (milestone 15:
+  it mislabeled too many link cuts); the console shows it;
 - `n_reports`, `report_text`: the field reports attached by place and time
   (`common.reports.reports_for`), texts joined in time order; TF-IDF is fitted in training.
 Not features, kept for the label's constraint check and the signature-only baseline (step 4):
@@ -58,6 +59,7 @@ from classification.columns import (
     schema,
 )
 from common.domain import load_domain
+from common.power import PowerKind
 from common.reports import FieldReport, reports_for
 from common.telemetry import INTERVAL
 from correlation.pipeline import Correlated
@@ -67,7 +69,7 @@ from correlation.rank import (
     changes_with_decline,
     evidence_window,
     onset_lookback,
-    outage_gasps,
+    outage_power,
 )
 
 # Bump when a feature's meaning changes, so classifiers scored on other features are never
@@ -87,7 +89,7 @@ def incident_features(
     sites = sorted({site_of[cell] for cell in incident.affected_cells})
     attached = reports_for(reports, sites, incident.opened_at, incident.updated_at)
     window = evidence_window(incident, inputs.index)
-    gasps = outage_gasps(incident, inputs)
+    sent = outage_power(incident, inputs)
     return {
         KEY: incident.incident_id,
         "n_alarms": len(incident.alarm_ids),
@@ -98,7 +100,7 @@ def incident_features(
         **_kpi_deltas(c, inputs, window),
         MINUTES_SINCE_CHANGE: _minutes_since_change(c, inputs),
         CHANGE_SEEN: float(_change_seen(inputs, sites, window)),
-        GASP_SEEN: float(any(gasps.get(s, False) for s in sites)),
+        GASP_SEEN: float(any(PowerKind.DYING_GASP in sent.get(s, ()) for s in sites)),
         N_REPORTS: len(attached),
         REPORT_TEXT: "\n".join(r.text for r in attached),
         **{f"root_is_{level}": float(c.ranking.root.level == level) for level in levels()},

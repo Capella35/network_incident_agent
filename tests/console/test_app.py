@@ -194,10 +194,15 @@ def test_no_database_and_no_action_before_a_login(
 def test_the_incident_page_shows_its_sites_power_events(store: Store) -> None:
     at = _logged_in()
     assert "Power events (SYNTHETIC)" in [h.value for h in at.subheader]
-    assert any("No dying gasp" in m.value for m in at.markdown)
-    store.power = [{"event_id": "PWR-1", "site_id": "SITE-1", "sent_at": "x", "description": "y"}]
+    assert any("No power message" in m.value for m in at.markdown)
+    battery = {"event_id": "PWR-1", "site_id": "SITE-1", "sent_at": T0, "kind": "on_battery"}
+    store.power = [battery]
     at.run()
     assert any("dying gasp is a site's last message" in c.value for c in at.caption)
+    assert [w.value for w in at.warning if "no dying gasp (SITE-1)" in w.value]
+    store.power = [battery, {**battery, "event_id": "PWR-2", "kind": "dying_gasp"}]
+    at.run()
+    assert not [w.value for w in at.warning if "Battery alarm" in w.value]
 
 
 def test_viewing_an_incident_and_its_draft_slot_writes_nothing(store: Store) -> None:

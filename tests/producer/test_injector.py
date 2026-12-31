@@ -15,7 +15,7 @@ from common.power import PowerEvent, PowerKind
 from producer import grid, kpi_model, milan, replay, reports, topology
 from producer import injector as inj
 from tests.factories import SOURCES
-from tests.producer.conftest import flat_loads, small_index, write_grid
+from tests.producer.conftest import cell_loads, flat_loads, small_index, write_grid
 from tests.producer.conftest import node as _node
 from tests.producer.test_kpi_model import traffic
 
@@ -507,7 +507,7 @@ def _starts(
     slots = [_at(i) for i in range(len(busy[0]))]
     return inj._overload_starts(
         slots,
-        [dict(zip(slots, cell, strict=True)) for cell in busy],
+        busy,
         overload,
         limits=CFG.types["congestion"].traffic_factor,
         duration=duration,
@@ -536,12 +536,11 @@ def test_every_scheduled_congestion_fault_overloads_its_cells(
     def usual(at: datetime) -> float:
         return 0.6 if 60 <= (at.hour * 60 + at.minute) // 10 < 100 else 0.05
 
-    by_time = {t: usual(t) for d in splits.days(VAL) for t in milan.day_intervals(d)}
-    loads = replace(FLAT, cells=dict.fromkeys(CELL_SQUARES, by_time))
+    loads = replace(FLAT, cells=cell_loads(usual))
     jams = [f for f in inj.schedule(VAL, index, cfg, loads=loads) if f.fault_type == "congestion"]
     assert jams
     for f in jams:
-        demand = [f.traffic_factor * by_time[f.onset + k * inj.INTERVAL] for k in range(f.duration)]
+        demand = [f.traffic_factor * usual(f.onset + k * inj.INTERVAL) for k in range(f.duration)]
         assert 1.1 <= max(demand) <= 1.8 and sum(d >= 1 for d in demand) >= 3
         assert f.traffic_factor <= 3
 

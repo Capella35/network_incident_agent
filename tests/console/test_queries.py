@@ -64,8 +64,28 @@ def test_power_events_read_the_incidents_sites_over_the_evidence_range() -> None
     assert queries.power_events(db, inc) == [{"event_id": "PWR-1"}]
     _, params = db.asked[-1]
     start, end = first - evidence_lookback(), first + queries.EVIDENCE_AFTER
-    # battery alarms (milestone 15) are not shown yet
-    assert params == ("r", start, end, ["CELL-1-1"], PowerKind.DYING_GASP)
+    # a battery alarm comes up to `battery_lookback` (24) intervals before the outage
+    assert params == ("r", start - 24 * telemetry.INTERVAL, end, ["CELL-1-1"])
+
+
+def test_battery_only_sites_sent_an_alarm_before_the_incident_and_no_gasp_since() -> None:
+    opened = telemetry_frame(n_cells=1, n_intervals=1)["interval_start"].min()
+
+    def sent(site: str, kind: PowerKind, at: int) -> dict[str, Any]:
+        return {"site_id": site, "kind": str(kind), "sent_at": opened + at * telemetry.INTERVAL}
+
+    battery, gasp = PowerKind.ON_BATTERY, PowerKind.DYING_GASP
+    rows = [
+        sent("SITE-1", battery, -24),
+        sent("SITE-2", battery, -25),  # too long before
+        sent("SITE-3", battery, 1),  # after it opened
+        sent("SITE-4", battery, -3),
+        sent("SITE-4", gasp, 0),  # its power did fail: the label knows
+        sent("SITE-5", gasp, -9),  # an earlier event's
+        sent("SITE-5", battery, -3),
+        sent("SITE-6", gasp, 0),
+    ]
+    assert queries.battery_only_sites(rows, {"opened_at": opened}) == ["SITE-1", "SITE-5"]
 
 
 def test_the_latest_draft_leaves_agent_eval_runs_out() -> None:

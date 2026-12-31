@@ -23,8 +23,9 @@ Milestone 11: when a site whose cells lost service in the evidence window (below
 cut has its footprint, the site goes first only if it sent a SYNTHETIC dying gasp
 (`common.power`) as it lost service (at that interval or the one before); if it is silent, the
 links go before every node of that footprint (a site whose uplinks are cut stays powered and
-sends nothing). A site that only degraded (a config push) sends no gasp either way, so its
-silence says nothing.
+sends nothing). Milestone 15: a "running on battery" alarm at most `battery_lookback` intervals
+before it lost service counts as a gasp does. A site that only degraded (a config push) sends
+no gasp either way, so its silence says nothing.
 
 The consistency constraints (`specs/01-domain-model.md` §4) are checked on the top candidate;
 violations are recorded, never hidden. Severity and team are the classifier's (M4). Predicates
@@ -240,20 +241,20 @@ def _silent_sites(
     incident: Incident, scored: Sequence[tuple[tuple[str, ...], Candidate]], inputs: Inputs
 ) -> frozenset[str]:
     """The site candidates that lost service in the incident's evidence window and sent no
-    dying gasp for it (`outage_gasps`). A site that only degraded (a config push) sends none
+    power message for it (`outage_power`). A site that only degraded (a config push) sends none
     either way, so it is not silent."""
-    gasps = outage_gasps(incident, inputs)
+    sent = outage_power(incident, inputs)
     sites = {c.node_id for _, c in scored if c.level == inputs.index.site_type}
-    return frozenset(s for s in sites if gasps.get(s) is False)
+    return frozenset(s for s in sites if s in sent and not sent[s])
 
 
-def outage_gasps(incident: Incident, inputs: Inputs) -> dict[str, bool]:
+def outage_power(incident: Incident, inputs: Inputs) -> dict[str, frozenset[PowerKind]]:
     """For each site of the incident's evidence window that lost service in the outage the
-    incident reports (`_lost_at`), whether it sent a SYNTHETIC dying gasp as it did: at that
-    interval or the one before (a gasp is sent as the power fails, so an earlier one reports
-    something else). A site that never lost service there (it only degraded, or is fine) is
-    absent (every site, if no fault type loses power). Battery alarms are not read yet
-    (milestone 15, step 3)."""
+    incident reports (`_lost_at`), which kinds of SYNTHETIC power message it sent for it: a dying
+    gasp at that interval or the one before (it is sent as the power fails, so an earlier one
+    reports something else); a battery alarm at most `Settings.battery_lookback` intervals before
+    (0: none counts). A site that never lost service there (it only degraded, or is fine) is
+    absent (every site, if no fault type loses power)."""
     if (floor := power_loss_floor()) is None:
         return {}
     window = evidence_window(incident, inputs.index)
@@ -269,16 +270,18 @@ def outage_gasps(incident: Incident, inputs: Inputs) -> dict[str, bool]:
         .iter_rows()
     ):
         down.setdefault(site_of[cell], set()).add(at)
-    gasps: dict[str, bool] = {}
+    before = {PowerKind.DYING_GASP: INTERVAL}
+    if inputs.settings.battery_lookback:
+        before[PowerKind.ON_BATTERY] = inputs.settings.battery_lookback * INTERVAL
+    sent: dict[str, frozenset[PowerKind]] = {}
     for site, intervals in down.items():
         lost = _lost_at(intervals, incident)
-        gasps[site] = any(
-            e.kind is PowerKind.DYING_GASP
-            and e.site_id == site
-            and lost - INTERVAL <= e.sent_at <= lost
+        sent[site] = frozenset(
+            e.kind
             for e in inputs.power
+            if e.site_id == site and e.kind in before and lost - before[e.kind] <= e.sent_at <= lost
         )
-    return gasps
+    return sent
 
 
 @cache
@@ -313,8 +316,8 @@ def ranked(
 ) -> list[Candidate]:
     """`scored` (each candidate with its footprint, in `_targets`' order), best first. Twins
     (one footprint) rank as one: by their best score, then those a signature matches (no fault
-    type is rooted at the core, the twin of its uplinks), then, where a `silent` site (no dying
-    gasp) ties with links, the links before every node (its uplinks were cut, not its power),
+    type is rooted at the core, the twin of its uplinks), then, where a `silent` site (no power
+    message) ties with links, the links before every node (its uplinks were cut, not its power),
     then the simplest. Footprints that tie on score keep `_targets`' order (deeper first), as do
     the remaining ties (a stable sort)."""
     link = load_domain().transport_type().name

@@ -683,7 +683,9 @@ def run(
         job = Job(
             data_dir,
             Path(cache),
-            baseline=Arm(load_settings(), BASELINE_CLASSIFIER),
+            baseline=Arm(
+                load_settings().model_copy(update={"battery_lookback": 0}), BASELINE_CLASSIFIER
+            ),
             candidate=Arm(load_settings(), str(champion.version)),
         )
         if judgment:

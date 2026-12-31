@@ -15,7 +15,9 @@ import polars as pl
 from agent.service import EVAL_OPERATOR
 from common.db import dict_rows
 from common.power import PowerKind
+from common.telemetry import INTERVAL
 from correlation import evidence
+from correlation.config import load_settings
 from correlation.rank import evidence_lookback
 from streaming import features
 
@@ -77,19 +79,37 @@ def audit(conn: Any, incident_id: str) -> list[dict[str, Any]]:
 
 
 _POWER = (
-    "SELECT event_id, site_id, sent_at, description FROM power_events "
+    "SELECT event_id, site_id, sent_at, kind, description FROM power_events "
     "WHERE replay_run_id = %s AND sent_at BETWEEN %s AND %s AND site_id IN "
-    "(SELECT parent_id FROM topology_nodes WHERE node_id = ANY(%s)) AND kind = %s "
+    "(SELECT parent_id FROM topology_nodes WHERE node_id = ANY(%s)) "
     "ORDER BY sent_at, event_id"
 )
 
 
 def power_events(conn: Any, inc: dict[str, Any]) -> list[dict[str, Any]]:
-    """The SYNTHETIC dying gasps (milestone 11) of the incident's sites over the evidence
-    chart's range (`evidence_frame`), in time order."""
+    """The SYNTHETIC dying gasps and battery alarms of the incident's sites over the evidence
+    chart's range (`evidence_frame`) and the correlator's `battery_lookback` before it, in time
+    order."""
     start, end = _evidence_range(inc)
-    asked = (inc["replay_run_id"], start, end, inc["affected_cells"], PowerKind.DYING_GASP)
+    start -= load_settings().battery_lookback * INTERVAL
+    asked = (inc["replay_run_id"], start, end, inc["affected_cells"])
     return dict_rows(conn, _POWER, asked)
+
+
+def battery_only_sites(rows: list[dict[str, Any]], inc: dict[str, Any]) -> list[str]:
+    """The sites of `power_events` rows with a battery alarm at most `battery_lookback` before the
+    incident opened and no dying gasp since: perhaps a power loss, which the label does not say
+    (milestone 15: false alarms before a link cut look the same)."""
+    since = inc["opened_at"] - load_settings().battery_lookback * INTERVAL
+    alarms = {
+        r["site_id"]: r["sent_at"]
+        for r in rows
+        if r["kind"] == PowerKind.ON_BATTERY and since <= r["sent_at"] <= inc["opened_at"]
+    }
+    gasps = [(r["site_id"], r["sent_at"]) for r in rows if r["kind"] == PowerKind.DYING_GASP]
+    return sorted(
+        site for site, at in alarms.items() if not any(s == site and g >= at for s, g in gasps)
+    )
 
 
 def _evidence_range(inc: dict[str, Any]) -> tuple[datetime, datetime]:
