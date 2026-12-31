@@ -173,6 +173,8 @@ Order: the two detector fixes before the classifier fix, because the classifier 
 
 *2026-12-30 (Step 1, Rule 5 note; no bar, guard or limit changed):* the user changed the tie rule before anything was judged: between incidents holding equally many of a fault's cells, the main one is the one **opened first**, not the one with the lower ID. Reason: IDs are hashes that change with the run and the correlator version, so the lower ID was a coin toss (about 11% of single faults have such a tie). The baseline is `make many-schedules`' (run f000aa3f); first recorded from a one-off script as 490, 4,390 and 4,386.
 
+*2026-12-30 (Step 5, Rule 5 note; no bar, guard or limit changed):* the one read of the judgment schedules crashed after 1.9 seconds, while its worker processes were starting (run 05ae1727): no schedule was generated and no number was seen. The user allowed one rerun on the same schedules, with the correlator, models and criteria unchanged; only the crash was fixed.
+
 **The fix and its criteria, fixed before any code.** Split an incident by cause: alarms outside the best root's footprint become their own incident if those cells match a fault signature of their own.
 - **Built only if**, on the development schedules, a perfect split (made with the ground truth, inside `src/evaluation/`) reaches **≥ 60%** on shared faults, and some version of the rule wrongly cuts **≤ 1%** of single-fault incidents. *Outcome 2026-12-30: met (63.0%; 0.64% cut), so it is built.*
 - **Kept if** every guard holds with its whole 95% interval inside the limit, and shared faults gain **≥ 10 points** at the lower end of the interval. Kept but under 60%: the bar is recorded as not met. Otherwise the fix is removed.
