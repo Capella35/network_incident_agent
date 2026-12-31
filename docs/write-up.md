@@ -127,7 +127,7 @@ The bars were fixed before the build. The test weeks (2013-12-16 → 2014-01-01,
 
 **Reading them for an operator:**
 - **Config-push alarms come about two hours sooner**, with no extra false incidents.
-- **Some of those incidents point the wrong way.** On degraded faults the right root was ranked first in 4 of 7 incidents, down from 7 of 7 (bar 85%, no longer met), and wrong labels rose from 8/47 to 12/43. An engineer should treat the root and cause of an early incident as a first guess. Whether opening earlier is the cause has not been tested.
+- **Some of those incidents point the wrong way.** On degraded faults the right root was ranked first in 4 of 7 incidents, down from 7 of 7 (bar 85%, no longer met), and wrong labels rose from 8/47 to 12/43. Checked afterwards on 160 fresh SYNTHETIC validation schedules, the cost is real but much smaller (78.7% → 76.1%, and 22.7% → 24.7% wrong labels), and opening earlier is not the cause. It comes from incidents that hold a config push **and** another fault: the push's root was ranked first in 2 of 202. An engineer should check for a second fault when an incident includes a recent change.
 - **What the criteria missed.** The keep rule for this fix covered delay, false incidents and memory, not ranking or labels. It was applied as written, and the side effects are reported beside it. The next plan should register every downstream bar for a detector change.
 - **Three bars are not met:** congestion delay, pooled mislabels, and root ranking on degraded faults.
 
