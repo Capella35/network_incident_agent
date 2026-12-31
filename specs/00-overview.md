@@ -218,3 +218,44 @@ Order: the two detector fixes before the classifier fix, because the classifier 
 **Known limits, accepted in advance:** pieces that match the config-push signature (25) or the link-cut signature (24), and main incidents named after a link because only some of the node's sites alarmed (about 35), are not fixed.
 
 **Outcome (2026-12-31; no bar or criterion was changed after the results).** On the judgment schedules (run 897df7bb): backhaul incidents labeled wrong 14.6% -> **12.2%, bar not met**; change -2.5 points [-3.8, -1.3]; every guard holds with its whole interval, so **the rule is kept**. Its cost: a real congestion fault beside a failed node or link no longer gets an incident of its own. Details: `evals/results-log.md`.
+
+## Definition of done — Milestone 15 (fairer labels and more realistic faults, stretch)
+
+*Set on 2026-12-31 by the user, before any Milestone 15 code (Rule 5). Earlier milestones' bars, misses and verdicts stay as recorded; nothing below rewrites them.*
+
+**Why.** Measured on 160 SYNTHETIC development schedules:
+- **Labels:** an incident that matches several faults can be graded against the wrong one: 100 ties between fault types are decided by the lower fault ID, and 58 incidents are graded against a fault with no visible effect. At most about 170 of 1,030 wrong labels on real faults.
+- **Congestion:** 842 of 1,383 congestion faults (61%) never reach their cell's capacity, and the others can carry far more than it (up to 195% on the training faults).
+- **Power losses:** 29.6% of site-power incidents are labeled wrong, 457 of 481 as `link_cut`; a dying gasp was seen in 18% of those.
+
+**A. Label matching (evaluation only).** Faults with impact `none` are skipped; each alarm votes for the faults on its cell at its interval; a tie goes to the fault whose onset is nearest the incident's first alarm; if fault types are still tied, the incident is **unclear**, left out of the wrong-label rate and counted beside it. The rule never reads the system's own root or label.
+
+**B. Congestion (injector, MODELED).** Demand peaks at 110-180% of the capacity, at or above it for at least 3 intervals on at least half of the root's cells, with a factor of at most 3 on normal traffic. Carried traffic stops at the capacity, or at the normal traffic if that is higher; latency and drops follow the demand.
+
+**C. Battery alarms (SYNTHETIC; domain assumptions, not measured, fixed here and never tuned).** 70% of the sites have a battery; it lasts 30 minutes to 4 hours; the alarm "running on battery" arrives in 90% of cases; one false alarm per fault (mains returns in time). The correlator uses it as a tie-break, like the dying gasp, and the classifier as one feature.
+
+**A and B are corrections, accepted by checks, not judged as improvements:** hand-made cases with known answers and a read of 30 changed labels (A); every congestion fault meets B's definition, and no faulty cell carries more than it allows.
+
+**Where C is measured.** On **160 fresh validation schedules** (injector seeds 930001-930160) made with the new faults, generated and read **once**. Building uses seeds 900001-900160. The baseline (`detector` v2, `correlation/10`, `classifier` v7, blind to battery alarms) and the new code run on the same schedules in one run, graded by rule A. Test weeks, the hold-outs and earlier judgment schedules are not read (Rule 7). **The faults change, so no number is compared with an earlier milestone's.** How it is counted: `09-evals.md`.
+
+| Bar | Baseline (development, old faults) | Required on the judgment schedules |
+|---|---|---|
+| Site-power incidents labeled wrong | 29.6% (481/1,626) | **≤ 10%** (Milestone 11's bar, unchanged) |
+
+*Expected in advance:* about 12%, so the bar will probably be missed. It is not lowered to fit; a miss is reported as a miss.
+
+| Guard | Limit |
+|---|---|
+| Shared faults, root #1 | falls by ≤ 1 point |
+| Single faults, root #1 | falls by ≤ 1 point |
+| Single faults matched by 2 or more incidents | rises by ≤ 1 point |
+| Single faults, main incident labeled right | falls by ≤ 1 point |
+| Backhaul, link-cut, config-push and cell-outage incidents labeled wrong, each | rises by ≤ 1 point |
+| False incidents per day | ≤ 1.0 |
+
+- **Goes to the judgment only if** it meets the keep rule on the development schedules.
+- **Kept if** every guard holds with its whole 95% interval inside the limit, and the site-power wrong-label rate falls by **≥ 5 points** at the cautious end of the interval. Kept but over 10%: the bar is recorded as not met. Otherwise the correlator's and the classifier's use of the alarm is removed.
+
+**Reported, not a bar:** congestion detected and labeled right, unclear incidents, and every rate under the old label rule.
+
+**Known limits, accepted in advance:** more congestion may be detected because the faults became real, not because the detector improved. C shows what such an alarm could be worth under these assumptions, not on a real network. False alarms are still never labeled `no_fault`. The agent's score stays the one measured on the old faults until a new question set is run.

@@ -33,6 +33,14 @@ Bars and guards: `00-overview.md` → Definition of done — Milestone 13.
 
 Bars and guards: `00-overview.md` → Definition of done — Milestone 14.
 
+*Milestone 15 (2026-12-31):* the same method on 160 new judgment schedules (seeds 930001-930160, read once), with these differences:
+- **New faults:** the injector changes (congestion, battery alarms), so both arms run on the new faults and no rate is compared with an earlier milestone's. Every results-log row names its fault version.
+- **One label rule:** every report that grades an incident against a fault uses the new matching (`00-overview.md`, Milestone 15, A). Unclear incidents leave the wrong-label rates and are counted beside them. Detection counts keep the earlier matching (a shared cell, overlapping in time).
+- **Both rules once, side by side,** on the old faults, before the injector changes: the effect of the rule is then seen alone.
+- **Agent question sets** are tied to their fault schedule: the frozen ones are kept and refused on the new faults. A new validation set is frozen; running it costs LLM credit and is the user's decision.
+
+Bars and guards: `00-overview.md` → Definition of done — Milestone 15.
+
 ## Agent eval design (uses the domain model)
 
 ### Questions generated from ground truth + topology
