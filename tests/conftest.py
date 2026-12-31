@@ -12,11 +12,14 @@ from agent import service
 
 
 @pytest.fixture
-def local_mlflow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def local_mlflow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """A throwaway MLflow file store (mlflow-skinny has no SQL store; the file store is opt-in)."""
+    monkeypatch.delenv("MLFLOW_TRACKING_URI", raising=False)  # MLflow sets it too: restored after
     monkeypatch.setenv("MLFLOW_ALLOW_FILE_STORE", "true")
     monkeypatch.setenv("MLFLOW_DISABLE_AGENT_HINT", "1")
     mlflow.set_tracking_uri((tmp_path / "mlruns").as_uri())
+    yield
+    mlflow.set_tracking_uri(None)  # type: ignore[arg-type]  # process-wide: later tests start clean
 
 
 @pytest.fixture(autouse=True)

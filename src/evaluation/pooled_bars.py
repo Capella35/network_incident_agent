@@ -14,9 +14,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
 from common.domain import load_domain
-from evaluation import labels, m11_bars, metrics
+from evaluation import labels, m11_bars, mesh_bars, metrics
 from evaluation.ground_truth import Fault
-from evaluation.mesh_bars import IMPACTS, Bar, MeshBars, bar_table, false_bar, rate_bar
+from evaluation.mesh_bars import Bar, MeshBars, bar_table
 
 
 @dataclass(frozen=True)
@@ -46,59 +46,25 @@ def detector_bars(schedules: Sequence[ScheduleBars]) -> list[Bar]:
         replace(o, fault_id=f"{s.seed}/{o.fault_id}") for s in schedules for o in s.outcomes
     ]
     faults = [replace(f, fault_id=f"{s.seed}/{f.fault_id}") for s in schedules for f in s.faults]
-
-    def seen(impact: str) -> tuple[int, int]:
-        found = [s.baseline.mesh.detection[impact] for s in schedules]
-        return sum(d.detected for d in found), sum(d.observable for d in found)
-
     return [
-        rate_bar("Detection, isolated", 0.9, *seen(IMPACTS[0])),
-        rate_bar("Detection, isolated + degraded", 0.7, *seen("combined")),
+        *mesh_bars.detection_bars([s.baseline.mesh for s in schedules]),
         *m11_bars.delay_bars(m11_bars.delay_by_type(outcomes, faults)),
     ]
 
 
 def incident_bars(arms: Sequence[ArmBars]) -> list[Bar]:
     """What one arm's incidents decide."""
-    mesh = [a.mesh for a in arms]
     return [
-        rate_bar(
-            "No incident, no-impact faults",
-            0.9,
-            sum(m.no_impact_quiet for m in mesh),
-            sum(m.no_impact for m in mesh),
-        ),
-        false_bar(
-            sum(sum(m.false_by_day.values()) for m in mesh), sum(len(m.false_by_day) for m in mesh)
-        ),
-        *(
-            rate_bar(
-                f"Root #1, {i}",
-                0.85,
-                sum(m.root[i].first for m in mesh),
-                sum(m.root[i].multi_cell for m in mesh),
-            )
-            for i in IMPACTS
-        ),
-        rate_bar(
-            "Compound: both links in the top 3",
-            0.7,
-            sum(m.compound_top for m in mesh),
-            sum(m.compound for m in mesh),
-        ),
+        *mesh_bars.incident_bars([a.mesh for a in arms]),
         *m11_bars.mislabel_bars(_pooled_mislabels([a.mislabels for a in arms])),
     ]
 
 
 def _pooled_mislabels(each: Sequence[labels.Mislabels]) -> labels.Mislabels:
-    def add(rates: Sequence[labels.Rate]) -> labels.Rate:
-        return labels.Rate(
-            sum(r.wrong for r in rates), sum(r.total for r in rates), sum(r.twin for r in rates)
-        )
-
+    none = labels.Rate(0, 0)
     return labels.Mislabels(
-        add([m.overall for m in each]),
-        {c: add([m.by_category[c] for m in each]) for c in load_domain().faults},
+        sum((m.overall for m in each), none),
+        {c: sum((m.by_category[c] for m in each), none) for c in load_domain().faults},
     )
 
 

@@ -33,7 +33,7 @@ The operator's goal for the engagement: **detect early, collapse the storm into 
 | Replay + fault injector | Replays Milan traffic into Kafka, keyed by cell and interval; a separate seeded injector adds faults and writes the ground truth | Ground truth is read only by evaluation code; incidents open only from detector output |
 | Streaming detector | Spark Structured Streaming computes per-cell features against a seasonal baseline and scores them with the promoted model | Streamed alarms equal offline scoring of the same rows, checked exactly (`make detect-check`) |
 | Model selection | Three candidates (seasonal z-score, Isolation Forest, autoencoder) tuned with Optuna to catch the most faults, fastest, **within ≤ 1 false incident per day**; the winner passes an MLflow promotion gate | Every trial logged; promotion and rollback are explicit commands |
-| Correlator | Groups alarms over the topology (cell → site → aggregation node → core) into one incident and ranks root candidates by fault signatures | Streamed incidents equal the offline correlation, checked exactly (`make correlate-check`) |
+| Correlator | Groups alarms over the topology (cell → site → aggregation node → core) into one incident, splits it if it holds two causes, and ranks root candidates by fault signatures | Streamed incidents equal the offline correlation, checked exactly (`make correlate-check`) |
 | Classifier | XGBoost labels each incident's fault category; severity and team follow from it; labels that break a domain rule are flagged | Registered only if it beats a signature-only baseline |
 | Console | A Streamlit console: incident, root candidates, evidence charts, field report; approve, correct, close, escalate; every action audited | Only a logged-in human can act; the agent's output is a draft |
 | Ops assistant | An LLM agent with 6 read-only, parameterized tools (incident, topology, KPIs, alarms, change events, signature check) answers in a structured format; code verifies every cited ID | No tool can write or act; free text is passed as data; per-run call and token caps; agent off by default |
@@ -130,6 +130,28 @@ The bars were fixed before the build. The test weeks (2013-12-16 → 2014-01-01,
 - **Some of those incidents point the wrong way.** On degraded faults the right root was ranked first in 4 of 7 incidents, down from 7 of 7 (bar 85%, no longer met), and wrong labels rose from 8/47 to 12/43. Checked afterwards on 160 fresh SYNTHETIC validation schedules, the cost is real but much smaller (78.7% → 76.1%, and 22.7% → 24.7% wrong labels), and opening earlier is not the cause. It comes from incidents that hold a config push **and** another fault: the push's root was ranked first in 2 of 202. An engineer should check for a second fault when an incident includes a recent change.
 - **What the criteria missed.** The keep rule for this fix covered delay, false incidents and memory, not ranking or labels. It was applied as written, and the side effects are reported beside it. The next plan should register every downstream bar for a detector change.
 - **Three bars are not met:** congestion delay, pooled mislabels, and root ranking on degraded faults.
+
+### Incidents with two faults (Milestone 13; validation only)
+
+**Why.** The check after Milestone 12 showed that 12% of incidents hold two or more unrelated faults, and that they cause 41% of the wrong roots. An incident named one root, so at least one team was sent to the wrong place.
+
+**What changed.** If no single failure explains every alarming cell, the correlator splits the incident into one per cause. Each has its own root, label, team and approval, so nothing changes in how an operator works with an incident.
+
+**How it was judged.** One hold-out had proved too small to judge a ranking, so the old and new versions ran side by side on 160 new SYNTHETIC fault schedules, read once, with the bar and limits written down first. (The first run crashed at start-up before generating any schedule, and was run once more.)
+
+| On the 160 judgment schedules | Required | Before | After | Met |
+|---|---|---|---|---|
+| Two-fault incidents, right root ranked #1 | ≥ 60% | 27.3% | **67.3%** | **yes** |
+| Single faults, right root ranked #1 | falls ≤ 1 point | 89.7% | 89.9% | yes |
+| Single faults spread over 2+ incidents | rises ≤ 1 point | 19.3% | 19.8% | yes |
+| Single faults labeled right | falls ≤ 1 point | 88.7% | 90.2% | yes |
+| False incidents per day | ≤ 1.0 | 0.35 | 0.38 | yes |
+
+**Reading it for an operator:**
+- **Two problems at once now usually open two incidents,** and the right root comes first for about two faults in three instead of one in four.
+- **Ordinary single-fault incidents are not worse:** each limit held with its whole 95% interval.
+- **Backhaul labels got worse:** 13.9% are wrong, up from 6.5%. Check the label of a backhaul incident before routing it.
+- **Not separated:** faults that start in the same 10 minutes, or one after the other on the same cells.
 
 ## 6. Limits
 

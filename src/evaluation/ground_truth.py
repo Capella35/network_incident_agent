@@ -11,10 +11,11 @@ read the hold-out schedule (milestones 11 and 12, each its own). A schedule that
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, fields
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import polars as pl
 
@@ -107,35 +108,17 @@ def read(data_dir: Path, split: splits.Split) -> GroundTruth:
     """The split's faults, sorted by onset. FileNotFoundError if `make inject` has not run."""
     path = _path(data_dir, split)
     meta = json.loads(path.with_suffix(".meta.json").read_text(encoding="utf-8"))
-    columns = [
-        "fault_id",
-        "fault_type",
-        "cells",
-        "onset",
-        "end",
-        "root_node",
-        "root_level",
-        "impact",
-        "second_root",
-        "ramp",
-    ]
-    frame = pl.read_parquet(path, columns=columns)
-    faults = tuple(
-        Fault(
-            r["fault_id"],
-            r["fault_type"],
-            tuple(r["cells"]),
-            r["onset"],
-            r["end"],
-            r["root_node"],
-            r["root_level"],
-            injector.Impact(r["impact"]),
-            r["second_root"],
-            r["ramp"],
-        )
-        for r in frame.sort("onset", "fault_id").iter_rows(named=True)
+    frame = pl.read_parquet(path, columns=[f.name for f in fields(Fault)])
+    return GroundTruth(_faults(frame.iter_rows(named=True)), meta["fingerprint"])
+
+
+def _faults(rows: Iterable[Mapping[str, Any]]) -> tuple[Fault, ...]:
+    """Rows named by `Fault`'s fields, as `make inject` writes them, sorted by onset."""
+    faults = (
+        Fault(**{**r, "cells": tuple(r["cells"]), "impact": injector.Impact(r["impact"])})
+        for r in rows
     )
-    return GroundTruth(faults, meta["fingerprint"])
+    return tuple(sorted(faults, key=lambda f: (f.onset, f.fault_id)))
 
 
 def built(data_dir: Path, split: splits.Split) -> GroundTruth:
@@ -145,21 +128,6 @@ def built(data_dir: Path, split: splits.Split) -> GroundTruth:
     index = topology.load_index(data_dir / "processed")
     loads = injector.split_loads(data_dir, split, index, cfg, final_eval=False)
     whole = injector.schedule(split, index, cfg, loads=loads)
-    faults = (
-        Fault(
-            f.fault_id,
-            f.fault_type,
-            f.cells,
-            f.onset,
-            f.end,
-            f.root_node,
-            f.root_level,
-            f.impact,
-            f.second_root,
-            f.ramp,
-        )
-        for f in whole
-    )
-    return GroundTruth(
-        tuple(sorted(faults, key=lambda f: (f.onset, f.fault_id))), injector.fingerprint(whole)
-    )
+    names = [f.name for f in fields(Fault)]
+    rows = ({n: getattr(f, n) for n in names} for f in whole)
+    return GroundTruth(_faults(rows), injector.fingerprint(whole))

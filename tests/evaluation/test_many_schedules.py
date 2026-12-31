@@ -3,7 +3,6 @@ incident, which the candidate separates."""
 
 from __future__ import annotations
 
-import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -147,33 +146,6 @@ def test_the_judgment_is_refused(job: ms.Job, code: str, earlier: int, refused: 
         ms.require_judgment_allowed(job, code=code, earlier=earlier, rerun=None)
 
 
-def test_workers_import_this_repo_not_the_source_saved_with_a_model(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Loading a model puts its saved source first on `sys.path`, which workers inherit."""
-    seen: list[list[str]] = []
-
-    class Pool:
-        def __init__(self, *_: object, **__: object) -> None:
-            seen.append(list(sys.path))
-
-        def __enter__(self) -> Pool:
-            return self
-
-        def __exit__(self, *_: object) -> None: ...
-
-        def map(self, *_: object) -> list[tuple[ms.SeedScore, float]]:
-            scored = ms.grade(1, 14, FAULTS, BASELINE, CANDIDATE)
-            return [(ms.SeedScore(scored, earlier(1), "fp"), 1.0)]
-
-    before = list(sys.path)
-    monkeypatch.setattr(ms, "_load", lambda _job: sys.path.insert(0, "/saved/with/a/model"))
-    monkeypatch.setattr(ms, "ProcessPoolExecutor", Pool)
-    monkeypatch.setenv("POLARS_MAX_THREADS", "1")  # restored after the test
-    ms.score_all(JOB, [1], workers=1)
-    assert seen == [before]
-
-
 def test_the_seed_sets_never_meet() -> None:
     assert len(ms.DEVELOPMENT) == len(ms.JUDGMENT) == 160
     assert set(ms.DEVELOPMENT).isdisjoint(ms.JUDGMENT)
@@ -220,6 +192,13 @@ def test_a_development_run_is_logged_with_its_schedules(
     assert run.data.metrics["shared.root_first.candidate"] == 0.5
     schedules = mlflow.artifacts.load_dict(f"{run.info.artifact_uri}/schedules.json")
     assert schedules["900001"] == "fp-900001"
+
+
+def test_a_bad_worker_count_does_not_use_up_the_judgment(scored_seeds: list[int]) -> None:
+    with pytest.raises(SystemExit):
+        ms.main(["--judgment", "--workers", "0"])
+    val = splits.Split.VALIDATION
+    assert final_eval.earlier_runs(val, experiment=ms.EXPERIMENT, role="judgment") == 0
 
 
 def test_a_failed_judgment_still_counts_as_the_one_read(

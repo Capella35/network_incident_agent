@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -140,3 +141,16 @@ def test_detector_spec_loads_the_named_version(
     monkeypatch.setattr(tracking, "load_version", load_version)
     assert tracking.detector_spec(object(), "detector/7", cache=tmp_path) is spec  # type: ignore[arg-type]
     assert asked == [("7", tmp_path)]
+
+
+def test_loading_a_model_leaves_the_import_path_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """MLflow puts the model's saved source first on `sys.path`; later imports must not see it."""
+
+    def load_model(_uri: str) -> SimpleNamespace:
+        sys.path = ["/saved/with/a/model", *sys.path]  # as MLflow does: a new list
+        return SimpleNamespace(unwrap_python_model=lambda: "model")
+
+    monkeypatch.setattr(tracking.mlflow.pyfunc, "load_model", load_model)
+    before = list(sys.path)
+    assert tracking._unwrap("models:/m/1") == "model"
+    assert sys.path == before

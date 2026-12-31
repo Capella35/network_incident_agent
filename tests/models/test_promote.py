@@ -187,6 +187,7 @@ def test_promote_refuses_the_champion_study_before_reading_data(
 
 
 def test_champion_raises_registry_errors_other_than_a_missing_model(
+    local_mlflow: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def unavailable(_self: MlflowClient, _name: str) -> None:

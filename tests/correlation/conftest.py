@@ -50,11 +50,16 @@ SITE, CELL = INDEX.site_type, INDEX.cell_type
 Override = dict[tuple[str, int], dict[str, float]]
 
 
-def evidence(overrides: Override, intervals: Iterable[int] = range(-2, 8)) -> pl.DataFrame:
-    """Every cell of INDEX at every interval: NORMAL, with `(cell, i)` overrides."""
+def evidence(
+    overrides: Override,
+    intervals: Iterable[int] = range(-2, 8),
+    *,
+    index: topology.Index = INDEX,
+) -> pl.DataFrame:
+    """Every cell of `index` at every interval: NORMAL, with `(cell, i)` overrides."""
     rows = [
         {"cell_id": c, "interval_start": t(i), **NORMAL, **overrides.get((c, i), {})}
-        for c in INDEX.of_type(CELL)
+        for c in index.of_type(CELL)
         for i in intervals
     ]
     return pl.DataFrame(rows).select(COLUMNS)

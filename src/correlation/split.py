@@ -16,8 +16,9 @@ cell or site is not even on the list. `split` takes such an incident apart:
    others (also stray alarms, and sites a cut only slowed) stay with the first part.
 
 Known limits: two faults on the same cells one after the other, or that alarm in the same interval,
-are not separated. Every alarm ends in exactly one part. Reads detector output, evidence and the
-SYNTHETIC topology only, never ground truth (Rule 6).
+are not separated; one failure whose sites first alarm in different intervals comes apart if no root
+matches the whole incident. Every alarm ends in exactly one part. Reads detector output, evidence
+and the SYNTHETIC topology only, never ground truth (Rule 6).
 """
 
 from __future__ import annotations
@@ -38,7 +39,7 @@ def split(
     `alarms` and `inputs` as `rank`; the incident's evidence window covers its parts'. Unchanged
     if `inputs.settings.split` is off."""
     whole = (incident, rank(incident, alarms, inputs))
-    if not inputs.settings.split or _explained(*whole, inputs.index):
+    if not inputs.settings.split or _explained(whole[1]):
         return [whole]
     first, *others = _parts(*whole, alarms, inputs)
     opened = min(a.interval_start for a in first)
@@ -46,7 +47,7 @@ def split(
     for own in others:
         inc = part(incident, own, inputs.index)
         ranking = rank(inc, own, inputs)
-        if inc.opened_at != opened and _explained(inc, ranking, inputs.index):
+        if inc.opened_at != opened and _explained(ranking):
             leaving.append((inc, ranking))
         else:
             first = [*first, *own]
@@ -62,7 +63,7 @@ def _parts(
     """`alarms` by the root that cuts their cells off, best root first; the last part may hold
     what no root explains."""
     parts, rest = [], list(alarms)
-    while not _explained(incident, ranking, inputs.index):
+    while not _explained(ranking):
         footprint = _best_footprint(incident, rest, ranking, inputs)
         own = [a for a in rest if a.cell_id in footprint]
         if not own or len(own) == len(rest):
@@ -78,12 +79,10 @@ def _footprint(root: Candidate, index: Index) -> frozenset[str]:
     return frozenset(index.lost_cells(frozenset(root.failed)))
 
 
-def _explained(incident: Incident, ranking: Ranking, index: Index) -> bool:
-    """One cause explains the incident: its #1 root matches a signature and cuts off its cells."""
-    root = ranking.root
-    return root.signature is not None and _footprint(root, index).issuperset(
-        incident.affected_cells
-    )
+def _explained(ranking: Ranking) -> bool:
+    """One cause explains the incident: its #1 root matches a signature and cuts off all its
+    cells."""
+    return ranking.root.signature is not None and ranking.root.purity == 1
 
 
 def _best_footprint(
