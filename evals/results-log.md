@@ -42,6 +42,31 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5 (seed 20131212) | **M12 Step 6 judgment**, code f702be1 (T: latency rule member) | `detector` v2 + `correlation/8-4f645de4`, report run **9dc1cc3f** | isolated 33/34; 41/52 (78.8%); no-impact 6/6 | from full effect: **config_push 0 (baseline 12; T kept)**, congestion not reached, others 0 | 0.29 (4 in 14 days) | 2013-12-02 → 12-15 (14) | isolated 21/24 (87.5%); **degraded 4/7 (57.1%; baseline 7/7)**; compound 3/4 | – |
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5; training 55ff746e; tuned on f76096d0 | **M12 Step 6 judgment** classification report | `classifier` v8, run **89a364d3** | – | – | – | 2013-12-02 → 12-15 (14) | – | **27.9% (12/43; baseline 8/47)**; signature baseline 11/43; pool 12/43 (not met); real as `no_fault` 0/39 |
 
+## Milestone 14 judgment: the rule is kept, the bar is missed (160 judgment schedules, 2026-12-31)
+
+`make many-schedules ARGS="--judgment"`, code 48592c6 (clean), run **897df7bb**, the one read. 160 fresh SYNTHETIC validation schedules (seeds 920001-920160), `detector` v2 and `classifier` v7 in both arms. Baseline: Milestone 13's split (`correlation/10-e5f6b1e3`). Candidate: beside a failed node or link, an overloaded part stays (`correlation/10-c13e7ba8`). Bar, guards and keep rule as fixed in Step 0; nothing is tuned on these numbers.
+
+| Bar | Required | Measured, 95% interval of the change | Met |
+|---|---|---|---|
+| **Backhaul incidents labeled wrong** | <= 10% | 192/1,312 (14.6%) -> 155/1,274 (**12.2%**), -2.5 points [-3.8, -1.3] | **no** |
+| Shared faults, root #1 | falls <= 1 point | 68.0% -> 67.9%, -0.1 [-0.3, 0.0] | yes |
+| Single faults, root #1 | falls <= 1 point | 90.0% -> 90.0%, 0.0 [0.0, 0.0] | yes |
+| Single faults matched by 2+ incidents | rises <= 1 point | 19.6% -> 19.4%, -0.2 [-0.4, -0.1] | yes |
+| Single faults, main incident labeled right | falls <= 1 point | 90.8% -> 90.8%, 0.0 [0.0, 0.0] | yes |
+| Wrong labels, cell_outage | rises <= 1 point | 1.4% -> 1.4%, 0.0 [0.0, 0.0] | yes |
+| Wrong labels, config_push | rises <= 1 point | 4.9% -> 4.9%, 0.0 [0.0, 0.0] | yes |
+| Wrong labels, link_cut | rises <= 1 point | 15.6% -> 15.4%, -0.2 [-0.6, 0.0] | yes |
+| Wrong labels, site_power | rises <= 1 point | 29.6% -> 29.6%, 0.0 [0.0, 0.0] | yes |
+| False incidents per day | <= 1.0 | 0.39 -> 0.37 [0.36, 0.38] | yes |
+
+**Keep rule met** (every guard holds; the fall's cautious end, 1.3 points, is over 1). **Milestone 11's 10% bar is still missed**, as the plan expected. The gain is smaller than on the development schedules (-4.0 points, where the rule was found). Reported: backhaul faults with any wrongly labeled incident 10.7% -> 9.2% (-1.5 [-2.2, -0.9]); shared faults labeled right 74.1%, unchanged.
+
+**What it costs:** a real congestion fault beside a failed node or link is no longer an incident of its own: 2 of the 21 shared congestion faults lose their #1 root (4 -> 2). None of the 21 was labeled right before either.
+
+**What it does not show:** as in Milestone 13, one 14-day traffic period and one topology, on days the models were tuned on.
+
+**Step 3, before it:** `classifier` v7 re-scored on `correlation/10-c13e7ba8`, no refit: 11/49, signature baseline 15/49, both unchanged (classification report run 0dac8b49).
+
 ## Milestone 14 Step 2: the rule meets the keep rule on the development schedules (2026-12-31)
 
 **Development set, not the judgment.** `make many-schedules`, run **a36b0e34**, 160 SYNTHETIC schedules (seeds 900001-900160), `detector` v2 and `classifier` v7 in both arms. Baseline: Milestone 13's split (`correlation/10-e5f6b1e3`, `keep_overload` off). Candidate: beside a failed node or link, an overloaded part stays (`correlation/10-c13e7ba8`).

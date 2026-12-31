@@ -216,3 +216,5 @@ Order: the two detector fixes before the classifier fix, because the classifier 
 **Reported, not a bar:** backhaul faults with any wrongly labeled incident, out of the faults the baseline finds. The fix also changes how many incidents there are, so the rate alone could flatter it.
 
 **Known limits, accepted in advance:** pieces that match the config-push signature (25) or the link-cut signature (24), and main incidents named after a link because only some of the node's sites alarmed (about 35), are not fixed.
+
+**Outcome (2026-12-31; no bar or criterion was changed after the results).** On the judgment schedules (run 897df7bb): backhaul incidents labeled wrong 14.6% -> **12.2%, bar not met**; change -2.5 points [-3.8, -1.3]; every guard holds with its whole interval, so **the rule is kept**. Its cost: a real congestion fault beside a failed node or link no longer gets an incident of its own. Details: `evals/results-log.md`.
