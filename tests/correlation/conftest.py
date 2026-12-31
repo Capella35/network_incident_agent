@@ -46,6 +46,7 @@ def correlate(batch: list[AlarmMessage], until: int = 100) -> list[Incident]:
 
 
 NORMAL = {"traffic_ratio": 1.0, "load_ratio": 0.5, "load_vs_baseline": 1.0}
+HOT = {"traffic_ratio": 1.3, "load_ratio": 0.95, "load_vs_baseline": 1.5}  # overloaded
 SITE, CELL = INDEX.site_type, INDEX.cell_type
 
 Override = dict[tuple[str, int], dict[str, float]]

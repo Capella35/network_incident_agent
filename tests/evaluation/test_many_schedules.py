@@ -68,7 +68,9 @@ CANDIDATE = ms.ArmResult(
 
 
 def _grade(seed: int = 1, baseline: ms.ArmResult = BASELINE) -> ms.Graded:
-    return ms.grade(seed, 14, FAULTS, unsplit=UNSPLIT, arms=(baseline, CANDIDATE))
+    return ms.grade(
+        seed, 14, FAULTS, unsplit=[c.incident for c in UNSPLIT], arms=(baseline, CANDIDATE)
+    )
 
 
 def test_faults_are_grouped_before_splitting_and_graded_in_both_arms() -> None:

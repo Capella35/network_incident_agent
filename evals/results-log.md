@@ -42,6 +42,22 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5 (seed 20131212) | **M12 Step 6 judgment**, code f702be1 (T: latency rule member) | `detector` v2 + `correlation/8-4f645de4`, report run **9dc1cc3f** | isolated 33/34; 41/52 (78.8%); no-impact 6/6 | from full effect: **config_push 0 (baseline 12; T kept)**, congestion not reached, others 0 | 0.29 (4 in 14 days) | 2013-12-02 → 12-15 (14) | isolated 21/24 (87.5%); **degraded 4/7 (57.1%; baseline 7/7)**; compound 3/4 | – |
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5; training 55ff746e; tuned on f76096d0 | **M12 Step 6 judgment** classification report | `classifier` v8, run **89a364d3** | – | – | – | 2013-12-02 → 12-15 (14) | – | **27.9% (12/43; baseline 8/47)**; signature baseline 11/43; pool 12/43 (not met); real as `no_fault` 0/39 |
 
+## Milestone 14 Step 5: what the review found, measured (development schedules, 2026-12-31)
+
+`make many-schedules` on the reviewed code, run **1b2182f9**: every metric identical to Step 2's run a36b0e34, so the clean-up changed no result. Streaming against offline, in process, on 24 development schedules: 1,250 incidents, 0 differences.
+
+The code review found two things the rule does not check. It was judged already, so it is not changed; counted on the 160 SYNTHETIC development schedules (seeds 900001-900160), by a one-off script:
+
+| Overloaded parts the rule keeps | Parts | Truly the same failure | False alarm | Another fault |
+|---|---:|---:|---:|---:|
+| All | 93 | 61 | 31 | 1 (link_cut) |
+| Opened before the failure's part | 4 | 1 | 3 | 0 |
+| Beside a failure that reroutes no traffic | 10 | 2 | 8 | 0 |
+
+None of the 93 was a real congestion fault: the detector catches few of those (25 of 1,385 on the judgment schedules). A detector that catches more would make both checks matter.
+
+**True labels, audited** (same schedules, 8,523 incidents of Milestone 13's split): names agree across the domain model, signatures, injector and reports, and every injected fault has an allowed root level, its own cells and a valid window. The grading is weaker where an incident matches several faults: 100 ties between fault types are decided by the lower fault ID (70 counted as wrong labels), and 58 incidents are graded against a fault with no visible effect (54 wrong). At most about 170 of the 1,030 wrong labels on real faults could come from the grading. Both arms are graded alike; the rule is unchanged.
+
 ## Milestone 14 judgment: the rule is kept, the bar is missed (160 judgment schedules, 2026-12-31)
 
 `make many-schedules ARGS="--judgment"`, code 48592c6 (clean), run **897df7bb**, the one read. 160 fresh SYNTHETIC validation schedules (seeds 920001-920160), `detector` v2 and `classifier` v7 in both arms. Baseline: Milestone 13's split (`correlation/10-e5f6b1e3`). Candidate: beside a failed node or link, an overloaded part stays (`correlation/10-c13e7ba8`). Bar, guards and keep rule as fixed in Step 0; nothing is tuned on these numbers.

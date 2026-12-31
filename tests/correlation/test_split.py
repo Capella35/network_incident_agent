@@ -14,6 +14,7 @@ from correlation.rank import Inputs, Ranking, rank
 from correlation.split import split
 from producer import topology
 from tests.correlation.conftest import (
+    HOT,
     SETTINGS,
     Override,
     alarms,
@@ -117,9 +118,6 @@ def test_a_local_fault_beside_a_cut_leaves_it() -> None:
     )
     _, parts = _split(storm, mesh_inputs(down))
     assert [i.affected_cells for i, _ in parts] == [SITE_1, ("CELL-2-1",)]
-
-
-HOT = {"load_ratio": 0.95, "load_vs_baseline": 1.5, "traffic_ratio": 1.3}
 
 
 def _hot_neighbor(down: tuple[str, ...], *, keep: bool) -> list[tuple[Incident, Ranking]]:

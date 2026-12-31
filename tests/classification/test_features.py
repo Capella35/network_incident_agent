@@ -16,6 +16,7 @@ from common.reports import ATTACH_MARGIN, FieldReport
 from common.telemetry import INTERVAL
 from correlation.rank import Inputs, evidence_lookback
 from tests.correlation.conftest import (
+    HOT,
     INDEX,
     SETTINGS,
     Override,
@@ -94,7 +95,7 @@ CASES: dict[str, tuple[Any, Override, tuple[ChangeEvent, ...], dict[str, float]]
     ),
     "congestion": (
         alarms(["CELL-1-1"], range(3)),
-        each(["CELL-1-1"], range(3), load_ratio=0.95, load_vs_baseline=1.5, traffic_ratio=1.3),
+        each(["CELL-1-1"], range(3), **HOT),
         (),
         {
             "n_alarms": 3,

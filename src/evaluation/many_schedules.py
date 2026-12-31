@@ -51,6 +51,7 @@ from common import alarms, process, splits
 from common.domain import load_domain
 from common.domain.signatures import Predicate, load_signatures
 from correlation.config import Settings, correlator_version, load_settings
+from correlation.group import Incident, group
 from correlation.pipeline import Correlated, correlate
 from correlation.service import load_labeler
 from evaluation import (
@@ -141,23 +142,26 @@ def grade(
     days: int,
     faults: Sequence[Fault],
     *,
-    unsplit: Sequence[Correlated],
+    unsplit: Sequence[Incident],
     arms: tuple[ArmResult, ArmResult],
 ) -> Graded:
     """Both `arms`' incidents (baseline, candidate) on one schedule against its SYNTHETIC
     `faults`, grouped by the `unsplit` incidents (module docstring)."""
-    whole = _by_fault(unsplit, faults)
+    together: dict[str, bool] = defaultdict(bool)  # fault ID -> ever in one incident with another
+    for i in unsplit:
+        found = _impact_faults(i, faults)
+        for f in found:
+            together[f.fault_id] |= len(found) >= SEVERAL
     base, cand = (_by_fault(a.incidents, faults) for a in arms)
     shared: dict[str, Pair] = defaultdict(Pair)
     single: dict[str, Pair] = defaultdict(Pair)
     for f in faults:
-        if f.fault_id in whole:
-            several = any(len(_impact_faults(c, faults)) >= SEVERAL for c in whole[f.fault_id])
-            group = shared if several else single
-            group[f.fault_type] += Pair(
+        if f.fault_id in together:
+            faults_like_it = shared if together[f.fault_id] else single
+            faults_like_it[f.fault_type] += Pair(
                 *(
-                    _tally(f, found.get(f.fault_id, []), arm.category, faults)
-                    for found, arm in zip((base, cand), arms, strict=True)
+                    _tally(f, matched.get(f.fault_id, []), arm.category, faults)
+                    for matched, arm in zip((base, cand), arms, strict=True)
                 )
             )
     false = [sum(not metrics.matched_faults(c.incident, faults) for c in a.incidents) for a in arms]
@@ -171,8 +175,8 @@ def grade(
     )
 
 
-def _impact_faults(c: Correlated, faults: Sequence[Fault]) -> list[Fault]:
-    return [f for f in metrics.matched_faults(c.incident, faults) if f.impact in IMPACTS]
+def _impact_faults(incident: Incident, faults: Sequence[Fault]) -> list[Fault]:
+    return [f for f in metrics.matched_faults(incident, faults) if f.impact in IMPACTS]
 
 
 def _by_fault(
@@ -181,7 +185,7 @@ def _by_fault(
     """Impact fault ID -> the incidents matching it."""
     found: dict[str, list[Correlated]] = defaultdict(list)
     for c in incidents:
-        for f in _impact_faults(c, faults):
+        for f in _impact_faults(c.incident, faults):
             found[f.fault_id].append(c)
     return found
 
@@ -485,8 +489,7 @@ def score(loaded: _Loaded, seed: int) -> SeedScore:
     ).outcomes
 
     until = correlation_report.last_interval(days)
-    no_split = job.baseline.settings.model_copy(update={"split": False})
-    unsplit = correlate(messages, replace(context.inputs, settings=no_split), until=until)
+    unsplit = group(messages, index, settings=job.baseline.settings, until=until)
 
     def run_arm(arm: Arm) -> tuple[ArmResult, pooled_bars.ArmBars]:
         inputs = replace(context.inputs, settings=arm.settings)

@@ -20,8 +20,10 @@ cell or site is not even on the list. `split` takes such an incident apart:
 
 Known limits: two faults on the same cells one after the other, or that alarm in the same interval,
 are not separated; one failure whose sites first alarm in different intervals comes apart if no root
-matches the whole incident. Every alarm ends in exactly one part. Reads detector output, evidence
-and the SYNTHETIC topology only, never ground truth (Rule 6).
+matches the whole incident; step 4 looks only at the first part, so an overload stays an incident of
+its own if the failed node or link is a later part, and it checks neither that the overload began
+after the failure nor that the failure reroutes any traffic. Every alarm ends in exactly one part.
+Reads detector output, evidence and the SYNTHETIC topology only, never ground truth (Rule 6).
 """
 
 from __future__ import annotations
@@ -46,23 +48,32 @@ def split(
     if not inputs.settings.split or _explained(whole[1]):
         return [whole]
     first, *others = _parts(*whole, alarms, inputs)
-    opened = min(a.interval_start for a in first)
-    rerouting = inputs.settings.keep_overload and _matches(
-        rank(part(incident, first, inputs.index), first, inputs), Predicate.SITES_UNREACHABLE
-    )
+    if not others:
+        return [whole]
+    main = _ranked(incident, first, inputs)
+    rerouting = inputs.settings.keep_overload and _matches(main[1], Predicate.SITES_UNREACHABLE)
+    staying: list[AlarmMessage] = []
     leaving = []
     for own in others:
-        inc = part(incident, own, inputs.index)
-        ranking = rank(inc, own, inputs)
+        inc, ranking = _ranked(incident, own, inputs)
         effect = rerouting and _matches(ranking, Predicate.OVERLOAD)
-        if inc.opened_at != opened and _explained(ranking) and not effect:
+        if inc.opened_at != main[0].opened_at and _explained(ranking) and not effect:
             leaving.append((inc, ranking))
         else:
-            first = [*first, *own]
+            staying += own
     if not leaving:
         return [whole]
-    inc = part(incident, first, inputs.index)
-    return [(inc, rank(inc, first, inputs)), *leaving]
+    if staying:
+        main = _ranked(incident, [*first, *staying], inputs)
+    return [main, *leaving]
+
+
+def _ranked(
+    incident: Incident, alarms: Sequence[AlarmMessage], inputs: Inputs
+) -> tuple[Incident, Ranking]:
+    """The part of `incident` that `alarms` form, ranked."""
+    own = part(incident, alarms, inputs.index)
+    return own, rank(own, alarms, inputs)
 
 
 def _parts(
@@ -78,8 +89,7 @@ def _parts(
             break
         parts.append(own)
         rest = [a for a in rest if a.cell_id not in footprint]
-        incident = part(incident, rest, inputs.index)
-        ranking = rank(incident, rest, inputs)
+        incident, ranking = _ranked(incident, rest, inputs)
     return [*parts, rest]
 
 
@@ -112,7 +122,7 @@ def _best_footprint(
     cells = frozenset(incident.affected_cells)
     found = [(c.score, c) for c in ranking.candidates if c.signature is not None]
     for own in by_site.values():
-        root = rank(part(incident, own, inputs.index), own, inputs).root
+        root = _ranked(incident, own, inputs)[1].root
         if root.signature is not None:
             purity = len(cells & _footprint(root, inputs.index)) / len(cells)
             found.append(

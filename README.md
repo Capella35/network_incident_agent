@@ -243,6 +243,26 @@ One schedule holds too few such cases to judge, so this was judged on **160 fres
 
 Run: `0f321fb6`. Details: `evals/results-log.md`.
 
+### Backhaul labels after the split (Milestone 14, validation only)
+
+When a node or link fails, traffic is rerouted and can overload neighboring sites. The split took those sites off as incidents of their own, and they were labeled as other faults. Now, **beside a failed node or link, an overloaded part stays in that failure's incident**.
+
+| On 160 new judgment schedules | Required | Before | After | Met |
+|---|---|---|---|---|
+| Backhaul incidents labeled wrong | ≤ 10% | 14.6% | **12.2%** | **no** |
+| Two-fault incidents, right root ranked #1 | falls ≤ 1 point | 68.0% | 67.9% | yes |
+| Single faults, right root ranked #1 | falls ≤ 1 point | 90.0% | 90.0% | yes |
+| Single faults spread over 2+ incidents | rises ≤ 1 point | 19.6% | 19.4% | yes |
+| False incidents per day | ≤ 1.0 | 0.39 | 0.37 | yes |
+
+**The rule is kept, but the 10% bar is still missed.** Wrong labels fell by 2.5 points (95% interval 1.3 to 3.8; at least 1 needed), and all nine limits held.
+
+- **What it costs:** real congestion beside a failed node or link no longer gets an incident of its own. 2 of 21 such faults lost their right root; none was labeled right before either.
+- **What it does not check:** that the overload began after the failure, or that the failure rerouted any traffic. On 160 development schedules that was 4 and 10 of the 93 parts it kept; none was a real congestion fault.
+- **Smaller than in development:** the fall was 4.0 points on the schedules where the rule was found.
+
+Run: `897df7bb`. Details: `evals/results-log.md`.
+
 ## Quick start
 
 Needs Docker Desktop (~5 GB memory), [`uv`](https://docs.astral.sh/uv/) and Python 3.11; on macOS also `brew install libomp` (XGBoost).
@@ -311,8 +331,9 @@ specs/  evals/  docs/   # specs and milestone plans; eval cases and results; com
 - **Validation numbers are optimistic:** detectors, correlator settings and the classifier were all tuned on those weeks. Only the test numbers are unbiased, and they are measured on one 17-day window.
 - **Congestion is mostly missed** (3/13 on test; 0/10 on the last hold-out, after three methods, none of which caught it within the false-incident cap), and **false incidents exceed the budget on the holiday weeks** (1.59/day).
 - **The classifier never labels "no fault"** as tuned, so every false incident is mislabeled; on real faults it beats the signature baseline on test, but not overall on Milestone 12's hold-out (12/43 against 11/43 mislabels).
-- **An incident with two faults can still point at the wrong root.** Splitting (Milestone 13) raised the right root from 27.3% to 67.3% of such faults, so about a third are still wrong; for config pushes the right root comes first in 225 of 395. Splitting also raised wrong labels on backhaul incidents to 13.9%.
-- **The meshed topology (Milestones 10-13) is measured on validation weeks only;** its own test numbers would need a fresh test window. The dying-gasp rates are assumptions from domain knowledge, not measured from any network.
+- **An incident with two faults can still point at the wrong root.** Splitting (Milestone 13) raised the right root from 27.3% to 67.3% of such faults, so about a third are still wrong; for config pushes the right root comes first in 225 of 395. Splitting also raised wrong labels on backhaul incidents; after Milestone 14's rule 12.2% are still wrong, over the 10% bar.
+- **Some "true" labels are doubtful.** An incident that matches several injected faults is graded against the one sharing the most cells, and a tie goes to the lower fault ID. On 160 development schedules this, or a match to a fault with no visible effect, could explain at most about 170 of the 1,030 wrong labels on real faults.
+- **The meshed topology (Milestones 10-14) is measured on validation weeks only;** its own test numbers would need a fresh test window. The dying-gasp rates are assumptions from domain knowledge, not measured from any network.
 - **A site whose outage began before the evidence window is judged silent** (no dying gasp seen), so its uplinks rank first. Left as it was: fixing it changes ranking after the hold-out judgment, so a fix would need a fresh schedule and its own judgment.
 - **Small scale:** 144 grid squares, one aggregation layer, 73 test faults, and 6 test incidents for the agent (25 questions). The confidence intervals are wide.
 - **The data is from 2013–2014** and covers voice, SMS and internet activity, not modern 5G RAN counters.
