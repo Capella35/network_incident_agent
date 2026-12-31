@@ -25,7 +25,7 @@ FAULTS = (
     fault("A", "site_power", SITE_1, 10, 20),  # with B in one baseline incident: shared
     fault("B", "cell_outage", ("CELL-2-1",), 12, 20),
     fault("C", "backhaul", ("CELL-3-1",), 40, 46),  # shares its incident only with N: single
-    fault("N", "link_cut", ("CELL-3-1",), 41, 46, impact=Impact.NONE),
+    fault("N", "link_cut", ("CELL-3-1",), 43, 44, impact=Impact.NONE),
     fault("D", "cell_outage", ("CELL-1-1",), 60, 66),  # single; the candidate loses it
     fault("E", "cell_outage", ("CELL-1-1",), 100, 103),  # no baseline incident: in no group
 )
@@ -36,7 +36,10 @@ UNSPLIT = [
     correlated("false", ("CELL-3-1",), 1, (90, 90), ("CELL-3-1",)),
 ]
 NO_LABELS = labels.Mislabels(
-    labels.Rate(0, 0), dict.fromkeys(load_domain().faults, labels.Rate(1, 10))
+    labels.Rate(0, 0), dict.fromkeys(load_domain().faults, labels.Rate(1, 10)), unclear=1
+)
+BY_CELLS = replace(
+    NO_LABELS, by_category=dict.fromkeys(load_domain().faults, labels.Rate(2, 10)), unclear=0
 )
 BASELINE = ms.ArmResult(
     UNSPLIT,
@@ -47,6 +50,7 @@ BASELINE = ms.ArmResult(
         "INC-false": "congestion",
     },
     NO_LABELS,
+    BY_CELLS,
 )
 CANDIDATE = ms.ArmResult(
     [
@@ -64,6 +68,7 @@ CANDIDATE = ms.ArmResult(
         "INC-E": "cell_outage",
     },
     NO_LABELS,
+    BY_CELLS,
 )
 
 
@@ -138,7 +143,10 @@ def _result(wrong: tuple[int, int], single: tuple[int, int] = (90, 90)) -> ms.Re
         for w in wrong
     )
     return ms.summarize(
-        [ms.Graded(s, 14, shared, alone, (7, 7), (said[0], said[1])) for s in range(100)]
+        [
+            ms.Graded(s, 14, shared, alone, (7, 7), (said[0], said[1]), (BY_CELLS, BY_CELLS))
+            for s in range(100)
+        ]
     )
 
 
@@ -228,8 +236,12 @@ def test_a_development_run_is_logged_with_its_schedules(
     assert "seeds 900001-900160" in out and "SYNTHETIC" in out
     assert "| Root #1, isolated | >= 85% | 160/320 (50.0%) | **no** |" in out  # pooled bars
     assert "| **overall** | 320 | 0 -> 160 | 0 -> 0 | 160 -> 320 | 0 -> 0 |" in out
+    both_rules = "320/1600 (20.0%) | 160/1600 (10.0%)"
+    assert f"| backhaul | {both_rules} | {both_rules} |" in out
+    assert "| Unclear | 0 | 160 | 0 | 160 |" in out
     (run,) = mlflow.search_runs(experiment_names=[ms.EXPERIMENT], output_format="list")
     assert run.data.tags["role"] == "development"
+    assert run.data.metrics["unclear.candidate"] == 160
     assert run.data.metrics["shared.root_first.candidate"] == 0.5
     schedules = mlflow.artifacts.load_dict(f"{run.info.artifact_uri}/schedules.json")
     assert schedules["900001"] == "fp-900001"

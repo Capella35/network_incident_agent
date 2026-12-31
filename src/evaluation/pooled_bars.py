@@ -56,15 +56,17 @@ def incident_bars(arms: Sequence[ArmBars]) -> list[Bar]:
     """What one arm's incidents decide."""
     return [
         *mesh_bars.incident_bars([a.mesh for a in arms]),
-        *m11_bars.mislabel_bars(_pooled_mislabels([a.mislabels for a in arms])),
+        *m11_bars.mislabel_bars(pooled_mislabels([a.mislabels for a in arms])),
     ]
 
 
-def _pooled_mislabels(each: Sequence[labels.Mislabels]) -> labels.Mislabels:
+def pooled_mislabels(each: Sequence[labels.Mislabels]) -> labels.Mislabels:
+    """The counts of several schedules' incidents, added up."""
     none = labels.Rate(0, 0)
     return labels.Mislabels(
         sum((m.overall for m in each), none),
         {c: sum((m.by_category[c] for m in each), none) for c in load_domain().faults},
+        sum(m.unclear for m in each),
     )
 
 

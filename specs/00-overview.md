@@ -224,11 +224,11 @@ Order: the two detector fixes before the classifier fix, because the classifier 
 *Set on 2026-12-31 by the user, before any Milestone 15 code (Rule 5). Earlier milestones' bars, misses and verdicts stay as recorded; nothing below rewrites them.*
 
 **Why.** Measured on 160 SYNTHETIC development schedules:
-- **Labels:** an incident that matches several faults can be graded against the wrong one: 100 ties between fault types are decided by the lower fault ID, and 58 incidents are graded against a fault with no visible effect. At most about 170 of 1,030 wrong labels on real faults.
+- **Labels:** an incident that matches several faults can be graded against the wrong one: 100 ties between fault types are decided by the lower fault ID, and 58 incidents are graded against a fault of impact `none`. At most about 170 of 1,030 wrong labels on real faults.
 - **Congestion:** 842 of 1,383 congestion faults (61%) never reach their cell's capacity, and the others can carry far more than it (up to 195% on the training faults).
 - **Power losses:** 29.6% of site-power incidents are labeled wrong, 457 of 481 as `link_cut`; a dying gasp was seen in 18% of those.
 
-**A. Label matching (evaluation only).** Faults with impact `none` are skipped; each alarm votes for the faults on its cell at its interval; a tie goes to the fault whose onset is nearest the incident's first alarm; if fault types are still tied, the incident is **unclear**, left out of the wrong-label rate and counted beside it. The rule never reads the system's own root or label.
+**A. Label matching (evaluation only).** Each alarm votes for the faults on its cell at its interval, and the most votes win; a tie goes to the fault whose onset is nearest the incident's first alarm; if fault types are still tied, the incident is **unclear**, left out of the wrong-label rate and counted beside it. The rule never reads the system's own root or label. *Changed by the user on 2026-12-31, in Step 1, before any judgment:* the plan first skipped faults of impact `none` as unable to raise an alarm. They can: they still slow their cells by 5% to 50%, and skipping them turned 52 link-cut incidents into false ones, one with 167 alarms on 80 cells.
 
 **B. Congestion (injector, MODELED).** Demand peaks at 110-180% of the capacity, at or above it for at least 3 intervals on at least half of the root's cells, with a factor of at most 3 on normal traffic. Carried traffic stops at the capacity, or at the normal traffic if that is higher; latency and drops follow the demand.
 

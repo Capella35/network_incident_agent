@@ -42,6 +42,27 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5 (seed 20131212) | **M12 Step 6 judgment**, code f702be1 (T: latency rule member) | `detector` v2 + `correlation/8-4f645de4`, report run **9dc1cc3f** | isolated 33/34; 41/52 (78.8%); no-impact 6/6 | from full effect: **config_push 0 (baseline 12; T kept)**, congestion not reached, others 0 | 0.29 (4 in 14 days) | 2013-12-02 → 12-15 (14) | isolated 21/24 (87.5%); **degraded 4/7 (57.1%; baseline 7/7)**; compound 3/4 | – |
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5; training 55ff746e; tuned on f76096d0 | **M12 Step 6 judgment** classification report | `classifier` v8, run **89a364d3** | – | – | – | 2013-12-02 → 12-15 (14) | – | **27.9% (12/43; baseline 8/47)**; signature baseline 11/43; pool 12/43 (not met); real as `no_fault` 0/39 |
 
+## Milestone 15 Step 1: the label rule, old and new side by side (development schedules, 2026-12-31)
+
+`make many-schedules`, run **59510c15**, 160 SYNTHETIC development schedules (seeds 900001-900160), **the faults of Milestones 12-14** (the injector is unchanged so far), `detector` v2, `classifier` v7. Earlier rule: the matched fault sharing the most cells, then the lower ID. New rule: the fault most of the incident's alarms fall on, then the nearest onset.
+
+| True category | Current correlator (`correlation/10-c13e7ba8`), earlier rule | New rule |
+|---|---:|---:|
+| cell_outage | 19/1,612 (1.2%) | 23/1,615 (1.4%) |
+| site_power | 481/1,626 (29.6%) | 473/1,616 (29.3%) |
+| backhaul | 147/1,297 (11.3%) | 137/1,281 (10.7%) |
+| link_cut | 249/1,802 (13.8%) | 249/1,797 (13.9%) |
+| congestion | 19/19 | 19/19 |
+| config_push | 52/1,281 (4.1%) | 72/1,309 (5.5%) |
+| no_fault | 793/793 | 793/793 |
+| **overall** | 1,760/8,430 (20.9%) | 1,766/8,430 (20.9%) |
+
+**The rule was not hiding a better system:** single labels move, the overall rate does not. Up to 170 wrong labels had been in doubt; about as many became wrong as became right. No incident is unclear. Root #1 does not change.
+
+**Stored schedules:** 3 of 115 training incidents change label (alarms on the new fault: 90 of 114, 43 of 67, 93 of 102); 0 of 49 validation incidents. `make classification-report` still accepts v7, 11/49.
+
+**The rule was corrected during the step (the project owner):** it first skipped faults of impact `none` as unable to raise an alarm. Reading 30 changed labels showed they can: 52 link-cut incidents had become false ones, 10 of them with 4 to 167 alarms. With 1 or 2 alarms, as in the other 42, a mild cut and a coincidence cannot be told apart; they count as link cuts, as before. The entry below calls these faults "no visible effect"; that wording was wrong.
+
 ## Milestone 14 Step 5: what the review found, measured (development schedules, 2026-12-31)
 
 `make many-schedules` on the reviewed code, run **1b2182f9**: every metric identical to Step 2's run a36b0e34, so the clean-up changed no result. Streaming against offline, in process, on 24 development schedules: 1,250 incidents, 0 differences.

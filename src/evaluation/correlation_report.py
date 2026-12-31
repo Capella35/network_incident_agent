@@ -154,6 +154,8 @@ class CorrelationResult:
     overall: Counts
     by_type: dict[str, Counts]  # every real fault type, sorted by name
     misranks: tuple[Misrank, ...]  # in incident order
+    unclear: int = 0  # matched, but faults of different types fit equally well: in no row
+    no_cause: int = 0  # matched, but no alarm falls on a fault: in no row
 
     @property
     def compression(self) -> float | None:
@@ -171,7 +173,8 @@ def measure(
     start, end = milan.window(days)
     rows = {t: Counts() for t in load_domain().real_faults()}
     matched = [(c, metrics.matched_faults(c.incident, faults)) for c in correlated]
-    graded = [(c, found, metrics.graded_fault(c.incident, found)) for c, found in matched if found]
+    grades = [(c, found, metrics.grade(c.incident, found)) for c, found in matched if found]
+    graded = [(c, found, g.fault) for c, found, g in grades if g.fault is not None]
     for c, found, fault in graded:
         rows[fault.fault_type] += _incident_counts(c, fault, merge=len(found) >= SEVERAL)
     hits = Counter(f.fault_id for _, found in matched for f in found)
@@ -188,6 +191,8 @@ def measure(
         alarms=sum(len(c.incident.alarm_ids) for c in correlated),
         incidents=len(correlated),
         false_incidents=sum(not found for _, found in matched),
+        unclear=sum(g.unclear for *_, g in grades),
+        no_cause=sum(g.fault is None and not g.unclear for *_, g in grades),
         overall=sum(rows.values(), Counts()),
         by_type=rows,
         misranks=tuple(m for m in diagnosed if m is not None),
@@ -294,6 +299,8 @@ def render(
         f"{report.num(result.compression)} alarms per incident.",
         f"- False incidents: {result.false_incidents} ({result.false_per_day:.2f} per day; the "
         f"provisional M2 grouping of the same alarms: {m2_false_per_day:.2f} per day).",
+        f"- Matched but graded against no fault: {result.unclear} unclear (faults of different "
+        f"types fit equally well), {result.no_cause} with no alarm on a fault.",
         "",
         "Rates: root #1 and #1-2 of multi-cell incidents; merges of matched incidents; splits of "
         "matched faults; matched compression = alarms / incidents of the row (false incidents "

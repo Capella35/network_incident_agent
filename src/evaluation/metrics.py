@@ -8,6 +8,9 @@
   fault window widened by one interval on each side. Incidents matching no fault are false
   incidents. A fault is detected iff an alarm falls on one of its cells inside that widened
   window (every such alarm belongs to a matching incident, so this is the same thing).
+- **Grading** (milestone 15): the one fault an incident's label and root are judged against
+  (`grade`), from what each of its alarms fell on. It reads the incident's alarms and the ground
+  truth only, never the system's own root or label.
 - **Delay** in intervals from the fault onset to its first matching alarm (0 if the alarm is at
   or one interval before onset). Missed faults are right-censored at the last interval that could
   still have matched (end + tolerance, or the evaluated window's end if sooner), and the median is
@@ -22,9 +25,10 @@ from __future__ import annotations
 import itertools
 import math
 import statistics
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from statistics import NormalDist
 from typing import Protocol
 
@@ -129,6 +133,8 @@ class Span(Protocol):
     def opened_at(self) -> datetime: ...
     @property
     def updated_at(self) -> datetime: ...
+    @property
+    def alarm_at(self) -> Sequence[tuple[str, datetime]]: ...
 
 
 def matched_faults(incident: Span, faults: Sequence[Fault]) -> list[Fault]:
@@ -137,8 +143,42 @@ def matched_faults(incident: Span, faults: Sequence[Fault]) -> list[Fault]:
     return [f for f in faults if matches(incident.opened_at, end, incident.affected_cells, f)]
 
 
-def graded_fault(incident: Span, found: Sequence[Fault]) -> Fault:
-    """The matched fault sharing the most cells with the incident, then the lower ID."""
+@dataclass(frozen=True)
+class Grade:
+    """What an incident is graded against: a fault, or None if it is false or `unclear`."""
+
+    fault: Fault | None
+    unclear: bool = False  # faults of different types fit it equally well
+
+
+def grade(incident: Span, faults: Sequence[Fault]) -> Grade:
+    """The fault that explains most of the incident's alarms: each alarm votes for the faults it
+    matches (`matches`), one of impact `none` too (it still slows its cells, so it can raise
+    alarms). Ties go to the onset nearest the incident's first alarm. Still tied: unclear if
+    their types differ, else the lower ID. False if no alarm has a fault."""
+    found = matched_faults(incident, faults)
+    votes = Counter(
+        f for cell, at in incident.alarm_at for f in found if matches(at, at + INTERVAL, (cell,), f)
+    )
+    if not votes:
+        return Grade(None)
+
+    def fit(f: Fault) -> tuple[int, timedelta]:
+        return -votes[f], abs(f.onset - incident.opened_at)
+
+    best = min(map(fit, votes))
+    tied = [f for f in votes if fit(f) == best]
+    if len({f.fault_type for f in tied}) > 1:
+        return Grade(None, unclear=True)
+    return Grade(min(tied, key=lambda f: f.fault_id))
+
+
+def graded_by_cells(incident: Span, faults: Sequence[Fault]) -> Fault | None:
+    """The rule before milestone 15, kept to report both: the matched fault sharing the most
+    cells with the incident, then the lower ID; None if it matches none."""
+    found = matched_faults(incident, faults)
+    if not found:
+        return None
     cells = set(incident.affected_cells)
     return min(found, key=lambda f: (-len(cells & set(f.cells)), f.fault_id))
 

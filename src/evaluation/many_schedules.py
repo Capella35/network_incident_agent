@@ -16,7 +16,8 @@ specs/09-evals.md):
 - a fault is **right** if its **main incident**, the one holding most of its cells (then the
   one opened first), ranks its root #1; a fault no incident matches is wrong;
 - wrong labels are per incident, each arm over its own (`labels.mislabels`). Beside them, per
-  fault: whether any incident graded against it has another label;
+  fault: whether any incident graded against it has another label. The same rates under the label
+  rule before milestone 15 (`metrics.graded_by_cells`) are reported beside them;
 - 95% intervals from a paired bootstrap over schedules.
 Beside it the report prints Milestone 11's bars pooled over the schedules (`pooled_bars`).
 
@@ -122,6 +123,7 @@ class ArmResult:
     incidents: Sequence[Correlated]
     category: Mapping[str, str]  # incident ID -> predicted fault category
     mislabels: labels.Mislabels
+    by_cells: labels.Mislabels  # under the label rule before milestone 15
 
 
 @dataclass(frozen=True)
@@ -135,6 +137,7 @@ class Graded:
     single: dict[str, Pair]
     false_incidents: tuple[int, int]
     mislabels: tuple[labels.Mislabels, labels.Mislabels]
+    by_cells: tuple[labels.Mislabels, labels.Mislabels]
 
 
 def grade(
@@ -172,6 +175,7 @@ def grade(
         dict(single),
         (false[0], false[1]),
         (arms[0].mislabels, arms[1].mislabels),
+        (arms[0].by_cells, arms[1].by_cells),
     )
 
 
@@ -220,7 +224,7 @@ def _tally(
             any(
                 category[c.incident.incident_id] != fault.fault_type
                 for c in incidents
-                if labels.graded_of(c.incident, faults) == fault
+                if metrics.grade(c.incident, faults).fault == fault
             )
         ),
     )
@@ -283,6 +287,9 @@ class Result:
     any_mislabel: Estimate  # faults of the `judged` type with any wrongly labeled incident
     shared: dict[str, Pair]  # by fault type, over all schedules
     single: dict[str, Pair]
+    # Pooled counts per arm, under the label rule and under the one before milestone 15.
+    pooled: tuple[labels.Mislabels, labels.Mislabels]
+    pooled_by_cells: tuple[labels.Mislabels, labels.Mislabels]
 
 
 def judged() -> str:
@@ -343,7 +350,16 @@ def summarize(graded: Sequence[Graded]) -> Result:
         ),
         shared=_by_type([g.shared for g in graded]),
         single=_by_type([g.single for g in graded]),
+        pooled=_per_arm([g.mislabels for g in graded]),
+        pooled_by_cells=_per_arm([g.by_cells for g in graded]),
     )
+
+
+def _per_arm(
+    each: Sequence[tuple[labels.Mislabels, labels.Mislabels]],
+) -> tuple[labels.Mislabels, labels.Mislabels]:
+    pool = pooled_bars.pooled_mislabels
+    return pool([b for b, _ in each]), pool([c for _, c in each])
 
 
 def _by_type(rows: Sequence[Mapping[str, Pair]]) -> dict[str, Pair]:
@@ -499,7 +515,9 @@ def score(loaded: _Loaded, seed: int) -> SeedScore:
         category = predicted.select(columns.KEY, columns.CATEGORY).iter_rows()
         mesh = mesh_bars.measure(outcomes, incidents, truth.faults, days=days, index=index)
         wrong = labels.mislabels(rows, predicted)
-        return ArmResult(incidents, dict(category), wrong), pooled_bars.ArmBars(mesh, wrong)
+        by_cells = labels.mislabels(rows, predicted, truth=labels.BY_CELLS)
+        result = ArmResult(incidents, dict(category), wrong, by_cells)
+        return result, pooled_bars.ArmBars(mesh, wrong)
 
     (base, base_bars), (cand, cand_bars) = run_arm(job.baseline), run_arm(job.candidate)
     return SeedScore(
@@ -571,6 +589,7 @@ def render(
             f"{_change(r.any_mislabel)}; shared faults labeled right {_change(r.shared_labeled)}.",
             *_type_table("Shared faults", r.shared),
             *_type_table("Single faults", r.single),
+            *_rule_table(r),
             *pooled_bars.render(earlier),
             "",
         ]
@@ -596,6 +615,30 @@ def _type_table(title: str, by_type: Mapping[str, Pair]) -> list[str]:
     ]
 
 
+def _rule_table(r: Result) -> list[str]:
+    """Wrong labels under both label rules, per arm."""
+    (base, cand), (old_base, old_cand) = r.pooled, r.pooled_by_cells
+    arms = (old_base, base, old_cand, cand)
+    return [
+        "",
+        "## Wrong labels under both label rules",
+        "",
+        "Earlier rule: the matched fault sharing the most cells, then the lower ID. Current rule: "
+        "the fault most of the incident's alarms fall on, then the nearest onset; unclear "
+        "incidents are in no rate.",
+        "",
+        "| True category | Baseline, earlier rule | Baseline | Candidate, earlier rule "
+        "| Candidate |",
+        "|---|---:|---:|---:|---:|",
+        *(
+            f"| {t} | " + " | ".join(m.by_category[t].text() for m in arms) + " |"
+            for t in load_domain().faults
+        ),
+        "| **overall** | " + " | ".join(m.overall.text() for m in arms) + " |",
+        "| Unclear | " + " | ".join(str(m.unclear) for m in arms) + " |",
+    ]
+
+
 def mlflow_metrics(r: Result) -> dict[str, float]:
     named = {
         "shared.root_first": r.shared_root,
@@ -607,7 +650,11 @@ def mlflow_metrics(r: Result) -> dict[str, float]:
         "any_mislabel": r.any_mislabel,
         **{f"mislabels.{t}": e for t, e in r.mislabels.items()},
     }
-    out = {"keep": float(keep(r))}
+    out = {
+        "keep": float(keep(r)),
+        "unclear.baseline": float(r.pooled[0].unclear),
+        "unclear.candidate": float(r.pooled[1].unclear),
+    }
     for name, e in named.items():
         out |= {
             f"{name}.baseline": e.baseline,

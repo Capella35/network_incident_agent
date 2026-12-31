@@ -214,11 +214,8 @@ def _root(
     ranking did (`RootCounts`)."""
     out = {str(i): RootCounts() for i in IMPACTS}
     for c, found in matched:
-        mattering = [f for f in found if f.impact in IMPACTS]
-        if not mattering:
-            continue
-        graded = metrics.graded_fault(c.incident, mattering)
-        if len(graded.cells) < SEVERAL:
+        graded = metrics.grade(c.incident, found).fault
+        if graded is None or graded.impact not in IMPACTS or len(graded.cells) < SEVERAL:
             continue
         rank = graded.rank_in(c.ranking.candidates)
         twin = index.lost_cells(frozenset(c.ranking.root.failed)) == index.lost_cells(graded.failed)

@@ -77,8 +77,12 @@ class Scored:
 def confusion(labeled: pl.DataFrame, predicted: pl.DataFrame) -> Counter[tuple[str, str]]:
     """Incident counts by (true category, predicted category). Raises ValueError for a category
     the domain does not know (it would drop out of the matrix)."""
-    joined = labeled.select(columns.KEY, labels.LABEL).join(
-        predicted.select(columns.KEY, columns.CATEGORY), on=columns.KEY
+    joined = (
+        labeled.select(columns.KEY, labels.LABEL)
+        .drop_nulls()
+        .join(  # null: unclear
+            predicted.select(columns.KEY, columns.CATEGORY), on=columns.KEY
+        )
     )
     counts = Counter(joined.select(labels.LABEL, columns.CATEGORY).iter_rows())
     known = load_domain().faults

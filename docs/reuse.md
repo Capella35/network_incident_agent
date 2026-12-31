@@ -82,6 +82,6 @@ Search before you write (`CLAUDE.md` → Code quality). Existing helpers, by mod
 - `evaluation.classification_report.scored` / `require_current` / `classifier_champion`
 - `tests/evaluation/conftest.py` (`labeled_incidents`, `labeler_output`)
 - `agent.tools.signature_checks` / `known_nodes` / `parents`
-- `evaluation.metrics.matched_faults` / `graded_fault` (an incident's SYNTHETIC fault)
+- `evaluation.metrics.matched_faults` (the SYNTHETIC faults an incident overlaps) / `grade` (the one its label and root are judged against, or unclear; M15)
 - `tests/agent/conftest.py` (`FakeDb`, `FakeWriter`, `ScriptedProvider`, `AGENT_ON`)
 - `tests/console/test_human_gate.py` (`grants`: the schema files' GRANTs; `writes_outside_actions`)
