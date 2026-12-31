@@ -27,7 +27,16 @@ def test_shipped_settings_load() -> None:
 )
 def test_bad_settings_are_refused(overrides: dict[str, Any], message: str) -> None:
     with pytest.raises(ValidationError, match=re.escape(message)):
-        Settings(**{"window": 1, "settle": 6, "weights": WEIGHTS, "split": True, **overrides})
+        Settings(
+            **{
+                "window": 1,
+                "settle": 6,
+                "weights": WEIGHTS,
+                "split": True,
+                "keep_overload": True,
+                **overrides,
+            }
+        )
 
 
 def test_a_signature_change_gives_a_new_correlator_version(monkeypatch: pytest.MonkeyPatch) -> None:

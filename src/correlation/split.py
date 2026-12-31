@@ -14,6 +14,9 @@ cell or site is not even on the list. `split` takes such an incident apart:
    off all its cells, and it does not open in the same interval as the first part: one failure
    takes its cells down together, so parts that open together are most likely one cause. The
    others (also stray alarms, and sites a cut only slowed) stay with the first part.
+4. Beside a failed node or link, a part whose #1 root matches the overload signature stays too
+   (milestone 14, `keep_overload`): the rerouted traffic overloads neighbor sites, which is an
+   effect of the failure and not a second one.
 
 Known limits: two faults on the same cells one after the other, or that alarm in the same interval,
 are not separated; one failure whose sites first alarm in different intervals comes apart if no root
@@ -27,6 +30,7 @@ from collections import defaultdict
 from collections.abc import Sequence
 
 from common.alarms import AlarmMessage
+from common.domain.signatures import Predicate, load_signatures
 from correlation.group import Incident, part
 from correlation.rank import Candidate, Inputs, Ranking, rank
 from producer.topology import Index
@@ -43,11 +47,15 @@ def split(
         return [whole]
     first, *others = _parts(*whole, alarms, inputs)
     opened = min(a.interval_start for a in first)
+    rerouting = inputs.settings.keep_overload and _matches(
+        rank(part(incident, first, inputs.index), first, inputs), Predicate.SITES_UNREACHABLE
+    )
     leaving = []
     for own in others:
         inc = part(incident, own, inputs.index)
         ranking = rank(inc, own, inputs)
-        if inc.opened_at != opened and _explained(ranking):
+        effect = rerouting and _matches(ranking, Predicate.OVERLOAD)
+        if inc.opened_at != opened and _explained(ranking) and not effect:
             leaving.append((inc, ranking))
         else:
             first = [*first, *own]
@@ -83,6 +91,11 @@ def _explained(ranking: Ranking) -> bool:
     """One cause explains the incident: its #1 root matches a signature and cuts off all its
     cells."""
     return ranking.root.signature is not None and ranking.root.purity == 1
+
+
+def _matches(ranking: Ranking, predicate: Predicate) -> bool:
+    signature = ranking.root.signature
+    return signature is not None and load_signatures()[signature].predicate is predicate
 
 
 def _best_footprint(

@@ -21,5 +21,9 @@ weights:
   coverage: 1.0
   purity: 1.0
 # Milestone 13: split an incident that no single root explains into one per cause. false = as up to
-# Milestone 12: the baseline of `make many-schedules`.
+# Milestone 12.
 split: true
+# Milestone 14: beside a failed node or link, a part that looks overloaded stays with it (rerouted
+# traffic overloads its neighbors). false = Milestone 13's split: the baseline of
+# `make many-schedules`.
+keep_overload: true

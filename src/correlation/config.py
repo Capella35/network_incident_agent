@@ -43,6 +43,7 @@ class Settings(FrozenModel):
     settle: PositiveInt  # gap (intervals) beyond which an incident takes no more alarms
     weights: Weights
     split: bool  # one incident per cause (milestone 13; `correlation.split`)
+    keep_overload: bool  # `split` keeps an overloaded neighbor with a failed node or link (M14)
 
     @model_validator(mode="after")
     def _settle_covers_window(self) -> Self:
@@ -63,8 +64,9 @@ def load_settings() -> Settings:
 # keep the candidates' order (deeper first) instead of sorting by cell ID. 8: milestone 11, a site
 # that lost service and sent no dying gasp as it did ranks after the links it ties with (5 to 7:
 # local builds of this rule, never committed; DECISIONS.md 2026-12-25). 9: milestone 13, an
-# incident that one root does not explain is split by cause (`correlation.split`).
-REVISION = 9
+# incident that one root does not explain is split by cause (`correlation.split`). 10: milestone 14,
+# the split keeps an overloaded neighbor with the failed node or link beside it.
+REVISION = 10
 
 
 def correlator_version(settings: Settings) -> str:

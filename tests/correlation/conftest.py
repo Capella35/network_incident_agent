@@ -28,6 +28,7 @@ SETTINGS = Settings.model_validate(
         "settle": 6,
         "weights": {"signature": 1, "coverage": 1, "purity": 1},
         "split": True,
+        "keep_overload": True,
     }
 )
 
