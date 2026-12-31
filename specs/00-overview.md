@@ -182,3 +182,37 @@ Order: the two detector fixes before the classifier fix, because the classifier 
 **Known limit, accepted in advance:** two faults on the same cells one after the other (94 of the 677 two-fault incidents) are not split.
 
 **Outcome (2026-12-30; no bar or criterion was changed after the results).** On the judgment schedules (run 0f321fb6): shared faults root #1 27.3% -> **67.3%, bar met**; gain +40.0 points [+37.4, +42.7]; every guard holds with its whole interval, so **the split is kept**. A second known limit came from the rule as built: faults that alarm in the same interval are not split. Reported beside it: backhaul mislabels rise from 6.5% to 13.9%, over Milestone 11's 10% bar. Details: `evals/results-log.md`.
+
+## Definition of done — Milestone 14 (backhaul labels, stretch)
+
+*Set on 2026-12-30 by the user, before any Milestone 14 code (Rule 5). Earlier milestones' bars, misses and verdicts stay as recorded; nothing below rewrites them.*
+
+**Why.** Milestone 13's split raised wrong labels on backhaul incidents from 6.5% to 13.9%. The classifier is not the cause: on 160 SYNTHETIC development schedules the label is wrong in 1 of 1,138 backhaul incidents whose root is ranked #1. Of the 208 wrong labels, 158 are on leftover pieces of a failure. The largest group is neighbor sites overloaded by the rerouted traffic, which the split takes for a fault of their own.
+
+**Where it is measured.** On **160 fresh validation schedules** (injector seeds 920001-920160, same days and injector config), generated and read **once**, for the judgment. Building uses the development schedules (seeds 900001-900160). The baseline (the code at 338c073: split on, `classifier` v7) and the new code run on the same schedules in one run. Test weeks, the hold-outs and Milestone 13's judgment schedules are not read (Rule 7). How it is counted: `09-evals.md`.
+
+| Bar | Baseline (development schedules) | Required on the judgment schedules |
+|---|---|---|
+| Backhaul incidents labeled wrong | 15.3% (208/1,358) | **≤ 10%** (Milestone 11's bar, unchanged) |
+
+*Expected in advance:* about 11.3% (147/1,297, estimated on the development schedules), so the bar will probably be missed. It is not lowered to fit; a miss is reported as a miss.
+
+| Guard | Baseline (development schedules) | Limit |
+|---|---|---|
+| Shared faults, root #1 (Milestone 13's gain) | 70.2% | falls by ≤ 1 point |
+| Single faults, root #1 | 89.8% | falls by ≤ 1 point |
+| Single faults matched by 2 or more incidents | 19.5% | rises by ≤ 1 point |
+| Single faults, main incident labeled right | 90.9% | falls by ≤ 1 point |
+| Link-cut incidents labeled wrong | 13.9% (251/1,803) | rises by ≤ 1 point |
+| Site-power incidents labeled wrong | 29.6% (481/1,626) | rises by ≤ 1 point |
+| Config-push incidents labeled wrong | 4.1% (52/1,281) | rises by ≤ 1 point |
+| Cell-outage incidents labeled wrong | 1.2% (19/1,612) | rises by ≤ 1 point |
+| False incidents per day | 0.37 | ≤ 1.0 |
+
+**The fix and its criteria, fixed before any code.** One more condition in the split: beside a failed node or link, a later part whose own #1 root matches only the congestion signature stays with the first part. No new classifier.
+- **Goes to the judgment only if** it meets the keep rule on the development schedules.
+- **Kept if** every guard holds with its whole 95% interval inside the limit, and the backhaul wrong-label rate falls by **≥ 1 point** at the cautious end of the interval. Kept but over 10%: the bar is recorded as not met. Otherwise the fix is removed.
+
+**Reported, not a bar:** backhaul faults with any wrongly labeled incident, out of the faults the baseline finds. The fix also changes how many incidents there are, so the rate alone could flatter it.
+
+**Known limits, accepted in advance:** pieces that match the config-push signature (25) or the link-cut signature (24), and main incidents named after a link because only some of the node's sites alarmed (about 35), are not fixed.
