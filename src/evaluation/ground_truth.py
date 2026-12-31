@@ -49,6 +49,11 @@ class Fault:
     ramp: int = 1  # intervals to full effect (milestone 11: the delay bar counts from there)
 
     @property
+    def ramp_up(self) -> int:
+        """Intervals from onset to the one the fault reaches its whole effect (ramp 1: 0)."""
+        return self.ramp - 1
+
+    @property
     def failed(self) -> frozenset[str]:
         """What failed: the root node or link, and a compound fault's second link."""
         return frozenset({self.root_node} | ({self.second_root} if self.second_root else set()))

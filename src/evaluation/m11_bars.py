@@ -36,10 +36,10 @@ class TypeDelay:
     full_effect: metrics.Summary
 
 
-def from_full_effect(o: metrics.FaultOutcome, ramp: int) -> metrics.FaultOutcome:
+def from_full_effect(o: metrics.FaultOutcome, ramp_up: int) -> metrics.FaultOutcome:
     """`o` with its delay (or censoring time) counted from the interval of full effect; a
     detection during the ramp counts as 0."""
-    return dataclasses.replace(o, time=max(0, o.time - (ramp - 1)))
+    return dataclasses.replace(o, time=max(0, o.time - ramp_up))
 
 
 def delay_by_type(
@@ -53,7 +53,7 @@ def delay_by_type(
         f = by_id[o.fault_id]
         if f.impact in IMPACTS:
             onset[o.fault_type].append(o)
-            full[o.fault_type].append(from_full_effect(o, f.ramp))
+            full[o.fault_type].append(from_full_effect(o, f.ramp_up))
     return {
         t: TypeDelay(metrics.summarize(onset[t]), metrics.summarize(full[t])) for t in sorted(onset)
     }

@@ -191,6 +191,32 @@ Milestone 10's misses on its own schedule (f76096d0) stay as reported above: roo
 
 **Milestone 11 is done with three bars not met**, and they all predate it: congestion has been missed since v1 (to a traffic detector a load spike looks like busy-hour traffic); every false incident still gets a fault label (5/5 of the pooled misses: the `no_fault` rule was switched off in Milestone 4 tuning); and config pushes ramp up over several intervals, which the v1 delay bar hid by mixing them with instant faults. Runs: correlation report `ec269533`, classification report `74d49353` (baseline `27529147` / `f027e322`).
 
+## Second try at the missed bars (Milestone 12, validation only)
+
+Milestone 12 took the three bars Milestone 11 left unmet and planned one untried method for each, with a feasibility check first and written keep criteria. The final judgment used a **new hold-out** (seed 20131212, 58 SYNTHETIC faults on the same validation weeks), read twice: baseline and judgment.
+
+| Missed bar | Method | Outcome |
+|---|---|---|
+| Config pushes caught late | A **latency rule** beside the autoencoder: alarm when MODELED latency is far above what the load explains. The plan was a trend feature; the check showed the detector already had the signal and alarmed on it late, so the method changed before anything was built | **kept**: `detector` v2 |
+| Congestion never caught | Load compared with nearby sites | not built: an offline trial caught 4/8 at 3.43 false incidents a day (cap 1.0) |
+| False incidents labeled as a fault | `no_fault` as a learned class | not built: 3 false incidents in the training weeks, 20 needed |
+
+| Bar, on the hold-out | Baseline (`detector` v1) | Milestone 12 (`detector` v2) | Met |
+|---|---|---|---|
+| Config-push delay from full effect ≤ 2 intervals | 12 (4/8 caught) | **0 (8/8 caught)** | **yes** (was no) |
+| Congestion delay from full effect ≤ 2 | never reached, 0/10 | never reached, 0/10 | **no** |
+| Detection, isolated / isolated + degraded | 33/34, 37/52 | 33/34, 41/52 | yes |
+| False incidents ≤ 1 per day | 0.29 | 0.29 | yes |
+| Root #1, isolated ≥ 85% | 24/27 | 21/24 (87.5%) | yes |
+| Root #1, degraded ≥ 85% | 7/7 | **4/7 (57.1%)** | **no** (was yes) |
+| Compound: both links in the top 3 ≥ 70% | 3/4 | 3/4 | yes |
+| Mislabels, smaller categories pooled ≤ 10% | 6/37 | **12/43 (27.9%)** | **no** |
+| Real incidents labeled `no_fault` ≤ 1 (new guard) | 0/43 | 0/39 | yes |
+
+**The latency rule came with a cost its criterion did not cover.** It was judged on delay, false incidents and memory, and passed all three. But the right root is ranked first less often on degraded faults (7/7 → 4/7), and wrong labels rose from 8/47 to 12/43 incidents, where the retrained classifier (v8) does no better than the signature baseline (11/43). One possible cause, not tested, is that earlier alarms open incidents on less evidence. The rule was kept as registered, with the regressions reported; a fix would need a new hold-out.
+
+**Milestone 12 is done with three bars not met:** congestion delay, pooled mislabels, and root #1 on degraded faults. Runs: `9dc1cc3f` and `89a364d3` (baseline `0fb80c63` / `5bd291da`).
+
 ## Quick start
 
 Needs Docker Desktop (~5 GB memory), [`uv`](https://docs.astral.sh/uv/) and Python 3.11; on macOS also `brew install libomp` (XGBoost).
@@ -205,6 +231,8 @@ make inject ARGS="--split train" && make inject ARGS="--split validation"   # SY
 make up                           # Kafka, Postgres, MLflow, Grafana on 127.0.0.1
 make train                        # tune the detector candidates with Optuna (logged to MLflow)
 make promote ARGS="--candidate autoencoder"   # the promotion gate: register detector@champion
+make member ARGS="--member latency"           # fit the latency rule on the training weeks
+make promote ARGS="--candidate latency"       # the same gate: autoencoder + rule as one detector
 make classify                     # tune and register the incident classifier (classifier@champion)
 make demo                         # stack up → detector, correlator, console → a fault-injected day replayed → URLs (~3 min)
 ```
@@ -255,9 +283,10 @@ specs/  evals/  docs/   # specs and milestone plans; eval cases and results; com
 - **Faults, topology, field reports and change events are SYNTHETIC; latency, load and drop rate are MODELED.** Only the traffic is real. Public telecom data with labeled faults is essentially unavailable; every synthetic part is labeled as such.
 - **The same project injects the faults and detects them.** Time-based splits, a separate test seed, new fault locations and unseen report templates limit this circularity but don't remove it. Test fault magnitudes come from the training ranges (`DECISIONS.md` 2026-12-06).
 - **Validation numbers are optimistic:** detectors, correlator settings and the classifier were all tuned on those weeks. Only the test numbers are unbiased, and they are measured on one 17-day window.
-- **Congestion is mostly missed** (3/13 on test), and **false incidents exceed the budget on the holiday weeks** (1.59/day).
-- **The classifier never labels "no fault"** as tuned, so every false incident is mislabeled; on real faults it beats the signature baseline.
-- **The meshed topology (Milestones 10-11) is measured on validation weeks only;** its own test numbers would need a fresh test window. The dying-gasp rates are assumptions from domain knowledge, not measured from any network.
+- **Congestion is mostly missed** (3/13 on test; 0/10 on the last hold-out, after three methods, none of which caught it within the false-incident cap), and **false incidents exceed the budget on the holiday weeks** (1.59/day).
+- **The classifier never labels "no fault"** as tuned, so every false incident is mislabeled; on real faults it beats the signature baseline on test, but not overall on Milestone 12's hold-out (12/43 against 11/43 mislabels).
+- **Earlier config-push alarms cost ranking and labels** (Milestone 12): on degraded faults the right root came first in 4/7 incidents, down from 7/7.
+- **The meshed topology (Milestones 10-12) is measured on validation weeks only;** its own test numbers would need a fresh test window. The dying-gasp rates are assumptions from domain knowledge, not measured from any network.
 - **A site whose outage began before the evidence window is judged silent** (no dying gasp seen), so its uplinks rank first. Left as it was: fixing it changes ranking after the hold-out judgment, so a fix would need a fresh schedule and its own judgment.
 - **Small scale:** 144 grid squares, one aggregation layer, 73 test faults, and 6 test incidents for the agent (25 questions). The confidence intervals are wide.
 - **The data is from 2013–2014** and covers voice, SMS and internet activity, not modern 5G RAN counters.

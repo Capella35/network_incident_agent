@@ -90,3 +90,7 @@ def test_run_logs_the_fit_and_the_union_on_the_train_schedule(
     assert run.data.metrics["member_false_incidents_per_day"] == 0.0
     assert tracking.load_tuned(run.info.run_id).threshold == 15.5
     assert mlflow.get_run(run.info.run_id).data.metrics["peak_rss_mib"] > 0
+
+    monkeypatch.delattr(detectors, "Rule")  # a class removed since the fit was pickled
+    with pytest.raises(ValueError, match="fit by older code"):
+        members.latest(NAME)

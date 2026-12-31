@@ -149,12 +149,16 @@ def render(name: str, f: Fit, results: dict[str, metrics.Result]) -> str:
 
 
 def latest(name: str) -> Run:
-    """The latest finished fit of the member `name`. ValueError if none, or fit under another
-    `features.yaml` (`tune.require_current`)."""
+    """The latest finished fit of the member `name`. ValueError if none, fit under another
+    `features.yaml` (`tune.require_current`), or pickled from a detector class since removed."""
     run = tune.latest_studies(role=ROLE).get(name)
     if run is None:
         raise ValueError(f"{name}: no member fit; run `make member`")
     tune.require_current(run)
+    try:
+        tracking.load_tuned(run.info.run_id)
+    except AttributeError as exc:  # pickle names the class: Milestone 11 fits hold `Congestion`
+        raise ValueError(f"{name}: fit by older code ({exc}); run `make member` again") from exc
     return run
 
 

@@ -217,14 +217,15 @@ def _resolve(candidate: str, current: ModelVersion | None) -> tuple[str, TunedOf
     """(the run the candidate comes from, how to score it on the validation weeks), without
     reading data. A tuned candidate: its latest feasible study (`tune.score_study`). A rule
     member: the champion plus the member's latest fit as one union (`ensemble.union`); ValueError
-    with no champion, or one that already has the member (roll it back first: no nested union)."""
-    if candidate not in detectors.load_config().members:
+    with no champion, or one that already has a rule member (roll it back first)."""
+    rules = detectors.load_config().members
+    if candidate not in rules:
         study = tune.current_study(candidate)
         return study.info.run_id, lambda d, v: tune.score_study(d, study, v)
     if current is None:
         raise ValueError(f"{candidate}: a union member needs a {ALIAS} to join")
-    if current.tags.get("candidate") == candidate:
-        raise ValueError(f"{ALIAS} v{current.version} already has a {candidate} member; roll back")
+    if (held := current.tags.get("candidate")) in rules:
+        raise ValueError(f"{ALIAS} v{current.version} already has a {held} member; roll back")
     fit = members.latest(candidate)
 
     def tuned_of(data_dir: Path, v: tune.Validation) -> tune.ScoredStudy:

@@ -16,9 +16,9 @@ import pytest
 from common import splits
 from evaluation import ground_truth, separation
 from producer.injector import Impact
-from producer.topology import Index, Node
 from streaming import features, offline
 from tests.evaluation.conftest import DAY, SITE, fault, t
+from tests.factories import INDEX
 
 CFG = features.load_config()
 LOAD = CFG.load_curve.load
@@ -135,21 +135,41 @@ def test_above_controls_needs_a_peak_above_every_own_control(peak: float, beat: 
     assert separation.above_controls(peaks, control, LOAD_Z) == (beat, 1)  # B has no peak
 
 
-def test_run_reports_each_signal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    frame = _frame({("CELL-1-1", 72): 9.0}).drop(SURPRISE)
-    rows = _load_rows([0.1, 0.2, 0.3, 0.5])  # load surprise 3.0 at t(72), inside A's window
-    monkeypatch.setattr(separation.data_prep, "require_processed_days", lambda *_a: {DAY: Path()})
+def _fake_inputs(
+    monkeypatch: pytest.MonkeyPatch,
+    frame: pl.DataFrame,
+    faults: tuple[ground_truth.Fault, ...],
+    rows: pl.DataFrame,
+) -> list[splits.Split]:
+    """`separation.measure` reads these instead of files; returns the splits it asks for."""
+    asked: list[splits.Split] = []
+
+    def days(_dir: Path, split: splits.Split) -> dict[date, Path]:
+        asked.append(split)
+        return {DAY: Path()}
+
+    def truth(_dir: Path, split: splits.Split) -> ground_truth.GroundTruth:
+        asked.append(split)
+        return ground_truth.GroundTruth(faults, "fp")
+
+    monkeypatch.setattr(separation.data_prep, "require_processed_days", days)
+    monkeypatch.setattr(separation.ground_truth, "read", truth)
     monkeypatch.setattr(
         separation.offline,
         "telemetry_with_history",
-        lambda *_a, **_k: offline.WithHistory(rows, (), 2),
+        lambda *_a, **_k: offline.WithHistory(rows, (), len(faults)),
     )
     monkeypatch.setattr(separation.offline, "features_of", lambda *_a: frame)
     monkeypatch.setattr(separation.baseline, "load", lambda _d: None)
-    monkeypatch.setattr(
-        separation.ground_truth, "read", lambda *_a: ground_truth.GroundTruth((F_A, F_B), "fp")
-    )
+    return asked
+
+
+def test_run_reports_each_signal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    frame = _frame({("CELL-1-1", 72): 9.0}).drop(SURPRISE)
+    rows = _load_rows([0.1, 0.2, 0.3, 0.5])  # load surprise 3.0 at t(72), inside A's window
+    asked = _fake_inputs(monkeypatch, frame, (F_A, F_B), rows)
     md = separation.run(tmp_path, "congestion", separation.CHECKS["busy"])
+    assert asked == [splits.Split.VALIDATION] * 2
     assert "1 congestion faults" in md
     assert "0 control windows" in md  # one day: no shifted window fits
     row = f"| {LOAD_Z} | 9.00 / 9.00 / 9.00 | 0.00 / 0.00 / 0.00 | 1 / 1 | n/a | 0 / 0 | yes |"
@@ -186,25 +206,7 @@ def test_the_trend_check_reads_the_training_weeks(
     kpis = [k.name for k in features.feature_kpis(CFG)]
     worse = pl.col(LOAD_Z).alias  # every KPI got 7 worse at t(71), one interval after onset
     frame = _frame({("CELL-1-1", 71): 7.0}).with_columns(worse(f"{k}_bad") for k in kpis)
-    asked = []
-
-    def days(_dir: Path, split: splits.Split) -> dict[date, Path]:
-        asked.append(split)
-        return {DAY: Path()}
-
-    def truth(_dir: Path, split: splits.Split) -> ground_truth.GroundTruth:
-        asked.append(split)
-        return ground_truth.GroundTruth((push,), "fp")
-
-    monkeypatch.setattr(separation.data_prep, "require_processed_days", days)
-    monkeypatch.setattr(separation.ground_truth, "read", truth)
-    monkeypatch.setattr(
-        separation.offline,
-        "telemetry_with_history",
-        lambda *_a, **_k: offline.WithHistory(pl.DataFrame(), (), 1),
-    )
-    monkeypatch.setattr(separation.offline, "features_of", lambda *_a: frame)
-    monkeypatch.setattr(separation.baseline, "load", lambda _d: None)
+    asked = _fake_inputs(monkeypatch, frame, (push,), pl.DataFrame())
     md = separation.run(tmp_path, "config_push", separation.CHECKS["trend"])
     assert asked == [splits.Split.TRAIN] * 2
     assert "vs normal rows (train" in md and "hours 0-23" in md
@@ -213,18 +215,8 @@ def test_the_trend_check_reads_the_training_weeks(
 
 
 def test_neighbors_are_the_other_cells_of_the_site_and_the_other_sites_of_the_area() -> None:
-    index = Index(
-        [
-            Node("CORE", "Core", None, 45.0, 9.0),
-            *(Node(a, "AggregationNode", "CORE", 45.0, 9.0) for a in ("AGG-1", "AGG-2")),
-            *(
-                Node(s, "Site", a, 45.0, 9.0)
-                for s, a in (("S1", "AGG-1"), ("S2", "AGG-1"), ("S3", "AGG-2"))
-            ),
-        ]
-    )
-    load = {"a": ("S1", 6.0), "b": ("S1", 2.0), "c": ("S1", None), "d": ("S2", 1.0)}
-    load |= {"e": ("S2", 3.0), "f": ("S3", 50.0)}
+    load = {"a": ("SITE-1", 6.0), "b": ("SITE-1", 2.0), "c": ("SITE-1", None), "d": ("SITE-2", 1.0)}
+    load |= {"e": ("SITE-2", 3.0), "f": ("SITE-3", 50.0)}
     rows = pl.DataFrame(
         {
             "cell_id": list(load),
@@ -234,10 +226,10 @@ def test_neighbors_are_the_other_cells_of_the_site_and_the_other_sites_of_the_ar
         | {s: [x for _, x in load.values()] for s in (LOAD_Z, f"{LOAD_Z}_mean_3")}
     )
     later = rows.with_columns(pl.lit(t(71)).alias("interval_start"), pl.col(LOAD_Z) * 0)
-    out = separation.with_neighbors(pl.concat([rows, later]), CFG, index).head(6)
+    out = separation.with_neighbors(pl.concat([rows, later]), CFG, INDEX).head(6)
     # a - b; b - a; c has no value; d and e against each other; f has no neighbor
     assert out[f"{LOAD_Z}_vs_site"].to_list() == [4.0, -4.0, None, -2.0, 2.0, None]
-    # S1 against the mean of S2 (2.0), S2 against the mean of S1's two values (4.0); S3 is alone
+    # site 1 against site 2's mean (2.0), site 2 against site 1's (4.0); site 3 is alone
     assert out[f"{LOAD_Z}_vs_area"].to_list() == [4.0, 0.0, None, -3.0, -1.0, None]
 
 
