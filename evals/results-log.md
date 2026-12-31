@@ -40,6 +40,23 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-30 | validation (**M12 hold-out**, read 1 of 2) | hold-out schedule 1b9391e5 (seed 20131212) | **M12 Step 1 baseline**, models and correlator as on main at 83c78fc | `detector` v1 + `correlation/8-4f645de4`, report run **0fb80c63** | isolated 33/34; 37/52 (71.2%); no-impact 6/6 | from full effect: config_push 12 [7, n/a], congestion not reached, others 0 | 0.29 (4 in 14 days) | 2013-12-02 → 12-15 (14) | isolated 24/27 (88.9%); degraded 7/7; compound 3/4 | – |
 | 2026-12-30 | validation (**M12 hold-out**, read 1 of 2) | hold-out schedule 1b9391e5; training 55ff746e; tuned on f76096d0 | **M12 Step 1 baseline** classification report | `classifier` v7, run **5bd291da** | – | – | – | 2013-12-02 → 12-15 (14) | – | 17.0% (8/47); signature baseline 10/47; link_cut 2/10, pool 6/37 (not met); real as `no_fault` 0/43 |
 
+## Milestone 12 regression, diagnosed (160 fresh validation schedules, 2026-12-30)
+
+**Measure only: no code, model or bar changed, and the hold-out was not read again.** `detector` v1 and v2 on the same telemetry, `correlation/8-4f645de4`, over 160 fresh SYNTHETIC fault schedules on the 14 validation days (seeds 900001-900160, used for diagnosis only). A one-off script, not in the repo and not logged to MLflow; it first reproduced the recorded tuning-schedule numbers. Intervals: 95% bootstrap over schedules.
+
+| | Hold-out (one schedule) | 160 schedules | Change, 95% interval (points) |
+|---|---|---|---|
+| Root #1, degraded | 7/7 -> 4/7 | 757/962 (78.7%) -> 937/1231 (76.1%) | -4.5 to -0.6 |
+| Root #1, isolated | 24/27 -> 21/24 | 3612/4499 (80.3%) -> 3436/4309 (79.7%) | -0.9 to -0.2 |
+| Mislabels, v1 + v7 -> v2 + v8 | 8/47 -> 12/43 | 1744/7668 (22.7%) -> 1902/7710 (24.7%) | +1.4 to +2.5 |
+
+- **The regression is real but small; the hold-out overstated it.** None of the 160 schedules fell as far on degraded faults, and 3 rose as much on mislabels. Why that draw was so unusual is unknown: it is used up and was not read.
+- **Cause: merged incidents.** A config push sharing an incident with another fault has its root ranked #1 in 2/109 (v1) and 2/202 (v2) incidents. v2 has more of them: 12% -> 17% of config_push incidents.
+- **Not earlier alarms.** For a config push alone in its incident, root #1 went from 754/798 (94.5%) to 934/969 (96.4%), and `classifier` v7's labels from 98.0% to 99.2% right.
+- **`classifier` v8 is worse than v7 on the same v2 incidents:** 24.7% against 23.4% mislabels (link_cut 24.3% against 14.4%; config_push better, 5.8% against 11.5%).
+- **Both root #1 rates were under the 85% bar with v1 already.** About 7 degraded incidents on one schedule are too few to judge that bar.
+- **Limits:** every schedule shares one 14-day traffic period and one topology, on the days the models were tuned on (optimistic). The recorded verdicts stand; no fix is decided.
+
 ## Milestone 12 judgment on the hold-out (validation weeks, hold-out schedule, 2026-12-30)
 
 **The second and last read of the Milestone 12 hold-out** (seed 20131212, fingerprint 1b9391e5, 58 SYNTHETIC faults), code at `f702be1` (clean): `detector` v2 (T, the latency rule member), `correlation/8-4f645de4`, `classifier` v8 (refit on v2's incidents). Runs **9dc1cc3f** (correlation report) and **89a364d3** (classification report), tagged `m12_judgment`. The criteria were fixed in Step 0 and are applied unchanged. Bar lines and per-category counts only; nothing is tuned or diagnosed on these numbers.
@@ -69,7 +86,7 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 **What got worse with T, reported as it stands:**
 - **Root #1 on degraded faults fell from 7/7 to 4/7**: a bar that was met no longer is.
 - **Mislabels rose from 8/47 to 12/43**, with config_push 0/7 -> 3/7 and link_cut 2/10 -> 3/9 (all categories are pooled here, so the pool also holds the incidents judged alone before). `classifier` v8 does no better than the signature baseline (11/43) on this schedule.
-- T's keep criterion covers neither ranking nor labels, so it is kept as registered (confirmed by the user, 2026-12-30, with these regressions known). Whether earlier alarms cause this (an incident ranked and labeled on less evidence) is a **hypothesis, not tested**; it can be tested on the train or tuning schedule, not here. A fix would need a new hold-out.
+- T's keep criterion covers neither ranking nor labels, so it is kept as registered (confirmed by the user, 2026-12-30, with these regressions known). Whether earlier alarms cause this (an incident ranked and labeled on less evidence) was a hypothesis here; **tested afterwards and rejected** (the diagnosis section above). A fix would need a new hold-out.
 - The tuning schedule had hinted at it: root #1 degraded 9/10 -> 7/8, and the signature baseline wrong on 5 of 8 config pushes (Steps 2 and 4).
 
 ## Milestone 12 Step 5: checks before the judgment (2026-12-30)
