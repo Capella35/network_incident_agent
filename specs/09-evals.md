@@ -17,6 +17,15 @@ The bars are kept once, in `00-overview.md` → Definition of done (moved there 
 
 *Milestone 12 (2026-12-30):* measured on a **new hold-out validation schedule** (seed 20131212), read once for the baseline and once for the judgment; Milestone 11's hold-out is not read again. The bars are Milestone 11's, unchanged, plus a **guard**: real-fault incidents labeled `no_fault`, counted on the hold-out (≤ 1), printed beside the pooled mislabels. Details: `00-overview.md` → Definition of done — Milestone 12.
 
+*Milestone 13 (2026-12-30):* judged on **many schedules** (160 fresh fault seeds, read once), because one hold-out holds too few cases to judge a ranking. Rules:
+- **Paired:** the baseline and the new code run on the same schedules, in one run.
+- **Per fault, not per incident:** splitting changes the number of incidents, so a per-incident rate would move by itself. The baseline run fixes the faults: **shared** = impact faults matched by a baseline incident that also matches another impact fault; **single** = the other impact faults a baseline incident matches. Faults on one cell count too.
+- **Right** = the fault's **main incident** (the one holding most of its cells, then the lower incident ID) ranks its root #1. A fault that no incident matches after the change is wrong.
+- **Intervals:** 95%, from a paired bootstrap over schedules.
+- **Limits:** all schedules share one 14-day traffic period and one topology, on days the models were tuned on: the intervals cover the draw of faults only, and the rates are optimistic.
+
+Bars and guards: `00-overview.md` → Definition of done — Milestone 13.
+
 ## Agent eval design (uses the domain model)
 
 ### Questions generated from ground truth + topology

@@ -149,3 +149,30 @@ The Milestone 10 bars apply, measured on the hold-out, with two changes:
 Order: the two detector fixes before the classifier fix, because the classifier learns from the detector's incidents.
 
 **Outcome (2026-12-30; no bar or criterion was changed after the results).** On the hold-out (1b9391e5), against its baseline: latency rule member kept (`config_push` delay from full effect 12 -> 0, bar met; 0.29 false incidents a day); the congestion and `no_fault` fixes not built. **Not met:** congestion delay (0/10 caught), pooled mislabels (12/43), and root #1 on degraded faults (4/7, met at the baseline with 7/7). The guard holds (0/39). The keep criterion did not cover ranking or labels, where the regressions are. The user closed the milestone with these three bars not met. Diagnosed afterwards on 160 fresh validation schedules (no verdict changed): the ranking and labeling regression is real but smaller than the hold-out showed, and comes from config pushes merged with another fault. Details: `evals/results-log.md`.
+
+## Definition of done — Milestone 13 (incidents with two faults, stretch)
+
+*Set on 2026-12-30 by the user, before any Milestone 13 code (Rule 5). Earlier milestones' bars, misses and verdicts stay as recorded; nothing below rewrites them.*
+
+**Why.** The correlator gives one root per incident. When two unrelated faults share an incident, its candidates start at their common ancestor, so a failed cell or site is usually not on the list at all. On 160 SYNTHETIC validation schedules, 12.0% of the incidents of impact faults hold two or more (825 of 6,899) and they cause 40.8% of the wrong #1 roots (503 of 1,232).
+
+**Where it is measured.** On **160 fresh validation schedules** (injector seeds 910001-910160, same days and injector config), generated and read **once**, for the judgment. Building and tuning use the development schedules (seeds 900001-900160, already seen in the Milestone 12 diagnosis). The baseline (the code at 5943b92) and the new code run on the same schedules in one run. Test weeks and the used-up hold-outs are not read (Rule 7). How faults are counted: `09-evals.md`.
+
+| Bar | Baseline (development schedules) | Required on the judgment schedules |
+|---|---|---|
+| Shared faults, root #1 | 27.2% (490/1,802) | **≥ 60%** |
+
+*Reason for 60%:* one root per incident caps this at about 45%, so it can only be met by separating the faults.
+
+| Guard | Baseline (development schedules) | Limit |
+|---|---|---|
+| Single faults, root #1 | 89.7% (4,390/4,893) | falls by ≤ 1 point |
+| Single faults matched by 2 or more incidents | 18.8% (920/4,893) | rises by ≤ 1 point |
+| Single faults, main incident labeled right | 89.6% (4,386/4,893, `classifier` v8) | falls by ≤ 1 point |
+| False incidents per day | 0.34 | ≤ 1.0 |
+
+**The fix and its criteria, fixed before any code.** Split an incident by cause: alarms outside the best root's footprint become their own incident if those cells match a fault signature of their own.
+- **Built only if**, on the development schedules, a perfect split (made with the ground truth, inside `src/evaluation/`) reaches **≥ 60%** on shared faults, and some version of the rule wrongly cuts **≤ 1%** of single-fault incidents.
+- **Kept if** every guard holds with its whole 95% interval inside the limit, and shared faults gain **≥ 10 points** at the lower end of the interval. Kept but under 60%: the bar is recorded as not met. Otherwise the fix is removed.
+
+**Known limit, accepted in advance:** two faults on the same cells one after the other (94 of the 677 two-fault incidents) are not split.
