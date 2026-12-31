@@ -30,6 +30,7 @@ from producer.injector import Impact
 
 SEVERAL = 2  # a multi-cell fault
 MAX_DELAY = 2  # intervals, KM median
+MAX_FALSE_PER_DAY = 1.0
 COMPOUND_TOP = 3  # both links of a compound fault among this many candidates
 IMPACTS = (Impact.ISOLATED, Impact.DEGRADED)  # the faults that matter; `none` is apart
 
@@ -70,18 +71,10 @@ class MeshBars:
     compound_top: int  # of those, both links in some matching incident's top 3
 
     def bars(self) -> list[Bar]:
-        iso, both = self.detection[Impact.ISOLATED], self.detection["combined"]
         return [
-            rate_bar("Detection, isolated", 0.9, iso.detected, iso.observable),
-            rate_bar("Detection, isolated + degraded", 0.7, both.detected, both.observable),
+            *detection_bars([self]),
             *(_delay_bar(f"KM delay, {i}", self.detection[i].delay) for i in IMPACTS),
-            rate_bar("No incident, no-impact faults", 0.9, self.no_impact_quiet, self.no_impact),
-            false_bar(sum(self.false_by_day.values()), len(self.false_by_day)),
-            *(
-                rate_bar(f"Root #1, {i}", 0.85, self.root[i].first, self.root[i].multi_cell)
-                for i in IMPACTS
-            ),
-            rate_bar("Compound: both links in the top 3", 0.7, self.compound_top, self.compound),
+            *incident_bars([self]),
             Bar(
                 "Mislabels, impact faults",
                 "<= 10% per category",
@@ -91,17 +84,62 @@ class MeshBars:
         ]
 
 
-def rate_bar(name: str, floor: float, part: int, whole: int) -> Bar:
+def detection_bars(each: Sequence[MeshBars]) -> list[Bar]:
+    """The detection bars, the schedules' counts added up."""
+
+    def seen(name: str, floor: float, impact: str) -> Bar:
+        found = [m.detection[impact] for m in each]
+        return _rate_bar(
+            name, floor, sum(d.detected for d in found), sum(d.observable for d in found)
+        )
+
+    return [
+        seen("Detection, isolated", 0.9, Impact.ISOLATED),
+        seen("Detection, isolated + degraded", 0.7, "combined"),
+    ]
+
+
+def incident_bars(each: Sequence[MeshBars]) -> list[Bar]:
+    """The bars the incidents decide, the schedules' counts added up."""
+    return [
+        _rate_bar(
+            "No incident, no-impact faults",
+            0.9,
+            sum(m.no_impact_quiet for m in each),
+            sum(m.no_impact for m in each),
+        ),
+        _false_bar(
+            sum(sum(m.false_by_day.values()) for m in each), sum(len(m.false_by_day) for m in each)
+        ),
+        *(
+            _rate_bar(
+                f"Root #1, {i}",
+                0.85,
+                sum(m.root[i].first for m in each),
+                sum(m.root[i].multi_cell for m in each),
+            )
+            for i in IMPACTS
+        ),
+        _rate_bar(
+            "Compound: both links in the top 3",
+            0.7,
+            sum(m.compound_top for m in each),
+            sum(m.compound for m in each),
+        ),
+    ]
+
+
+def _rate_bar(name: str, floor: float, part: int, whole: int) -> Bar:
     rate = part / whole if whole else None
     measured = f"{part}/{whole} ({report.pct(rate)})"
     return Bar(name, f">= {floor:.0%}", measured, None if rate is None else rate >= floor)
 
 
-def false_bar(incidents: int, days: int) -> Bar:
+def _false_bar(incidents: int, days: int) -> Bar:
     rate = incidents / days
-    return Bar(
-        "False incidents per day", "<= 1.0", f"{rate:.2f} ({incidents} in {days} days)", rate <= 1.0
-    )
+    measured = f"{rate:.2f} ({incidents} in {days} days)"
+    limit = MAX_FALSE_PER_DAY
+    return Bar("False incidents per day", f"<= {limit}", measured, rate <= limit)
 
 
 def _delay_bar(name: str, m: metrics.Median) -> Bar:

@@ -59,13 +59,11 @@ from evaluation import (
     metrics,
     pooled_bars,
     report,
-    validation_report,
 )
 from evaluation.ground_truth import Fault
-from evaluation.mesh_bars import IMPACTS, SEVERAL, Bar, bar_table
-from models import cli, detectors, tracking, tune
+from evaluation.mesh_bars import IMPACTS, MAX_FALSE_PER_DAY, SEVERAL, Bar, bar_table
+from models import cli, detectors, tracking
 from producer import data_prep, injector
-from streaming import offline
 
 log = logging.getLogger("evaluation.many_schedules")
 
@@ -79,7 +77,6 @@ WORKERS = 4  # processes, each with its own model and days of telemetry (R1)
 ROOT_BAR = 0.60  # shared faults, root #1
 MIN_GAIN = 0.10  # shared faults' gain, at the interval's lower end, to keep the fix
 MAX_WORSE = 0.01  # each single-fault guard
-MAX_FALSE_PER_DAY = 1.0
 _DRAWS = 10_000
 
 
@@ -136,17 +133,12 @@ def grade(
     """Both arms' incidents on one schedule against its SYNTHETIC `faults` (module docstring)."""
     base, base_false = _by_fault(baseline, faults)
     cand, cand_false = _by_fault(candidate, faults)
-    together = {
-        f
-        for c in baseline.incidents
-        if len(found := _impact_faults(c, faults)) >= SEVERAL
-        for f in (x.fault_id for x in found)
-    }
     shared: dict[str, Pair] = defaultdict(Pair)
     single: dict[str, Pair] = defaultdict(Pair)
     for f in faults:
         if f.fault_id in base:
-            group = shared if f.fault_id in together else single
+            several = any(len(_impact_faults(c, faults)) >= SEVERAL for c in base[f.fault_id])
+            group = shared if several else single
             group[f.fault_type] += Pair(
                 _tally(f, base[f.fault_id], baseline.category),
                 _tally(f, cand.get(f.fault_id, []), candidate.category),
@@ -283,7 +275,7 @@ def _by_type(rows: Sequence[Mapping[str, Pair]]) -> dict[str, Pair]:
 
 def guards(r: Result) -> list[Bar]:
     """Milestone 13's guards: the whole interval inside the limit."""
-    points = f"{MAX_WORSE:.0%} point".replace("%", "")
+    points = f"{MAX_WORSE * 100:.0f} point"
     return [
         Bar(
             "Single faults, root #1",
@@ -411,21 +403,14 @@ def score(loaded: _Loaded, seed: int) -> SeedScore:
     days = list(data_prep.require_processed_days(job.data_dir, split))
     with injector.validation_seed(seed):
         truth = ground_truth.built(job.data_dir, split)
-        scored = offline.features_for(job.data_dir, days, inject=True)
-        validation_report.require_packaged_with(loaded.detector, scored.reference)
-        _, found = tune.tuned_alarms(loaded.detector.package.tuned, scored.frame)
-        context = correlation_report.context_for(job.data_dir, days, scored.reference)
-    if not truth.fingerprint == scored.fault_schedule == context.fault_schedule:
-        raise ValueError(f"seed {seed}: the schedule changed while scoring")
-    messages = correlation_report.messages(
-        found,
-        run=correlation_report.offline_run(split),
-        detector=alarms.model_version(tracking.MODEL, DETECTOR),
-    )
+        scoring, frame = labels.scoring_of(loaded.detector, job.data_dir, days)
+        gaps = report.gaps(frame)
+        del frame  # the days' features: not held beside the evidence
+        messages, context = labels.alarms_in_context(job.data_dir, split, days, scoring, truth)
 
     index = context.inputs.index
     outcomes = metrics.evaluate(
-        found, truth.faults, days=days, index=index, gaps=report.gaps(scored.frame)
+        scoring.alarms, truth.faults, days=days, index=index, gaps=gaps
     ).outcomes
 
     def run_arm(arm: Arm) -> tuple[ArmResult, pooled_bars.ArmBars]:
@@ -454,12 +439,7 @@ class Scored:
 
 def score_all(job: Job, seeds: Sequence[int], workers: int) -> Scored:
     """Every seed's schedule, in seed order, over `workers` processes."""
-    # Downloads each model once, before the workers share the copies. Loading a model puts the
-    # source it was saved with first on `sys.path`, which a spawned worker inherits: undone, or the
-    # workers would import that source, by chance of the load order, instead of this repo's.
-    path = list(sys.path)
-    _load(job)
-    sys.path[:] = path
+    _load(job)  # downloads each model once, before the workers share the copies
     # Read by polars when a worker imports it: the workers share the cores.
     os.environ["POLARS_MAX_THREADS"] = str(max(1, (os.cpu_count() or 1) // workers))
     done, peaks = [], []
@@ -615,6 +595,8 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     if args.rerun and not args.judgment:
         ap.error("--rerun is for --judgment")
+    if args.workers < 1:  # refused here: a judgment that fails later counts as read
+        ap.error("--workers must be at least 1")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     try:
         md = run(args.data_dir, judgment=args.judgment, rerun=args.rerun, workers=args.workers)

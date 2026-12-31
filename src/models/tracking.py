@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
 from importlib.metadata import version
@@ -185,8 +186,14 @@ def load_python_model(client: MlflowClient, model: str, version: str, *, cache: 
 
 
 def _unwrap(model_uri: str) -> Any:
-    """The python model inside the pyfunc model at `model_uri`."""
-    return mlflow.pyfunc.load_model(model_uri).unwrap_python_model()
+    """The python model inside the pyfunc model at `model_uri`. MLflow puts the source saved with
+    a model first on `sys.path` for good: undone, or a module imported later, here or in a worker
+    process that inherits the path, would be that source's and not this repo's."""
+    path = list(sys.path)
+    try:
+        return mlflow.pyfunc.load_model(model_uri).unwrap_python_model()
+    finally:
+        sys.path[:] = path
 
 
 def _version_copy(client: MlflowClient, model: str, version: str, cache: Path) -> tuple[Path, str]:

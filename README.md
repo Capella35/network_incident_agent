@@ -18,7 +18,7 @@ When one upstream link in a mobile network fails, every cell site behind it rais
 
 1. **Replays real network traffic** (Telecom Italia Milan dataset, 144 grid squares) into Kafka, with documented SYNTHETIC faults injected on top.
 2. **Detects** degraded cells in a Spark Structured Streaming job, using a detector chosen by optimization and promoted through an MLflow gate.
-3. **Correlates** alarms across the SYNTHETIC topology into **one incident** and ranks the **root node**.
+3. **Correlates** alarms across the SYNTHETIC topology into **one incident** per cause and ranks the **root node**.
 4. **Classifies** the incident (fault category; severity and owning team follow from it) with XGBoost, and flags labels that break a domain constraint.
 5. **Ops agent** answers an operator's question about an incident by calling 6 read-only tools, and cites the data it used; code checks every citation.
 6. **Human gate:** the agent can read and draft. Only a logged-in human, through the console, can approve, correct, close, or escalate an incident. This is enforced in code and covered by tests.
@@ -219,6 +219,30 @@ Milestone 12 took the three bars Milestone 11 left unmet and planned one untried
 
 **Milestone 12 is done with three bars not met:** congestion delay, pooled mislabels, and root #1 on degraded faults. Runs: `9dc1cc3f` and `89a364d3` (baseline `0fb80c63` / `5bd291da`).
 
+## Incidents with two faults (Milestone 13, validation only)
+
+When two unrelated faults hit neighboring sites within an hour, their alarms shared one incident, and its #1 root was usually wrong: a failed cell or site was not even among the candidates. The correlator now checks whether one root explains the whole incident and, if not, splits it into **one incident per cause**.
+
+One schedule holds too few such cases to judge, so this was judged on **160 fresh SYNTHETIC schedules**, old and new versions side by side, with the bar, the limits and the keep rule fixed before any code. A fault counts as right if the incident holding most of its cells ranks its root first.
+
+| On the 160 judgment schedules | Required | Before | After | Met |
+|---|---|---|---|---|
+| Two-fault incidents, right root ranked #1 | ≥ 60% | 27.3% | **67.3%** | **yes** |
+| Single faults, right root ranked #1 | falls ≤ 1 point | 89.7% | 89.9% | yes |
+| Single faults spread over 2+ incidents | rises ≤ 1 point | 19.3% | 19.8% | yes |
+| Single faults labeled right | falls ≤ 1 point | 88.7% | 90.2% | yes |
+| False incidents per day | ≤ 1.0 | 0.35 | 0.38 | yes |
+
+**The split is kept:** +40.0 points, 95% interval 37.4 to 42.7 (at least 10 needed). "After" includes a change of classifier, v8 → v7, chosen on 160 separate development schedules.
+
+- **What it cost:** wrong labels on backhaul incidents rose from 6.5% to 13.9%, over the 10% bar.
+- **What it does not separate:** faults that alarm in the same 10-minute interval, or on the same cells one after the other.
+- **What it can split by mistake:** one failure whose sites alarm at different times, if no root matches the whole incident. The spread row above includes this.
+- **A rerun:** the first judgment run crashed at start-up, before any schedule was generated; it was run once more with only the crash fixed.
+- **Still optimistic:** every schedule reuses the same 14 traffic days and one topology, on which the models were tuned.
+
+Run: `0f321fb6`. Details: `evals/results-log.md`.
+
 ## Quick start
 
 Needs Docker Desktop (~5 GB memory), [`uv`](https://docs.astral.sh/uv/) and Python 3.11; on macOS also `brew install libomp` (XGBoost).
@@ -269,7 +293,7 @@ src/
   producer/        # Milan data prep, replay producer, fault injector, Postgres sink
   streaming/       # features and the Spark Structured Streaming detector job
   models/          # detector candidates, Optuna tuning, MLflow registry, promotion and rollback
-  correlation/     # topology, alarm grouping, root-node ranking, streaming correlator
+  correlation/     # topology, alarm grouping, splitting by cause, root-node ranking, streaming correlator
   classification/  # incident features, XGBoost labeler
   agent/           # provider interface, read-only tools, run loop, answer checks, call log
   console/         # Streamlit console (human actions, agent drafts)
@@ -287,8 +311,8 @@ specs/  evals/  docs/   # specs and milestone plans; eval cases and results; com
 - **Validation numbers are optimistic:** detectors, correlator settings and the classifier were all tuned on those weeks. Only the test numbers are unbiased, and they are measured on one 17-day window.
 - **Congestion is mostly missed** (3/13 on test; 0/10 on the last hold-out, after three methods, none of which caught it within the false-incident cap), and **false incidents exceed the budget on the holiday weeks** (1.59/day).
 - **The classifier never labels "no fault"** as tuned, so every false incident is mislabeled; on real faults it beats the signature baseline on test, but not overall on Milestone 12's hold-out (12/43 against 11/43 mislabels).
-- **An incident that holds a config push and another fault points at the wrong root** (Milestone 12): the push's root came first in 2 of 202 such incidents over 160 validation schedules. `detector` v2 catches more pushes, so it has more of them.
-- **The meshed topology (Milestones 10-12) is measured on validation weeks only;** its own test numbers would need a fresh test window. The dying-gasp rates are assumptions from domain knowledge, not measured from any network.
+- **An incident with two faults can still point at the wrong root.** Splitting (Milestone 13) raised the right root from 27.3% to 67.3% of such faults, so about a third are still wrong; for config pushes the right root comes first in 225 of 395. Splitting also raised wrong labels on backhaul incidents to 13.9%.
+- **The meshed topology (Milestones 10-13) is measured on validation weeks only;** its own test numbers would need a fresh test window. The dying-gasp rates are assumptions from domain knowledge, not measured from any network.
 - **A site whose outage began before the evidence window is judged silent** (no dying gasp seen), so its uplinks rank first. Left as it was: fixing it changes ranking after the hold-out judgment, so a fix would need a fresh schedule and its own judgment.
 - **Small scale:** 144 grid squares, one aggregation layer, 73 test faults, and 6 test incidents for the agent (25 questions). The confidence intervals are wide.
 - **The data is from 2013–2014** and covers voice, SMS and internet activity, not modern 5G RAN counters.

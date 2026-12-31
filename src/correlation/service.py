@@ -261,16 +261,11 @@ class Correlator:
     def _ranked(self, inc: Incident, state: RunState, inputs: Inputs, gap: int) -> list[Correlated]:
         """`inc` split by cause, each part ranked; a `gap` in its evidence is noted on each."""
         members = [state.pending[a] for a in inc.alarm_ids]
-        parts = [Correlated(i, r) for i, r in split(inc, members, inputs)]
-        if not gap:
-            return parts
         note = f"evidence incomplete: {gap} telemetry rows of the incident's span missing"
+        notes = (note,) if gap else ()
         return [
-            Correlated(
-                p.incident,
-                dataclasses.replace(p.ranking, violations=(*p.ranking.violations, note)),
-            )
-            for p in parts
+            Correlated(i, dataclasses.replace(r, violations=(*r.violations, *notes)))
+            for i, r in split(inc, members, inputs)
         ]
 
     def pending(self) -> int:

@@ -215,7 +215,7 @@ def test_the_cli_takes_no_training_split() -> None:
 
 
 def test_score_runs_one_pass_from_the_champions_alarms_to_labeled_incidents(
-    monkeypatch: pytest.MonkeyPatch,
+    local_mlflow: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The real correlator and incident features on `fake_pipeline`'s storm and false alarm."""
     fake_pipeline(monkeypatch)

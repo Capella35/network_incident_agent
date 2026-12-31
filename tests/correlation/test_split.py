@@ -3,18 +3,15 @@ incidents come apart, which stay whole, and that no alarm is lost."""
 
 from __future__ import annotations
 
-import polars as pl
 import pytest
 
 from common.alarms import AlarmMessage
 from common.domain import load_domain
-from correlation.evidence import COLUMNS
 from correlation.group import Incident, group
 from correlation.rank import Inputs, Ranking, rank
 from correlation.split import split
 from producer import topology
 from tests.correlation.conftest import (
-    NORMAL,
     SETTINGS,
     Override,
     alarms,
@@ -120,6 +117,10 @@ def test_a_local_fault_beside_a_cut_leaves_it() -> None:
     assert [i.affected_cells for i, _ in parts] == [SITE_1, ("CELL-2-1",)]
 
 
+def alarm_on(index: topology.Index, cell: str, i: int) -> AlarmMessage:
+    return alarm_message(run="run-1", at=t(i), cell_id=cell, site_id=index.parent(cell))
+
+
 def _wide(sites: int) -> topology.Index:
     """AGG-1 over `sites` sites of two cells each (SYNTHETIC)."""
     core, agg, site, cell = (n.name for n in load_domain().topology_types())
@@ -137,18 +138,10 @@ def _wide(sites: int) -> topology.Index:
 def test_three_faults_become_three_incidents_and_a_stray_alarm_stays_with_one() -> None:
     index = _wide(5)
     down = ("CELL-1-1", "CELL-2-1", "CELL-3-1")
-    rows = [
-        {"cell_id": c, "interval_start": t(i), **NORMAL, "traffic_ratio": float(c not in down)}
-        for c in index.of_type(index.cell_type)
-        for i in range(-2, 8)
-    ]
-    given = Inputs(index, pl.DataFrame(rows).select(COLUMNS), (), SETTINGS, ())
+    dark = each(down, range(-2, 8), traffic_ratio=0.0)
+    given = Inputs(index, evidence(dark, index=index), (), SETTINGS, ())
     storm = [alarm_on(index, c, i) for i, c in enumerate((*down, "CELL-4-1"))]
     whole, parts = _split(storm, given)
     assert {r.root.node_id for _, r in parts[1:]} < set(down)
     assert sorted(len(i.affected_cells) for i, _ in parts) == [1, 1, 2]
     assert sorted(a for i, _ in parts for a in i.alarm_ids) == sorted(whole.alarm_ids)
-
-
-def alarm_on(index: topology.Index, cell: str, i: int) -> AlarmMessage:
-    return alarm_message(run="run-1", at=t(i), cell_id=cell, site_id=index.parent(cell))

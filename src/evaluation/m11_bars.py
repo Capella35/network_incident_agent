@@ -93,9 +93,7 @@ def pooled(m: labels.Mislabels) -> tuple[dict[str, labels.Rate], labels.Rate, tu
     categories."""
     alone = {c: r for c, r in m.by_category.items() if r.total >= MIN_CATEGORY}
     small = tuple(c for c, r in m.by_category.items() if 0 < r.total < MIN_CATEGORY)
-    pool = labels.Rate(
-        sum(m.by_category[c].wrong for c in small), sum(m.by_category[c].total for c in small)
-    )
+    pool = sum((m.by_category[c] for c in small), labels.Rate(0, 0))
     return alone, pool, small
 
 

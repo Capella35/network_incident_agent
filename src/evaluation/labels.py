@@ -121,11 +121,18 @@ def champion_features(
     """`detector@champion`'s alarms on `days` (SYNTHETIC faults injected) and the feature frame
     they were scored on. Raises ValueError for a champion packaged with other features."""
     with validation_report.loaded_champion() as champion:
-        scored = offline.features_for(data_dir, days, inject=True, final_eval=final_eval)
-        validation_report.require_packaged_with(champion, scored.reference)
-        _, found = tune.tuned_alarms(champion.package.tuned, scored.frame)
-        scoring = Scoring(champion.version, scored.reference, found, scored.fault_schedule)
-        return scoring, scored.frame
+        return scoring_of(champion, data_dir, days, final_eval=final_eval)
+
+
+def scoring_of(
+    detector: tracking.Champion, data_dir: Path, days: list[date], *, final_eval: bool = False
+) -> tuple[Scoring, pl.DataFrame]:
+    """`champion_features` for a loaded `detector`, the champion or not."""
+    scored = offline.features_for(data_dir, days, inject=True, final_eval=final_eval)
+    validation_report.require_packaged_with(detector, scored.reference)
+    _, found = tune.tuned_alarms(detector.package.tuned, scored.frame)
+    scoring = Scoring(detector.version, scored.reference, found, scored.fault_schedule)
+    return scoring, scored.frame
 
 
 def labeled(data_dir: Path, split: splits.Split) -> Labeled:
@@ -161,10 +168,28 @@ def correlated(
     """`scoring`'s alarms on `split`'s `days` correlated offline, with the days' context and
     ground truth (test days need `final_eval`, Rule 7). Raises ValueError unless the scored
     alarms, the evidence and the ground truth come from one fault schedule."""
+    truth = ground_truth.read(data_dir, split)
+    messages, context = alarms_in_context(
+        data_dir, split, days, scoring, truth, final_eval=final_eval
+    )
+    until = correlation_report.last_interval(days)
+    return Correlation(correlate(messages, context.inputs, until=until), context, truth)
+
+
+def alarms_in_context(
+    data_dir: Path,
+    split: splits.Split,
+    days: list[date],
+    scoring: Scoring,
+    truth: ground_truth.GroundTruth,
+    *,
+    final_eval: bool = False,
+) -> tuple[list[alarms.AlarmMessage], correlation_report.Context]:
+    """`scoring`'s alarms as the correlator reads them, and the days' context. Raises ValueError
+    as `correlated`."""
     context = correlation_report.context_for(
         data_dir, days, scoring.reference, final_eval=final_eval
     )
-    truth = ground_truth.read(data_dir, split)
     if not scoring.fault_schedule == context.fault_schedule == truth.fingerprint:
         raise ValueError(f"the {split} fault schedule changed while scoring: run again")
     messages = correlation_report.messages(
@@ -172,8 +197,7 @@ def correlated(
         run=correlation_report.offline_run(split),
         detector=alarms.model_version(tracking.MODEL, scoring.version),
     )
-    until = correlation_report.last_interval(days)
-    return Correlation(correlate(messages, context.inputs, until=until), context, truth)
+    return messages, context
 
 
 def incident_frame(
@@ -237,6 +261,9 @@ class Rate:
     @property
     def rate(self) -> float | None:
         return self.wrong / self.total if self.total else None
+
+    def __add__(self, other: Rate) -> Rate:
+        return Rate(self.wrong + other.wrong, self.total + other.total, self.twin + other.twin)
 
     def text(self) -> str:
         """`wrong/total (rate)` for a report."""
