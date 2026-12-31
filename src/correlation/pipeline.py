@@ -1,7 +1,8 @@
-"""The correlator end to end, offline: alarms -> incidents (`group`) -> ranked roots (`rank`),
-for the report and tuning. The streaming service (`correlation.service`) calls the same `group`
-and `rank`, but ranks only final incidents, each with its own evidence window; Step 8's parity
-check proves both give the same incidents (`DECISIONS.md` 2026-11-29, M3 Step 7)."""
+"""The correlator end to end, offline: alarms -> incidents (`group`) -> one per cause, with
+ranked roots (`split`, `rank`), for the report and tuning. The streaming service
+(`correlation.service`) calls the same `group` and `split`, but only for final incidents, each
+with its own evidence window; Step 8's parity check proves both give the same incidents
+(`DECISIONS.md` 2026-11-29, M3 Step 7)."""
 
 from __future__ import annotations
 
@@ -11,7 +12,8 @@ from datetime import datetime
 
 from common.alarms import AlarmMessage
 from correlation.group import Incident, group
-from correlation.rank import Inputs, Ranking, rank
+from correlation.rank import Inputs, Ranking
+from correlation.split import split
 
 
 @dataclass(frozen=True)
@@ -23,7 +25,12 @@ class Correlated:
 def correlate(
     messages: Sequence[AlarmMessage], inputs: Inputs, *, until: datetime
 ) -> list[Correlated]:
-    """Group `messages` (`group`, `until` = data time reached) and rank each incident."""
+    """Group `messages` (`group`, `until` = data time reached), split each incident by cause and
+    rank the parts (`split`)."""
     by_id = {m.alarm_id: m for m in messages}
     incidents = group(messages, inputs.index, settings=inputs.settings, until=until)
-    return [Correlated(i, rank(i, [by_id[a] for a in i.alarm_ids], inputs)) for i in incidents]
+    return [
+        Correlated(part, ranking)
+        for i in incidents
+        for part, ranking in split(i, [by_id[a] for a in i.alarm_ids], inputs)
+    ]

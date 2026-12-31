@@ -23,7 +23,12 @@ from producer import topology
 from tests.factories import ALARM_AT, INDEX, MESH_LINKS, alarm_message
 
 SETTINGS = Settings.model_validate(
-    {"window": 1, "settle": 6, "weights": {"signature": 1, "coverage": 1, "purity": 1}}
+    {
+        "window": 1,
+        "settle": 6,
+        "weights": {"signature": 1, "coverage": 1, "purity": 1},
+        "split": True,
+    }
 )
 
 

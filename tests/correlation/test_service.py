@@ -41,18 +41,21 @@ CFG = svc.ServiceConfig(
     poll_timeout_seconds=0.1,
 )
 CELLS = INDEX.of_type(INDEX.cell_type)
-SPEC = features.Spec(features.load_config(), flat_baseline(CELLS))
+SPEC = features.Spec(features.load_config(), flat_baseline(CELLS, mean=3.0))
 
 
-def rows(start: datetime, end: datetime, cells: Sequence[str] = CELLS) -> pl.DataFrame:
-    """One ordinary telemetry row per cell and interval in [start, end] (`ROW_SCHEMA`)."""
+def rows(
+    start: datetime, end: datetime, cells: Sequence[str] = CELLS, *, down: Sequence[str] = ()
+) -> pl.DataFrame:
+    """One telemetry row per cell and interval in [start, end] (`ROW_SCHEMA`): ordinary, or
+    without traffic for the cells `down`."""
     times = [start + k * INTERVAL for k in range((end - start) // INTERVAL + 1)]
     data = [
         {
             "cell_id": c,
             "site_id": INDEX.parent(c),
             "interval_start": at,
-            **dict.fromkeys(TRAFFIC_FIELDS, 5.0),
+            **dict.fromkeys(TRAFFIC_FIELDS, 0.0 if c in down else 5.0),
             "data_gap": False,
             "load_ratio": 0.3,
             "latency_ms": 25.0,
@@ -71,6 +74,7 @@ class FakeStore:
     beats: list[svc.Heartbeat] = field(default_factory=list)
     busy_at: datetime | None = None
     last: datetime | None = None
+    down: tuple[str, ...] = ()  # cells without traffic
     lagging: bool = False  # the sink has not stored the latest row yet
     lagging_cells: set[str] = field(default_factory=set)  # ... of these cells only
     unstored: set[str] = field(default_factory=set)  # consumed, not yet in Postgres `alarms`
@@ -92,7 +96,7 @@ class FakeStore:
         return set(alarm_ids) - self.unstored
 
     def evidence_rows(self, run: str, window: EvidenceWindow) -> pl.DataFrame:
-        got = rows(window.start, window.end, window.cells)
+        got = rows(window.start, window.end, window.cells, down=self.down)
         if self.lagging:
             return got.head(got.height - 1)
         late = pl.col("cell_id").is_in(list(self.lagging_cells)) & (
@@ -161,13 +165,13 @@ def test_the_run_s_power_events_reach_the_ranking(monkeypatch: pytest.MonkeyPatc
     store, clock = FakeStore(), Clock()
     store.power_events = [PowerEvent("PWR-1", "SITE-1", t(0))]
     seen: list[tuple[PowerEvent, ...]] = []
-    real = svc.rank
+    real = svc.split
 
     def spy(inc: Any, members: Any, inputs: Inputs) -> Any:
         seen.append(inputs.power)
         return real(inc, members, inputs)
 
-    monkeypatch.setattr(svc, "rank", spy)
+    monkeypatch.setattr(svc, "split", spy)
     c = _correlator(store, clock)
     c.add([alarm("CELL-1-1", i) for i in range(3)])
     c.add([alarm("CELL-3-1", 20)])
@@ -271,6 +275,34 @@ def test_streamed_incidents_equal_the_offline_correlation_of_the_same_alarms() -
     assert [w.reported_description for w in streamed] == [report.text, None, None]
     versions = {None if w.label is None else w.label.classifier_version for w in streamed}
     assert versions == {"classifier/9"}
+
+
+def test_an_incident_with_two_causes_is_streamed_as_offline_splits_it() -> None:
+    batch = [alarm("CELL-1-1", 0), alarm("CELL-2-1", 1), alarm("CELL-1-1", 2)]
+    down = ("CELL-1-1", "CELL-2-1")
+    store, clock = FakeStore(down=down, last=t(40)), Clock()
+    c = _correlator(store, clock, _labeler())
+    c.add(batch)
+    clock.advance(61)
+    streamed = c.due(CFG)
+    everything = evidence.frame(rows(t(-20), t(40), down=down), SPEC.reference, SPEC.config)
+    offline = correlate(batch, Inputs(INDEX, everything, (), SETTINGS, ()), until=t(40))
+    assert [w.correlated for w in streamed] == offline
+    assert {w.correlated.incident.affected_cells for w in streamed} == {(d,) for d in down}
+    assert all(w.label is not None for w in streamed)  # each labeled on its own
+    assert c.pending() == 0 and c.due(CFG) == []  # every alarm is in a written incident
+
+
+def test_a_gap_in_the_evidence_is_noted_on_every_part() -> None:
+    store, clock = FakeStore(down=("CELL-1-1", "CELL-2-1"), last=t(1)), Clock()
+    store.lagging_cells = {"CELL-1-2"}
+    c = _correlator(store, clock)
+    c.add([alarm("CELL-1-1", 0), alarm("CELL-2-1", 1)])
+    clock.advance(61)
+    assert c.due(CFG) == []
+    clock.advance(CFG.evidence_wait_seconds)
+    notes = [w.correlated.ranking.violations[-1] for w in c.due(CFG)]
+    assert len(notes) == 2 and all(n.startswith("evidence incomplete: 1 ") for n in notes)
 
 
 def test_without_a_classifier_incidents_are_written_unlabeled() -> None:

@@ -20,3 +20,6 @@ weights:
   signature: 1.0
   coverage: 1.0
   purity: 1.0
+# Milestone 13: split an incident that no single root explains into one per cause. false = as up to
+# Milestone 12: the baseline of `make many-schedules`.
+split: true
