@@ -42,6 +42,9 @@ Bars and guards: `00-overview.md` → Definition of done — Milestone 14.
 
 Bars and guards: `00-overview.md` → Definition of done — Milestone 15.
 
+*Milestone 16 (2026-12-31):* false incidents are counted as **distinct events** (a shared cell, starts within an hour), on training weeks each scored by a detector that was not fitted on that week; the interval resamples whole days. A "no fault" answer must pass on weeks left out, on the development schedules, and on a **new hold-out** (seed 20131214, read once). Details: `00-overview.md` → Definition of done — Milestone 16.
+
+
 ## Agent eval design (uses the domain model)
 
 ### Questions generated from ground truth + topology

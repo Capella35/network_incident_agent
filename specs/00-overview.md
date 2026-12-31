@@ -261,3 +261,30 @@ Order: the two detector fixes before the classifier fix, because the classifier 
 **Known limits, accepted in advance:** more congestion may be detected because the faults became real, not because the detector improved. C shows what such an alarm could be worth under these assumptions, not on a real network. False alarms are still never labeled `no_fault`. The agent's score stays the one measured on the old faults until a new question set is run.
 
 **Outcome of C on the development schedules (2026-12-31; no bar, guard or limit was changed).** The keep rule was **not met** by any of the five versions measured (`evals/results-log.md`), so C does not go to the judgment and seeds 930001-930160 stay unread. Every version that cut site-power wrong labels by 5 points or more broke at least the link-cut guard. **Exception to the rule above, by the user:** the correlator's tie-break stays, although site-power wrong labels fall only from 26.8% to 25.2%. Reason: every guard holds with its whole interval, and it ranks the true root first more often (single faults 90.9% -> 92.9%, shared 70.5% -> 72.4%, development schedules only, not confirmed on unseen ones). The classifier does not read the alarm; the console tells the operator. **The site-power bar (10%) is not met.**
+
+## Definition of done — Milestone 16 (the audit's three blind spots, stretch)
+
+*Confirmed by the user on 2026-12-31, before anything was measured (Rule 5). The six goals of v1 do not move; earlier verdicts stay as recorded.*
+
+**Hold-out.** Validation weeks, injector seed **20131214**, fingerprint **66fe83b0**, 57 SYNTHETIC faults (48 with impact, 9 without). Read **once**, at the judgment, with the baseline and the new version on the same alarms. The practice system (mesh, `detector` v2, `classifier` v7) is never compared with the final test (tree, v1, v4).
+
+**Congestion is out of scope:** three methods failed. Until it is solved, the 90% detection goal is probably out of reach.
+
+| | Expected effect | Guard | Abandon if |
+|---|---|---|---|
+| **1. More distinct false incidents** (goal 3) | A more honest rate, not a better one. 10 to 15 distinct events on the 28 training days, each scored by a detector that never saw its week | Control: on the 14 validation days without faults, the 4 refitted detectors raise on average at most twice as many false events per day as v2 | fewer than **20** distinct events (Milestone 12's minimum, not lowered), or on fewer than 7 days, or one cell in more than a quarter of them, or the control fails: **ranks 1 and 2 end** and the user decides; rank 3 still runs, as diagnosis |
+| **2. A "no fault" answer** (goal 5) | At best 20.0% -> 12.3% wrong on the 40 audit schedules, probably less. **Even 12.3% misses the 10% goal:** progress, not success | Hold-out: **at most 1** real-fault incident called `no_fault`; root #1, detection, delay and false incidents per day unchanged | see the pass rule |
+| **3. Live speed** (goals 2 and 3) | The 60-second quiet rule fires at every 10-minute update, so most faults alarming in more than one interval are split. Without it, an incident would wait 24 hours | The replay path in the same harness gives exactly the offline incidents, or the result does not count | Nothing is built here. A problem is **confirmed** if single faults with 2 or more incidents rise by more than 5 points, or the median delay to the incident exceeds 2 intervals |
+
+**Distinct event** = false incidents that share a cell and start within an hour of each other. **Rate interval** = 95%, resampling whole days, so it covers traffic, not only faults.
+
+**Pass rule for 2, all of it:**
+1. *Weeks left out:* trained on 3 training weeks and tried on the 4th, in turn, it recognizes at least a third of the distinct false events and calls at most 1 of the real training incidents `no_fault`.
+2. *Development schedules (900001-900160):* at most 0.5% of real incidents called `no_fault`, and fewer wrong labels.
+3. *Hold-out, once:* at most 1 real incident called `no_fault`, and fewer wrong labels than the baseline, with counts.
+
+Failing 1 or 2: it is abandoned and the hold-out stays unread. Failing 3: it is removed, even if wrong labels improve. Calling a real outage "no fault" is the worse mistake.
+
+**Goal 6 is not re-measured** (the user: nothing here touches the agent); the last result stays 62/75, schedule f76096d0.
+
+**What the hold-out cannot show:** it shares its 14 days, and so the known false events, with the practice schedules. Only part 1 speaks about other traffic.

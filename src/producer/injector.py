@@ -31,7 +31,7 @@ replay writes to Postgres for its run.
 Milestone 11: a second validation schedule, the **hold-out** (`holdout_seed`: the same days,
 other faults), judges fixes that were built against the tuning one. It is chosen only inside
 `with holdout():`, which only the reports' and this module's `--holdout` enter, so no tuning
-program can read it. Each milestone that judges fixes takes a fresh seed (milestone 12's is the
+program can read it. Each milestone that judges fixes takes a fresh seed (milestone 16's is the
 current one); a used hold-out is not read again (specs/00-overview.md).
 
 Milestone 13: `with validation_seed(n):` gives the validation weeks any other seed's schedule,

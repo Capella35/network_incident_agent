@@ -15,7 +15,7 @@ Every `make` target, what it does, and its cautions. `CLAUDE.md` keeps only the 
 | Fit the MODELED transport capacities (links, aggregation nodes) on the training days, for the injector's congestion (M10; after `make topology`; its own file, so no `make baseline` refit) | `make calibrate-transport` |
 | Fit modeled cell capacity on training days | `make calibrate` |
 | Write a split's SYNTHETIC fault schedule (ground truth, read only by `src/evaluation/`) | `make inject ARGS="--split validation"` |
-| Write the current **hold-out** validation schedule (seed `holdout_seed`, now Milestone 12's; its own file beside the tuning one and Milestone 11's used-up one). A hold-out file is never replaced by another schedule: after an injector change it needs a fresh seed | `make inject ARGS="--split validation --holdout"` |
+| Write the current **hold-out** validation schedule (seed `holdout_seed`, now Milestone 16's; its own file beside the tuning one and the used-up ones of Milestones 11 and 12). A hold-out file is never replaced by another schedule: after an injector change it needs a fresh seed | `make inject ARGS="--split validation --holdout"` |
 | Fit the detection reference on training weeks: seasonal KPI baseline (cell, weekday, hour) + MODELED latency-vs-load curve; refit after `make calibrate` or a `features.yaml` change | `make baseline` |
 | Compute a split's detection features and report time + memory | `make features ARGS="--split validation --inject"` |
 | Train each detector candidate on training weeks, score a validation day, log to MLflow (stack running) | `make candidates` (`ARGS="--score-day 2013-12-02"`) |
