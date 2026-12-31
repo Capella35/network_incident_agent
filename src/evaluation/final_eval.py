@@ -56,6 +56,12 @@ ROOT_FIRST_RATE = 0.80
 MISLABEL_RATE = 0.10
 
 
+def require_committed(code: str) -> None:
+    """cli.RefusedError unless `code` (`tracking.code_version`) is a clean commit."""
+    if code == "unknown" or code.endswith("+dirty"):
+        raise cli.RefusedError(f"code {code}: commit first, the numbers must trace to a commit")
+
+
 def require_allowed(
     split: splits.Split, *, final_eval: bool, code: str, earlier: int, rerun: str | None
 ) -> None:
@@ -66,10 +72,7 @@ def require_allowed(
         return
     if not final_eval:
         raise cli.RefusedError("the test weeks are scored only with --final-eval (Rule 7)")
-    if code == "unknown" or code.endswith("+dirty"):
-        raise cli.RefusedError(
-            f"code {code}: commit first, the test numbers must trace to a commit"
-        )
+    require_committed(code)
     if earlier and not rerun:
         raise cli.RefusedError(
             f"the test weeks were already scored ({earlier} earlier run(s)); a rerun "

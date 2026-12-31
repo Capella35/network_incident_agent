@@ -77,6 +77,24 @@ def test_the_holdout_swaps_only_the_validation_seed_and_only_inside_its_block() 
     assert path.name == f"validation-{tuning.holdout_seed}.parquet"  # never over the tuning one
 
 
+def test_a_validation_seed_swaps_only_the_validation_seed_and_expects_no_file(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    tuning = inj.load_config()
+    with inj.validation_seed(900001), inj.holdout():  # the explicit seed wins
+        cfg = inj.load_config()
+        inj.check_schedule(tmp_path, VAL, cfg, "any")
+    assert cfg.seeds == {**tuning.seeds, VAL: 900001}
+    assert inj.load_config().seeds == tuning.seeds
+    assert not caplog.records  # no warning about a missing ground-truth file
+
+
+@pytest.mark.parametrize("seed", [CFG.holdout_seed, *CFG.seeds.values()])
+def test_a_validation_seed_is_never_a_schedule_with_a_file(seed: int) -> None:
+    with pytest.raises(ValueError, match="one of injector_config"), inj.validation_seed(seed):
+        pass
+
+
 def test_the_holdout_is_a_validation_schedule_only(caplog: pytest.LogCaptureFixture) -> None:
     assert inj.main(["--split", "train", "--holdout"]) == 1
     assert "--split validation" in caplog.text

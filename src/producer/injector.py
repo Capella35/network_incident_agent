@@ -30,6 +30,9 @@ other faults), judges fixes that were built against the tuning one. It is chosen
 `with holdout():`, which only the reports' and this module's `--holdout` enter, so no tuning
 program can read it. Each milestone that judges fixes takes a fresh seed (milestone 12's is the
 current one); a used hold-out is not read again (specs/00-overview.md).
+
+Milestone 13: `with validation_seed(n):` gives the validation weeks any other seed's schedule,
+in memory only, for the evaluation on many schedules (`evaluation.many_schedules`).
 """
 
 from __future__ import annotations
@@ -153,6 +156,7 @@ class Config(FrozenModel):
 
 
 _HOLDOUT = contextvars.ContextVar("holdout", default=False)
+_SEED: contextvars.ContextVar[int | None] = contextvars.ContextVar("validation_seed", default=None)
 
 
 @contextmanager
@@ -170,14 +174,31 @@ def holdout_selected() -> bool:
     return _HOLDOUT.get()
 
 
+@contextmanager
+def validation_seed(seed: int) -> Iterator[None]:
+    """Within this block, the validation weeks carry `seed`'s schedule (`load_config`). It has no
+    ground-truth file (`check_schedule` expects none). Raises ValueError for a seed of the
+    config: those schedules are read from their files."""
+    cfg = load_config()
+    if seed in {*cfg.seeds.values(), cfg.holdout_seed}:
+        raise ValueError(f"seed {seed} is one of injector_config.yaml's schedules")
+    token = _SEED.set(seed)
+    try:
+        yield
+    finally:
+        _SEED.reset(token)
+
+
 def load_config(path: Path | None = None) -> Config:
-    """The injector config; inside `holdout()`, with the hold-out seed for the validation weeks."""
+    """The injector config; inside `validation_seed()` or `holdout()`, with that seed for the
+    validation weeks."""
     cfg = read_config(Config, path or files("producer").joinpath("injector_config.yaml"))
-    if not _HOLDOUT.get():
+    seed = _SEED.get()
+    if seed is None and _HOLDOUT.get():
+        seed = cfg.holdout_seed
+    if seed is None:
         return cfg
-    return cfg.model_copy(
-        update={"seeds": {**cfg.seeds, splits.Split.VALIDATION: cfg.holdout_seed}}
-    )
+    return cfg.model_copy(update={"seeds": {**cfg.seeds, splits.Split.VALIDATION: seed}})
 
 
 # --- Schedule --------------------------------------------------------------------------------
@@ -578,7 +599,10 @@ def split_loads(
 
 def check_schedule(processed: Path, split: splits.Split, cfg: Config, fp: str) -> None:
     """Refuse a schedule that differs from the ground truth written by `make inject` (config or
-    topology changed since): evaluation would score against the wrong labels."""
+    topology changed since): evaluation would score against the wrong labels. A
+    `validation_seed()` schedule has no file: nothing to check."""
+    if _SEED.get() is not None:
+        return
     meta_path = ground_truth_path(processed, split, cfg).with_suffix(".meta.json")
     if not meta_path.exists():
         log.warning('no ground truth for %s yet; run `make inject ARGS="--split %s"`', split, split)

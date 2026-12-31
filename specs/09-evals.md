@@ -20,8 +20,9 @@ The bars are kept once, in `00-overview.md` → Definition of done (moved there 
 *Milestone 13 (2026-12-30):* judged on **many schedules** (160 fresh fault seeds, read once), because one hold-out holds too few cases to judge a ranking. Rules:
 - **Paired:** the baseline and the new code run on the same schedules, in one run.
 - **Per fault, not per incident:** splitting changes the number of incidents, so a per-incident rate would move by itself. The baseline run fixes the faults: **shared** = impact faults matched by a baseline incident that also matches another impact fault; **single** = the other impact faults a baseline incident matches. Faults on one cell count too.
-- **Right** = the fault's **main incident** (the one holding most of its cells, then the lower incident ID) ranks its root #1. A fault that no incident matches after the change is wrong.
+- **Right** = the fault's **main incident** (the one holding most of its cells, then the one opened first; *changed from the lower incident ID by the user on 2026-12-30, before any judgment: IDs are hashes*) ranks its root #1. A fault that no incident matches after the change is wrong.
 - **Intervals:** 95%, from a paired bootstrap over schedules.
+- **How:** `make many-schedules` (`src/evaluation/many_schedules.py`); the judgment schedules only with `--judgment`, once.
 - **Limits:** all schedules share one 14-day traffic period and one topology, on days the models were tuned on: the intervals cover the draw of faults only, and the rates are optimistic.
 
 Bars and guards: `00-overview.md` → Definition of done — Milestone 13.

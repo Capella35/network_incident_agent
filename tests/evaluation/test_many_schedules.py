@@ -1,0 +1,198 @@
+"""`evaluation.many_schedules` against a hand count: one schedule with two faults in one baseline
+incident, which the candidate separates."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+
+import mlflow
+import pytest
+
+from common import splits
+from correlation.config import load_settings
+from evaluation import classification_report, final_eval
+from evaluation import many_schedules as ms
+from evaluation.many_schedules import Pair, Tally
+from models import cli
+from producer.injector import Impact
+from tests.evaluation.conftest import correlated, fault
+
+SITE_1 = ("CELL-1-1", "CELL-1-2")
+FAULTS = (
+    fault("A", "site_power", SITE_1, 10, 20),  # with B in one baseline incident: shared
+    fault("B", "cell_outage", ("CELL-2-1",), 12, 20),
+    fault("C", "congestion", ("CELL-3-1",), 40, 46),  # shares its incident only with N: single
+    fault("N", "link_cut", ("CELL-3-1",), 41, 46, impact=Impact.NONE),
+    fault("D", "cell_outage", ("CELL-1-1",), 60, 66),  # single; the candidate loses it
+    fault("E", "cell_outage", ("CELL-1-1",), 100, 103),  # no baseline incident: in no group
+)
+BASELINE = ms.ArmResult(
+    [
+        correlated("AB", (*SITE_1, "CELL-2-1"), 3, (10, 19), ("AGG-1",)),
+        correlated("C", ("CELL-3-1",), 1, (41, 42), ("CELL-3-1",)),
+        correlated("D", ("CELL-1-1",), 1, (60, 61), ("CELL-1-1",)),
+        correlated("false", ("CELL-3-1",), 1, (90, 90), ("CELL-3-1",)),
+    ],
+    {
+        "INC-AB": "site_power",
+        "INC-C": "congestion",
+        "INC-D": "cell_outage",
+        "INC-false": "congestion",
+    },
+)
+CANDIDATE = ms.ArmResult(
+    [
+        correlated("A", SITE_1, 2, (10, 19), ("SITE-1",)),
+        correlated("B", ("CELL-2-1",), 1, (12, 19), ("SITE-2", "CELL-2-1")),
+        correlated("C1", ("CELL-3-1",), 1, (41, 41), ("CELL-3-1",)),
+        correlated("C2", ("CELL-3-1",), 1, (45, 45), ("SITE-3",)),
+        correlated("E", ("CELL-1-1",), 1, (100, 101), ("CELL-1-1",)),
+    ],
+    {
+        "INC-A": "site_power",
+        "INC-B": "cell_outage",
+        "INC-C1": "congestion",
+        "INC-C2": "congestion",
+        "INC-E": "cell_outage",
+    },
+)
+
+
+def test_faults_are_grouped_by_the_baseline_and_graded_in_both_arms() -> None:
+    g = ms.grade(1, 14, FAULTS, BASELINE, CANDIDATE)
+    assert g.shared == {
+        "site_power": Pair(Tally(1, 0, 0, 1), Tally(1, 1, 0, 1)),
+        "cell_outage": Pair(Tally(1, 0, 0, 0), Tally(1, 0, 0, 1)),  # B's root is only #2
+    }
+    assert g.single == {
+        "congestion": Pair(Tally(1, 1, 0, 1), Tally(1, 1, 1, 1)),  # C: now two incidents
+        "cell_outage": Pair(Tally(1, 1, 0, 1), Tally(1, 0, 0, 0)),  # D: lost counts as wrong
+    }
+    assert g.false_incidents == (1, 0)
+
+
+def test_the_main_incident_holds_most_cells_then_opened_first() -> None:
+    part = correlated("0", ("CELL-1-1",), 1, (9, 11), ())
+    later = correlated("1", SITE_1, 2, (12, 13), ())
+    first, together = (correlated(n, SITE_1, 2, (10, 11), ()) for n in ("2", "3"))
+    assert ms.main_incident(FAULTS[0], [part, later, together, first]) is first
+
+
+def test_the_change_is_paired_so_equal_arms_have_no_interval() -> None:
+    same = ms.estimate([(1, 1, 2), (0, 0, 3), (4, 4, 5)])
+    assert (same.baseline, same.candidate, same.change) == (0.5, 0.5, 0.0)
+    assert same.change_ci == (0.0, 0.0)
+    assert same.candidate_ci[0] < 0.5 < same.candidate_ci[1]  # the rate itself still varies
+
+
+def test_a_steady_gain_has_a_narrow_interval_around_it() -> None:
+    e = ms.estimate([(i % 5, i % 5 + 2, 10) for i in range(100)])
+    assert e.change == pytest.approx(0.2) and e.change_ci == pytest.approx((0.2, 0.2))
+
+
+def test_nothing_to_rate_is_an_error() -> None:
+    with pytest.raises(ValueError, match="nothing to rate"):
+        ms.estimate([(0, 0, 0)])
+
+
+def _result(root: tuple[int, int], single: tuple[int, int] = (90, 90)) -> ms.Result:
+    """100 equal schedules: `root` of 100 shared and `single` of 100 single faults right."""
+    shared = {"site_power": Pair(Tally(100, root[0]), Tally(100, root[1]))}
+    alone = {"cell_outage": Pair(Tally(100, single[0]), Tally(100, single[1]))}
+    return ms.summarize([ms.Graded(s, 14, shared, alone, (7, 7)) for s in range(100)])
+
+
+@pytest.mark.parametrize(
+    ("result", "bar", "kept"),
+    [
+        (_result((27, 60)), True, True),
+        (_result((27, 40)), False, True),  # kept, the bar recorded as not met
+        (_result((27, 36)), False, False),  # gains under 10 points
+        (_result((27, 60), single=(90, 89)), True, True),
+        (_result((27, 60), single=(90, 88)), True, False),  # a guard fails
+    ],
+)
+def test_the_bar_and_the_keep_rule(result: ms.Result, bar: bool, kept: bool) -> None:
+    assert (ms.bars(result)[0].met, ms.keep(result)) == (bar, kept)
+
+
+def test_every_guard_can_fail() -> None:
+    fine = _result((27, 60))
+    assert [g.met for g in ms.guards(fine)] == [True] * 4
+    worse = ms.Estimate(0.5, 0.5, (0.4, 1.1), 0.0, (-0.011, 0.011))
+    names = ("single_root", "single_spread", "single_labeled", "false_per_day")
+    for i, name in enumerate(names):
+        met = [g.met for g in ms.guards(replace(fine, **{name: worse}))]
+        assert met == [j != i for j in range(4)]
+
+
+ARM = ms.Arm(load_settings(), "8")
+JOB = ms.Job(Path("data"), Path("cache"), ARM, replace(ARM, classifier="9"))
+
+
+@pytest.mark.parametrize(
+    ("job", "code", "earlier", "refused"),
+    [
+        (JOB, "abc+dirty", 0, "commit first"),
+        (JOB, "abc", 1, "already read"),
+        (replace(JOB, candidate=ARM), "abc", 0, "nothing to judge"),
+    ],
+)
+def test_the_judgment_is_refused(job: ms.Job, code: str, earlier: int, refused: str) -> None:
+    ms.require_judgment_allowed(JOB, code="abc", earlier=0)
+    with pytest.raises(cli.RefusedError, match=refused):
+        ms.require_judgment_allowed(job, code=code, earlier=earlier)
+
+
+def test_the_seed_sets_never_meet() -> None:
+    assert len(ms.DEVELOPMENT) == len(ms.JUDGMENT) == 160
+    assert set(ms.DEVELOPMENT).isdisjoint(ms.JUDGMENT)
+
+
+class _Version:
+    version = "9"
+
+
+@pytest.fixture
+def scored_seeds(monkeypatch: pytest.MonkeyPatch, local_mlflow: None) -> list[int]:
+    """`run` with the schedules, models and data stubbed; the seeds it asked for."""
+    asked: list[int] = []
+
+    def score_all(job: ms.Job, seeds: range, workers: int) -> ms.Scored:
+        asked.extend(seeds)
+        if job.data_dir.name == "broken":
+            raise ValueError("a worker failed")
+        graded = [ms.grade(s, 14, FAULTS, BASELINE, CANDIDATE) for s in seeds]
+        return ms.Scored(graded, {s: f"fp-{s}" for s in seeds}, 1200.0)
+
+    monkeypatch.setattr(ms, "score_all", score_all)
+    monkeypatch.setattr(classification_report, "classifier_champion", lambda _client: _Version())
+    monkeypatch.setattr(ms.data_prep, "require_processed_days", lambda *_: {})
+    monkeypatch.setattr(ms.data_prep, "snapshot", lambda *_: "snap")
+    monkeypatch.setattr(ms.tracking, "code_version", lambda: "abc")
+    return asked
+
+
+def test_a_development_run_is_logged_with_its_schedules(
+    scored_seeds: list[int], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert ms.main([]) == 0
+    assert scored_seeds == list(ms.DEVELOPMENT)
+    out = capsys.readouterr().out
+    assert "seeds 900001-900160" in out and "SYNTHETIC" in out
+    assert "| **overall** | 320 | 0 -> 160 |" in out
+    (run,) = mlflow.search_runs(experiment_names=[ms.EXPERIMENT], output_format="list")
+    assert run.data.tags["role"] == "development"
+    assert run.data.metrics["shared.root_first.candidate"] == 0.5
+    schedules = mlflow.artifacts.load_dict(f"{run.info.artifact_uri}/schedules.json")
+    assert schedules["900001"] == "fp-900001"
+
+
+def test_a_failed_judgment_still_counts_as_the_one_read(scored_seeds: list[int]) -> None:
+    assert ms.main(["--judgment", "--data-dir", "broken"]) == 1
+    assert scored_seeds == list(ms.JUDGMENT)
+    val = splits.Split.VALIDATION
+    assert final_eval.earlier_runs(val, experiment=ms.EXPERIMENT, role="judgment") == 1
+    assert ms.main(["--judgment"]) == cli.REFUSED
+    assert len(scored_seeds) == 160  # nothing read again

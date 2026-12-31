@@ -160,16 +160,18 @@ Order: the two detector fixes before the classifier fix, because the classifier 
 
 | Bar | Baseline (development schedules) | Required on the judgment schedules |
 |---|---|---|
-| Shared faults, root #1 | 27.2% (490/1,802) | **≥ 60%** |
+| Shared faults, root #1 | 27.9% (502/1,802) | **≥ 60%** |
 
 *Reason for 60%:* one root per incident caps this at about 45%, so it can only be met by separating the faults.
 
 | Guard | Baseline (development schedules) | Limit |
 |---|---|---|
-| Single faults, root #1 | 89.7% (4,390/4,893) | falls by ≤ 1 point |
+| Single faults, root #1 | 89.6% (4,384/4,893) | falls by ≤ 1 point |
 | Single faults matched by 2 or more incidents | 18.8% (920/4,893) | rises by ≤ 1 point |
-| Single faults, main incident labeled right | 89.6% (4,386/4,893, `classifier` v8) | falls by ≤ 1 point |
+| Single faults, main incident labeled right | 89.2% (4,365/4,893, `classifier` v8) | falls by ≤ 1 point |
 | False incidents per day | 0.34 | ≤ 1.0 |
+
+*2026-12-30 (Step 1, Rule 5 note; no bar, guard or limit changed):* the user changed the tie rule before anything was judged: between incidents holding equally many of a fault's cells, the main one is the one **opened first**, not the one with the lower ID. Reason: IDs are hashes that change with the run and the correlator version, so the lower ID was a coin toss (about 11% of single faults have such a tie). The baseline is `make many-schedules`' (run f000aa3f); first recorded from a one-off script as 490, 4,390 and 4,386.
 
 **The fix and its criteria, fixed before any code.** Split an incident by cause: alarms outside the best root's footprint become their own incident if those cells match a fault signature of their own.
 - **Built only if**, on the development schedules, a perfect split (made with the ground truth, inside `src/evaluation/`) reaches **≥ 60%** on shared faults, and some version of the rule wrongly cuts **≤ 1%** of single-fault incidents.
