@@ -42,6 +42,24 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5 (seed 20131212) | **M12 Step 6 judgment**, code f702be1 (T: latency rule member) | `detector` v2 + `correlation/8-4f645de4`, report run **9dc1cc3f** | isolated 33/34; 41/52 (78.8%); no-impact 6/6 | from full effect: **config_push 0 (baseline 12; T kept)**, congestion not reached, others 0 | 0.29 (4 in 14 days) | 2013-12-02 → 12-15 (14) | isolated 21/24 (87.5%); **degraded 4/7 (57.1%; baseline 7/7)**; compound 3/4 | – |
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5; training 55ff746e; tuned on f76096d0 | **M12 Step 6 judgment** classification report | `classifier` v8, run **89a364d3** | – | – | – | 2013-12-02 → 12-15 (14) | – | **27.9% (12/43; baseline 8/47)**; signature baseline 11/43; pool 12/43 (not met); real as `no_fault` 0/39 |
 
+## Milestone 13 Step 2: is splitting worth building? Yes (160 development schedules, 2026-12-30)
+
+**Measure only: no code in the repo changed, the judgment schedules not generated.** A one-off script (not in the repo, not logged to MLflow) on top of `evaluation.many_schedules` at 008c5ad: seeds 900001-900160, SYNTHETIC faults, `detector` v2, `correlation/8-4f645de4`, `classifier` v8. Definitions fixed before the results: the **perfect split** gives each alarm of a multi-fault incident to the fault whose cells and window hold it (the ground truth), strays to the largest part; the **leftover rule** takes out the cells of the best root a signature matches, and the rest leaves only if it matches a signature of its own; a **wrong cut** is an incident of exactly one impact fault split in two or more.
+
+| | Baseline | Perfect split | Rule, any match | Rule, match >= 0.5 | Rule, match = 1 |
+|---|---|---|---|---|---|
+| Shared faults, root #1 (1,802) | 502 (27.9%) | **1,136 (63.0%)** [60.7, 65.4] | 1,178 (65.4%) [62.8, 67.9] | 1,139 (63.2%) [60.5, 65.8] | 1,107 (61.4%) [58.7, 64.1] |
+| Shared faults labeled right | 45.1% | 71.1% | 71.3% | 69.6% | 68.4% |
+| Single-fault incidents wrongly cut (6,074) | – | – | **39 (0.64%)** | 39 (0.64%) | 38 (0.63%) |
+| Single faults, root #1 | 89.6% | 89.6% | 89.8% | 89.8% | 89.8% |
+| False incidents a day | 0.34 | 0.34 | 0.48 | 0.48 | 0.48 |
+
+- **Both conditions met** (perfect split >= 60%, a version cutting <= 1%): the split is built in Step 3. Every guard holds for all three versions here.
+- **The perfect split is not the most a split can gain,** as the plan assumed: the rule beats it. On 12 schedules, 34 of its 51 wrong faults had stray alarms (of none of the incident's faults) left in their part; 10 more were ranked behind a twin (a site's power and its only uplink), which no split fixes.
+- **Cost:** strays split off as incidents of their own raise false incidents from 0.34 to 0.48 a day (cap 1.0).
+- **Keeping rerouted sites with the first root** changed almost nothing (first 40 schedules only), so it was dropped.
+- **Optimistic:** the rule was chosen on these schedules and the models tuned on these days.
+
 ## Milestone 13 Step 1: the many-schedule baseline (160 development schedules, 2026-12-30)
 
 **`make many-schedules`, MLflow run f000aa3f (`many-schedules`, role `development`), uncommitted Step 1 code on a89bf44.** Seeds 900001-900160, SYNTHETIC faults, 14 validation days, `detector` v2. Both arms were `correlation/8-4f645de4` + `classifier` v8, so every change is 0 as it must be; this run is the baseline and a check of the method. Rates are optimistic (the models were tuned on these days).
