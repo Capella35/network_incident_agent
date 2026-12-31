@@ -27,6 +27,12 @@ The bars are kept once, in `00-overview.md` → Definition of done (moved there 
 
 Bars and guards: `00-overview.md` → Definition of done — Milestone 13.
 
+*Milestone 14 (2026-12-30):* the same method on 160 new judgment schedules (seeds 920001-920160, read once), with these differences:
+- **Shared and single faults** are fixed as in Milestone 13, by the incidents **before** splitting, not by the baseline: the baseline now splits, which would change the groups Milestone 13's gain was measured on.
+- **Wrong labels are per incident** (`labels.mislabels`, as Milestone 11's bar), each arm over its own incidents, with a paired bootstrap interval over schedules. Beside them, per fault: backhaul faults with any wrongly labeled incident, out of the faults the baseline finds.
+
+Bars and guards: `00-overview.md` → Definition of done — Milestone 14.
+
 ## Agent eval design (uses the domain model)
 
 ### Questions generated from ground truth + topology
