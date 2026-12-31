@@ -42,6 +42,28 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5 (seed 20131212) | **M12 Step 6 judgment**, code f702be1 (T: latency rule member) | `detector` v2 + `correlation/8-4f645de4`, report run **9dc1cc3f** | isolated 33/34; 41/52 (78.8%); no-impact 6/6 | from full effect: **config_push 0 (baseline 12; T kept)**, congestion not reached, others 0 | 0.29 (4 in 14 days) | 2013-12-02 → 12-15 (14) | isolated 21/24 (87.5%); **degraded 4/7 (57.1%; baseline 7/7)**; compound 3/4 | – |
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5; training 55ff746e; tuned on f76096d0 | **M12 Step 6 judgment** classification report | `classifier` v8, run **89a364d3** | – | – | – | 2013-12-02 → 12-15 (14) | – | **27.9% (12/43; baseline 8/47)**; signature baseline 11/43; pool 12/43 (not met); real as `no_fault` 0/39 |
 
+## Milestone 13 judgment: the split is kept, the bar is met (160 judgment schedules, 2026-12-30)
+
+`make many-schedules ARGS="--judgment --rerun ..."`, code 4300730 (clean), run **0f321fb6**. 160 fresh SYNTHETIC validation schedules (seeds 910001-910160), `detector` v2 in both arms. Baseline: Milestone 12's correlator (no split), `classifier` v8. Candidate: `correlation/9-5784e128` (split), `classifier` v7. Bar, guards and keep rule as fixed in Step 0; nothing is tuned on these numbers.
+
+**A rerun.** The first read (run 05ae1727, code 60be4f4) crashed after 1.9 s at worker start-up, before any schedule was generated and with no number logged. The project owner allowed one rerun with only the crash fixed.
+
+| Bar | Required | Measured, 95% interval of the change | Met |
+|---|---|---|---|
+| **Shared faults, root #1** | >= 60% | 463/1,698 (27.3%) -> 1,143/1,698 (**67.3%**), +40.0 points [+37.4, +42.7] | **yes** |
+| Single faults, root #1 | falls <= 1 point | 89.7% -> 89.9%, +0.2 [+0.1, +0.3] | yes |
+| Single faults matched by 2+ incidents | rises <= 1 point | 19.3% -> 19.8%, +0.6 [+0.3, +0.8] | yes |
+| Single faults, main incident labeled right | falls <= 1 point | 88.7% -> 90.2%, +1.5 [+1.1, +2.0] | yes |
+| False incidents per day | <= 1.0 | 0.35 -> 0.38 [0.37, 0.39] | yes |
+
+**Keep rule met** (every guard holds; the gain's lower end, 37.4 points, is over 10). Shared faults labeled right (no bar): 47.1% -> 75.7%. The development set had shown 70.2% on shared faults: about 3 points of optimism.
+
+Shared faults, root #1 by type: backhaul 183 -> 194 of 228, cell_outage 39 -> 238 of 356, config_push 1 -> 225 of 395, congestion 0 -> 2 of 18, link_cut 213 -> 284 of 338, site_power 27 -> 200 of 363.
+
+Milestone 11's bars pooled (reported, no verdict changes): root #1 isolated 79.6% -> 80.4% (**not met**), degraded 75.1% -> 84.6% (**not met**, bar 85%); compound 98.8%; no-impact 93.4%. Mislabels: cell_outage 1.2%, config_push 4.0% met; backhaul 6.5% -> **13.9%**, link_cut 26.5% -> 16.0%, site_power 36.0% -> 30.0%, congestion 29/29, no_fault 854/854 **not met**. Detection 98.7% isolated, 82.5% with degraded; delay met for every type but congestion (37/1,370 caught).
+
+**What it does not show:** every schedule shares one 14-day traffic period and one topology, on days the models were tuned on. The intervals cover the draw of faults only.
+
 ## Milestone 11's bars pooled over the development schedules (160 schedules, 2026-12-30)
 
 Reported beside Milestone 13's bar and guards, never part of the keep rule; earlier verdicts do not change. `make many-schedules`, run 587a9fa7 (main tables identical to 967eb0cc). SYNTHETIC faults; both arms on `detector` v2. Baseline: no split, `classifier` v8. Candidate: split, v7. Per incident, so the arms' denominators differ.

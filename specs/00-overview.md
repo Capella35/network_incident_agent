@@ -180,3 +180,5 @@ Order: the two detector fixes before the classifier fix, because the classifier 
 - **Kept if** every guard holds with its whole 95% interval inside the limit, and shared faults gain **≥ 10 points** at the lower end of the interval. Kept but under 60%: the bar is recorded as not met. Otherwise the fix is removed.
 
 **Known limit, accepted in advance:** two faults on the same cells one after the other (94 of the 677 two-fault incidents) are not split.
+
+**Outcome (2026-12-30; no bar or criterion was changed after the results).** On the judgment schedules (run 0f321fb6): shared faults root #1 27.3% -> **67.3%, bar met**; gain +40.0 points [+37.4, +42.7]; every guard holds with its whole interval, so **the split is kept**. A second known limit came from the rule as built: faults that alarm in the same interval are not split. Reported beside it: backhaul mislabels rise from 6.5% to 13.9%, over Milestone 11's 10% bar. Details: `evals/results-log.md`.
