@@ -14,6 +14,7 @@ from correlation.group import group
 from correlation.rank import PREDICATES, Candidate, Inputs, rank, violations
 from tests.correlation.conftest import (
     CELL,
+    HOT,
     MESH,
     SETTINGS,
     SITE,
@@ -60,7 +61,7 @@ def test_backhaul_ranks_the_aggregation_node_first() -> None:
 
 
 def test_congestion_on_one_cell_ranks_the_cell_first() -> None:
-    hot = each(["CELL-1-1"], range(3), load_ratio=0.95, load_vs_baseline=1.5, traffic_ratio=1.3)
+    hot = each(["CELL-1-1"], range(3), **HOT)
     r = ranked(alarms(["CELL-1-1"], range(3)), hot)
     assert (r.root.node_id, r.root.signature) == ("CELL-1-1", "congestion")
     assert r.violations == ()

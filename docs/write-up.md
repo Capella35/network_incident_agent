@@ -150,8 +150,26 @@ The bars were fixed before the build. The test weeks (2013-12-16 → 2014-01-01,
 **Reading it for an operator:**
 - **Two problems at once now usually open two incidents,** and the right root comes first for about two faults in three instead of one in four.
 - **Ordinary single-fault incidents are not worse:** each limit held with its whole 95% interval.
-- **Backhaul labels got worse:** 13.9% are wrong, up from 6.5%. Check the label of a backhaul incident before routing it.
+- **Backhaul labels got worse:** 13.9% were wrong, up from 6.5%. The next section covers the partial fix.
 - **Not separated:** faults that start in the same 10 minutes, or one after the other on the same cells.
+
+### Backhaul labels after the split (Milestone 14; validation only)
+
+**Why.** A failed node or link pushes traffic onto its neighbors and can overload them. The split opened separate incidents for those sites, with the wrong label, so another team could be called for a side effect.
+
+**What changed.** Beside a failed node or link, an overloaded part now stays in that failure's incident. The classifier was not changed: it was almost always right when the root was right.
+
+| On 160 new judgment schedules | Required | Before | After | Met |
+|---|---|---|---|---|
+| Backhaul incidents labeled wrong | ≤ 10% | 14.6% | **12.2%** | **no** |
+| Two-fault incidents, right root ranked #1 | falls ≤ 1 point | 68.0% | 67.9% | yes |
+| Single faults, right root ranked #1 | falls ≤ 1 point | 90.0% | 90.0% | yes |
+| Single faults spread over 2+ incidents | rises ≤ 1 point | 19.6% | 19.4% | yes |
+| False incidents per day | ≤ 1.0 | 0.39 | 0.37 | yes |
+
+**Reading it for an operator:**
+- **Fewer side-effect incidents,** and every limit held. The rule is kept, but the 10% bar is still missed: about one backhaul incident in eight has the wrong label, so check it before routing.
+- **The cost:** real congestion beside a failed node or link no longer opens an incident of its own.
 
 ## 6. Limits
 
