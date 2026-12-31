@@ -71,24 +71,17 @@ class MeshBars:
 
     def bars(self) -> list[Bar]:
         iso, both = self.detection[Impact.ISOLATED], self.detection["combined"]
-        days = len(self.false_by_day)
-        false_rate = sum(self.false_by_day.values()) / days
         return [
-            _rate_bar("Detection, isolated", 0.9, iso.detected, iso.observable),
-            _rate_bar("Detection, isolated + degraded", 0.7, both.detected, both.observable),
+            rate_bar("Detection, isolated", 0.9, iso.detected, iso.observable),
+            rate_bar("Detection, isolated + degraded", 0.7, both.detected, both.observable),
             *(_delay_bar(f"KM delay, {i}", self.detection[i].delay) for i in IMPACTS),
-            _rate_bar("No incident, no-impact faults", 0.9, self.no_impact_quiet, self.no_impact),
-            Bar(
-                "False incidents per day",
-                "<= 1.0",
-                f"{false_rate:.2f} ({sum(self.false_by_day.values())} in {days} days)",
-                false_rate <= 1.0,
-            ),
+            rate_bar("No incident, no-impact faults", 0.9, self.no_impact_quiet, self.no_impact),
+            false_bar(sum(self.false_by_day.values()), len(self.false_by_day)),
             *(
-                _rate_bar(f"Root #1, {i}", 0.85, self.root[i].first, self.root[i].multi_cell)
+                rate_bar(f"Root #1, {i}", 0.85, self.root[i].first, self.root[i].multi_cell)
                 for i in IMPACTS
             ),
-            _rate_bar("Compound: both links in the top 3", 0.7, self.compound_top, self.compound),
+            rate_bar("Compound: both links in the top 3", 0.7, self.compound_top, self.compound),
             Bar(
                 "Mislabels, impact faults",
                 "<= 10% per category",
@@ -98,10 +91,17 @@ class MeshBars:
         ]
 
 
-def _rate_bar(name: str, floor: float, part: int, whole: int) -> Bar:
+def rate_bar(name: str, floor: float, part: int, whole: int) -> Bar:
     rate = part / whole if whole else None
     measured = f"{part}/{whole} ({report.pct(rate)})"
     return Bar(name, f">= {floor:.0%}", measured, None if rate is None else rate >= floor)
+
+
+def false_bar(incidents: int, days: int) -> Bar:
+    rate = incidents / days
+    return Bar(
+        "False incidents per day", "<= 1.0", f"{rate:.2f} ({incidents} in {days} days)", rate <= 1.0
+    )
 
 
 def _delay_bar(name: str, m: metrics.Median) -> Bar:

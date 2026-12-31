@@ -42,6 +42,31 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5 (seed 20131212) | **M12 Step 6 judgment**, code f702be1 (T: latency rule member) | `detector` v2 + `correlation/8-4f645de4`, report run **9dc1cc3f** | isolated 33/34; 41/52 (78.8%); no-impact 6/6 | from full effect: **config_push 0 (baseline 12; T kept)**, congestion not reached, others 0 | 0.29 (4 in 14 days) | 2013-12-02 → 12-15 (14) | isolated 21/24 (87.5%); **degraded 4/7 (57.1%; baseline 7/7)**; compound 3/4 | – |
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5; training 55ff746e; tuned on f76096d0 | **M12 Step 6 judgment** classification report | `classifier` v8, run **89a364d3** | – | – | – | 2013-12-02 → 12-15 (14) | – | **27.9% (12/43; baseline 8/47)**; signature baseline 11/43; pool 12/43 (not met); real as `no_fault` 0/39 |
 
+## Milestone 11's bars pooled over the development schedules (160 schedules, 2026-12-30)
+
+Reported beside Milestone 13's bar and guards, never part of the keep rule; earlier verdicts do not change. `make many-schedules`, run 587a9fa7 (main tables identical to 967eb0cc). SYNTHETIC faults; both arms on `detector` v2. Baseline: no split, `classifier` v8. Candidate: split, v7. Per incident, so the arms' denominators differ.
+
+| Bar | Required | Baseline | Candidate | Candidate met |
+|---|---|---|---|---|
+| Root #1, isolated | >= 85% | 3,436/4,309 (79.7%) | 3,769/4,678 (80.6%) | **no** |
+| Root #1, degraded | >= 85% | 937/1,231 (76.1%) | 1,166/1,349 (86.4%) | yes |
+| Compound: both links in the top 3 | >= 70% | 955/981 (97.3%) | 972/981 (99.1%) | yes |
+| No incident, no-impact faults | >= 90% | 839/898 (93.4%) | 839/898 (93.4%) | yes |
+| False incidents per day | <= 1.0 | 0.34 | 0.37 | yes |
+| Mislabels, cell_outage | <= 10% | 1.8% | 1.2% | yes |
+| Mislabels, config_push | <= 10% | 5.8% | 4.1% | yes |
+| Mislabels, backhaul | <= 10% | 85/1,219 (7.0%) | 208/1,358 (15.3%) | **no** (met by the baseline) |
+| Mislabels, link_cut | <= 10% | 415/1,706 (24.3%) | 251/1,803 (13.9%) | **no** |
+| Mislabels, site_power | <= 10% | 532/1,486 (35.8%) | 481/1,626 (29.6%) | **no** |
+| Mislabels, congestion | <= 10% | 18/18 | 19/19 | **no** |
+| Mislabels, no_fault | <= 10% | 760/760 | 824/824 | **no** |
+
+Detector, the same in both arms: detection isolated 5,234/5,305 (98.7%), isolated + degraded 6,679/8,105 (82.4%); KM delay from full effect 0 for every type but congestion (28/1,383 caught, never reached: **not met**).
+
+Checked against figures recorded separately: the baseline's root #1 equals the Milestone 12 diagnosis (3,436/4,309 and 937/1,231), the candidate's mislabels add up to Step 4's 1,854 of 8,523.
+
+**Backhaul mislabels rise from 7.0% to 15.3%.** Mostly the split, not the classifier: v8 on the same split incidents has 13.6% (Step 4).
+
 ## Milestone 13 Step 4: which classifier labels the split incidents (160 development schedules, 2026-12-30)
 
 **Development set, not the judgment.** 160 SYNTHETIC validation schedules (seeds 900001-900160), `detector` v2, `correlation/9-5784e128`: 8,523 incidents after splitting, the same rows for every classifier. **Refit:** what `make classify` would fit on the 113 real split incidents of the training weeks (schedule 55ff746e; same seed, search and tuning schedule f76096d0), not registered. Mislabels per incident; paired 95% intervals over schedules.

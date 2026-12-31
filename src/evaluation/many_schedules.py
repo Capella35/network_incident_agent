@@ -15,6 +15,7 @@ correlator, `split` off, and `BASELINE_CLASSIFIER`) and the **candidate** (the c
 - a fault is **right** if its **main incident**, the one holding most of its cells (then the
   one opened first), ranks its root #1; a fault no incident matches is wrong;
 - 95% intervals from a paired bootstrap over schedules.
+Beside it the report prints Milestone 11's bars pooled over the schedules (`pooled_bars`).
 
 `DEVELOPMENT` seeds are for building and tuning. `JUDGMENT` seeds are read once: only with
 `--judgment`, from a clean commit, with arms that differ (exit 2 = refused). Validation days only
@@ -41,7 +42,6 @@ import numpy as np
 from mlflow import MlflowClient
 
 from classification import columns
-from classification import features as incident_features
 from classification.model import Classifier
 from common import alarms, process, splits
 from correlation.config import Settings, correlator_version, load_settings
@@ -52,7 +52,11 @@ from evaluation import (
     correlation_report,
     final_eval,
     ground_truth,
+    labels,
+    mesh_bars,
     metrics,
+    pooled_bars,
+    report,
     validation_report,
 )
 from evaluation.ground_truth import Fault
@@ -386,16 +390,21 @@ def _start(job: Job) -> None:
     _worker = _load(job)
 
 
-def _score_seed(seed: int) -> tuple[Graded, str, float]:
-    graded, fingerprint = score(_worker, seed)
-    peak = process.check_budget(EXPERIMENT, detectors.load_config().memory_budget_mib)
-    return graded, fingerprint, peak
+@dataclass(frozen=True)
+class SeedScore:
+    graded: Graded
+    earlier: pooled_bars.ScheduleBars  # Milestone 11's bars
+    fingerprint: str  # the schedule's
 
 
-def score(loaded: _Loaded, seed: int) -> tuple[Graded, str]:
-    """`seed`'s schedule scored by the detector, correlated and labeled by both arms, graded;
-    and the schedule's fingerprint. ValueError if the detector was packaged with other
-    features."""
+def _score_seed(seed: int) -> tuple[SeedScore, float]:
+    scored = score(_worker, seed)
+    return scored, process.check_budget(EXPERIMENT, detectors.load_config().memory_budget_mib)
+
+
+def score(loaded: _Loaded, seed: int) -> SeedScore:
+    """`seed`'s schedule scored by the detector, correlated and labeled by both arms, graded.
+    ValueError if the detector was packaged with other features."""
     job, split = loaded.job, splits.Split.VALIDATION
     days = list(data_prep.require_processed_days(job.data_dir, split))
     with injector.validation_seed(seed):
@@ -412,22 +421,32 @@ def score(loaded: _Loaded, seed: int) -> tuple[Graded, str]:
         detector=alarms.model_version(tracking.MODEL, DETECTOR),
     )
 
-    def run_arm(arm: Arm) -> ArmResult:
+    index = context.inputs.index
+    outcomes = metrics.evaluate(
+        found, truth.faults, days=days, index=index, gaps=report.gaps(scored.frame)
+    ).outcomes
+
+    def run_arm(arm: Arm) -> tuple[ArmResult, pooled_bars.ArmBars]:
         inputs = replace(context.inputs, settings=arm.settings)
         incidents = correlate(messages, inputs, until=correlation_report.last_interval(days))
-        rows = incident_features.frame(incidents, inputs, context.field_reports)
+        rows = labels.incident_frame(incidents, replace(context, inputs=inputs), truth.faults)
         predicted = loaded.classifiers[arm.classifier].predict(rows)
         category = predicted.select(columns.KEY, columns.CATEGORY).iter_rows()
-        return ArmResult(incidents, dict(category))
+        mesh = mesh_bars.measure(outcomes, incidents, truth.faults, days=days, index=index)
+        earlier = pooled_bars.ArmBars(mesh, labels.mislabels(rows, predicted))
+        return ArmResult(incidents, dict(category)), earlier
 
-    graded = grade(seed, len(days), truth.faults, run_arm(job.baseline), run_arm(job.candidate))
-    return graded, truth.fingerprint
+    (base, base_bars), (cand, cand_bars) = run_arm(job.baseline), run_arm(job.candidate)
+    return SeedScore(
+        grade(seed, len(days), truth.faults, base, cand),
+        pooled_bars.ScheduleBars(seed, outcomes, tuple(truth.faults), base_bars, cand_bars),
+        truth.fingerprint,
+    )
 
 
 @dataclass(frozen=True)
 class Scored:
-    graded: list[Graded]
-    schedules: dict[int, str]  # seed -> fingerprint
+    seeds: list[SeedScore]
     peak_rss_mib: float  # the largest worker's
 
 
@@ -436,17 +455,16 @@ def score_all(job: Job, seeds: Sequence[int], workers: int) -> Scored:
     _load(job)  # downloads each model once, before the workers share the copies
     # Read by polars when a worker imports it: the workers share the cores.
     os.environ["POLARS_MAX_THREADS"] = str(max(1, (os.cpu_count() or 1) // workers))
-    graded, schedules, peaks = [], {}, []
+    done, peaks = [], []
     with ProcessPoolExecutor(
         workers, multiprocessing.get_context("spawn"), initializer=_start, initargs=(job,)
     ) as pool:
-        for g, fingerprint, peak in pool.map(_score_seed, seeds):
-            graded.append(g)
-            schedules[g.seed] = fingerprint
+        for scored, peak in pool.map(_score_seed, seeds):
+            done.append(scored)
             peaks.append(peak)
-            if len(graded) % 20 == 0:
-                log.info("%d of %d schedules", len(graded), len(seeds))
-    return Scored(graded, schedules, max(peaks))
+            if len(done) % 20 == 0:
+                log.info("%d of %d schedules", len(done), len(seeds))
+    return Scored(done, max(peaks))
 
 
 # --- Report and run --------------------------------------------------------------------------
@@ -462,7 +480,9 @@ def require_judgment_allowed(job: Job, *, code: str, earlier: int) -> None:
         raise cli.RefusedError("both arms are the same: there is nothing to judge")
 
 
-def render(r: Result, provenance: Mapping[str, str]) -> str:
+def render(
+    r: Result, provenance: Mapping[str, str], earlier: Sequence[pooled_bars.ScheduleBars]
+) -> str:
     return "\n".join(
         [
             "# Two-fault incidents on many schedules (Milestone 13)",
@@ -481,6 +501,7 @@ def render(r: Result, provenance: Mapping[str, str]) -> str:
             f"Reported, no bar: shared faults labeled right {_change(r.shared_labeled)}.",
             *_type_table("Shared faults", r.shared),
             *_type_table("Single faults", r.single),
+            *pooled_bars.render(earlier),
             "",
         ]
     )
@@ -550,7 +571,7 @@ def run(data_dir: Path, *, judgment: bool = False, workers: int = WORKERS) -> st
             arms = {"baseline": job.baseline.version, "candidate": job.candidate.version}
             mlflow.set_tags({**tracking.validation_tags(snapshot), "role": role, **arms})
             scored = score_all(job, seeds, workers)
-            result = summarize(scored.graded)
+            result = summarize([s.graded for s in scored.seeds])
             md = render(
                 result,
                 {
@@ -560,9 +581,12 @@ def run(data_dir: Path, *, judgment: bool = False, workers: int = WORKERS) -> st
                     "Candidate": job.candidate.version,
                     "Code": code,
                 },
+                [s.earlier for s in scored.seeds],
             )
             mlflow.log_metrics({**mlflow_metrics(result), "peak_rss_mib": scored.peak_rss_mib})
-            mlflow.log_dict({str(s): f for s, f in scored.schedules.items()}, "schedules.json")
+            mlflow.log_dict(
+                {str(s.graded.seed): s.fingerprint for s in scored.seeds}, "schedules.json"
+            )
             mlflow.log_text(md, "report.md")
     return md
 
