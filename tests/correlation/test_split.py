@@ -3,6 +3,8 @@ incidents come apart, which stay whole, and that no alarm is lost."""
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from common.alarms import AlarmMessage
@@ -115,6 +117,30 @@ def test_a_local_fault_beside_a_cut_leaves_it() -> None:
     )
     _, parts = _split(storm, mesh_inputs(down))
     assert [i.affected_cells for i, _ in parts] == [SITE_1, ("CELL-2-1",)]
+
+
+HOT = {"load_ratio": 0.95, "load_vs_baseline": 1.5, "traffic_ratio": 1.3}
+
+
+def _hot_neighbor(down: tuple[str, ...], *, keep: bool) -> list[tuple[Incident, Ranking]]:
+    """`down` dark from 0, SITE-2's cell overloaded from 3, on the mesh."""
+    storm = alarms(down, range(4)) + alarms(["CELL-2-1"], range(3, 6))
+    seen = each(down, range(6), traffic_ratio=0.0) | each(["CELL-2-1"], range(3, 6), **HOT)
+    settings = SETTINGS.model_copy(update={"keep_overload": keep})
+    return _split(storm, replace(mesh_inputs(seen), settings=settings))[1]
+
+
+def test_an_overloaded_neighbor_stays_with_the_failure_that_rerouted_traffic() -> None:
+    (kept,) = _hot_neighbor(SITE_1, keep=True)
+    assert kept[0].affected_cells == (*SITE_1, "CELL-2-1")
+    apart = _hot_neighbor(SITE_1, keep=False)  # Milestone 13's split
+    assert [i.affected_cells for i, _ in apart] == [SITE_1, ("CELL-2-1",)]
+
+
+def test_an_overload_beside_a_local_fault_still_leaves() -> None:
+    """One dead cell reroutes nothing."""
+    parts = _hot_neighbor(("CELL-1-1",), keep=True)
+    assert sorted(i.affected_cells for i, _ in parts) == [("CELL-1-1",), ("CELL-2-1",)]
 
 
 def alarm_on(index: topology.Index, cell: str, i: int) -> AlarmMessage:
