@@ -66,7 +66,7 @@ Search before you write (`CLAUDE.md` → Code quality). Existing helpers, by mod
 - `correlation.rank.outage_gasps` (M11: per site that lost service in an incident's outage, whether it gasped; one pass per incident) and `power_loss_floor`: the ranking's silent sites and the classifier's `gasp_seen`
 - `producer.injector.holdout()` / `holdout_selected` and `evaluation.ground_truth.tuning_fingerprint` / `schedule_name` (M11, M12: the current hold-out validation schedule, entered only by `--holdout`; tuning programs never enter it)
 - `producer.injector.validation_seed(n)` and `evaluation.ground_truth.built` (M13: any other seed's validation schedule and its faults, in memory, no file)
-- `evaluation.many_schedules` (M13: `grade` two arms' incidents per fault, `estimate` paired bootstrap intervals over schedules) and `evaluation.final_eval.require_committed` (refuse a dirty commit)
+- `evaluation.many_schedules` (M13: `grade` two arms' incidents per fault, `estimate` paired bootstrap intervals over schedules) and `evaluation.final_eval.require_committed` (refuse a dirty commit); `evaluation.pooled_bars` adds Milestone 11's bars up over schedules
 - `evaluation.ground_truth.made_from` (M10: the topology-links and transport-calibration hashes a schedule was made with, for every report)
 - `producer.transport_load.congestion` / `load` (M10, injector only: MODELED transport capacity and the congestion a failure causes; never import outside `producer`)
 - `tests/console/conftest.py` (`FakeConn`: a `console_writer` connection)

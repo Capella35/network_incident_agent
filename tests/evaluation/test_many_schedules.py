@@ -17,6 +17,7 @@ from evaluation.many_schedules import Pair, Tally
 from models import cli
 from producer.injector import Impact
 from tests.evaluation.conftest import correlated, fault
+from tests.evaluation.test_pooled_bars import earlier
 
 SITE_1 = ("CELL-1-1", "CELL-1-2")
 FAULTS = (
@@ -163,8 +164,11 @@ def scored_seeds(monkeypatch: pytest.MonkeyPatch, local_mlflow: None) -> list[in
         asked.extend(seeds)
         if job.data_dir.name == "broken":
             raise ValueError("a worker failed")
-        graded = [ms.grade(s, 14, FAULTS, BASELINE, CANDIDATE) for s in seeds]
-        return ms.Scored(graded, {s: f"fp-{s}" for s in seeds}, 1200.0)
+        done = [
+            ms.SeedScore(ms.grade(s, 14, FAULTS, BASELINE, CANDIDATE), earlier(s), f"fp-{s}")
+            for s in seeds
+        ]
+        return ms.Scored(done, 1200.0)
 
     monkeypatch.setattr(ms, "score_all", score_all)
     monkeypatch.setattr(classification_report, "classifier_champion", lambda _client: _Version())
@@ -181,6 +185,7 @@ def test_a_development_run_is_logged_with_its_schedules(
     assert scored_seeds == list(ms.DEVELOPMENT)
     out = capsys.readouterr().out
     assert "seeds 900001-900160" in out and "SYNTHETIC" in out
+    assert "| Root #1, isolated | >= 85% | 160/320 (50.0%) | **no** |" in out  # pooled bars
     assert "| **overall** | 320 | 0 -> 160 |" in out
     (run,) = mlflow.search_runs(experiment_names=[ms.EXPERIMENT], output_format="list")
     assert run.data.tags["role"] == "development"
