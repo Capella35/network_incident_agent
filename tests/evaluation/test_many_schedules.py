@@ -3,6 +3,7 @@ incident, which the candidate separates."""
 
 from __future__ import annotations
 
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -141,9 +142,36 @@ JOB = ms.Job(Path("data"), Path("cache"), ARM, replace(ARM, classifier="9"))
     ],
 )
 def test_the_judgment_is_refused(job: ms.Job, code: str, earlier: int, refused: str) -> None:
-    ms.require_judgment_allowed(JOB, code="abc", earlier=0)
+    ms.require_judgment_allowed(JOB, code="abc", earlier=0, rerun=None)
     with pytest.raises(cli.RefusedError, match=refused):
-        ms.require_judgment_allowed(job, code=code, earlier=earlier)
+        ms.require_judgment_allowed(job, code=code, earlier=earlier, rerun=None)
+
+
+def test_workers_import_this_repo_not_the_source_saved_with_a_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Loading a model puts its saved source first on `sys.path`, which workers inherit."""
+    seen: list[list[str]] = []
+
+    class Pool:
+        def __init__(self, *_: object, **__: object) -> None:
+            seen.append(list(sys.path))
+
+        def __enter__(self) -> Pool:
+            return self
+
+        def __exit__(self, *_: object) -> None: ...
+
+        def map(self, *_: object) -> list[tuple[ms.SeedScore, float]]:
+            scored = ms.grade(1, 14, FAULTS, BASELINE, CANDIDATE)
+            return [(ms.SeedScore(scored, earlier(1), "fp"), 1.0)]
+
+    before = list(sys.path)
+    monkeypatch.setattr(ms, "_load", lambda _job: sys.path.insert(0, "/saved/with/a/model"))
+    monkeypatch.setattr(ms, "ProcessPoolExecutor", Pool)
+    monkeypatch.setenv("POLARS_MAX_THREADS", "1")  # restored after the test
+    ms.score_all(JOB, [1], workers=1)
+    assert seen == [before]
 
 
 def test_the_seed_sets_never_meet() -> None:
@@ -194,10 +222,23 @@ def test_a_development_run_is_logged_with_its_schedules(
     assert schedules["900001"] == "fp-900001"
 
 
-def test_a_failed_judgment_still_counts_as_the_one_read(scored_seeds: list[int]) -> None:
+def test_a_failed_judgment_still_counts_as_the_one_read(
+    scored_seeds: list[int], capsys: pytest.CaptureFixture[str]
+) -> None:
     assert ms.main(["--judgment", "--data-dir", "broken"]) == 1
     assert scored_seeds == list(ms.JUDGMENT)
     val = splits.Split.VALIDATION
     assert final_eval.earlier_runs(val, experiment=ms.EXPERIMENT, role="judgment") == 1
     assert ms.main(["--judgment"]) == cli.REFUSED
     assert len(scored_seeds) == 160  # nothing read again
+    assert ms.main(["--judgment", "--rerun", "crashed before scoring"]) == 0
+    assert "- Rerun: crashed before scoring" in capsys.readouterr().out
+    (rerun, _) = mlflow.search_runs(experiment_names=[ms.EXPERIMENT], output_format="list")
+    assert rerun.data.tags["rerun_reason"] == "crashed before scoring"
+
+
+def test_a_rerun_still_needs_a_clean_commit_and_the_judgment() -> None:
+    with pytest.raises(cli.RefusedError, match="commit first"):
+        ms.require_judgment_allowed(JOB, code="abc+dirty", earlier=1, rerun="why")
+    with pytest.raises(SystemExit):
+        ms.main(["--rerun", "why"])

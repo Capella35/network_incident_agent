@@ -1,6 +1,7 @@
 """Milestone 13: two versions of the correlator and classifier on many fault schedules.
 
-    python -m evaluation.many_schedules [--judgment] [--workers N] [--data-dir data]
+    python -m evaluation.many_schedules [--judgment [--rerun REASON]] [--workers N]
+        [--data-dir data]
     make many-schedules
 
 One schedule holds too few cases to judge a ranking (DECISIONS.md 2026-12-30), so each seed of a
@@ -18,8 +19,9 @@ correlator, `split` off, and `BASELINE_CLASSIFIER`) and the **candidate** (the c
 Beside it the report prints Milestone 11's bars pooled over the schedules (`pooled_bars`).
 
 `DEVELOPMENT` seeds are for building and tuning. `JUDGMENT` seeds are read once: only with
-`--judgment`, from a clean commit, with arms that differ (exit 2 = refused). Validation days only
-(Rule 7), on which the models were tuned: optimistic.
+`--judgment`, from a clean commit, with arms that differ (exit 2 = refused); a failed run counts,
+and another needs `--rerun "<reason>"`, logged with the run and recorded in DECISIONS.md.
+Validation days only (Rule 7), on which the models were tuned: optimistic.
 """
 
 from __future__ import annotations
@@ -452,7 +454,12 @@ class Scored:
 
 def score_all(job: Job, seeds: Sequence[int], workers: int) -> Scored:
     """Every seed's schedule, in seed order, over `workers` processes."""
-    _load(job)  # downloads each model once, before the workers share the copies
+    # Downloads each model once, before the workers share the copies. Loading a model puts the
+    # source it was saved with first on `sys.path`, which a spawned worker inherits: undone, or the
+    # workers would import that source, by chance of the load order, instead of this repo's.
+    path = list(sys.path)
+    _load(job)
+    sys.path[:] = path
     # Read by polars when a worker imports it: the workers share the cores.
     os.environ["POLARS_MAX_THREADS"] = str(max(1, (os.cpu_count() or 1) // workers))
     done, peaks = [], []
@@ -470,12 +477,16 @@ def score_all(job: Job, seeds: Sequence[int], workers: int) -> Scored:
 # --- Report and run --------------------------------------------------------------------------
 
 
-def require_judgment_allowed(job: Job, *, code: str, earlier: int) -> None:
+def require_judgment_allowed(job: Job, *, code: str, earlier: int, rerun: str | None) -> None:
     """cli.RefusedError unless the judgment seeds may be read now: from a clean commit, never
-    read before (`earlier` runs, failed ones included), and with arms that differ."""
+    read before (`earlier` runs, failed ones included) unless `rerun` gives the reason, and with
+    arms that differ."""
     final_eval.require_committed(code)
-    if earlier:
-        raise cli.RefusedError(f"the judgment schedules were already read ({earlier} run(s))")
+    if earlier and not rerun:
+        raise cli.RefusedError(
+            f"the judgment schedules were already read ({earlier} run(s)); a rerun needs "
+            '--rerun "<reason>", recorded in DECISIONS.md'
+        )
     if job.baseline == job.candidate:
         raise cli.RefusedError("both arms are the same: there is nothing to judge")
 
@@ -545,7 +556,9 @@ def mlflow_metrics(r: Result) -> dict[str, float]:
     return out
 
 
-def run(data_dir: Path, *, judgment: bool = False, workers: int = WORKERS) -> str:
+def run(
+    data_dir: Path, *, judgment: bool = False, rerun: str | None = None, workers: int = WORKERS
+) -> str:
     """Score the development (or, once, the judgment) schedules and log one MLflow run; returns
     the report. Raises cli.RefusedError (`require_judgment_allowed`), ValueError as `score`."""
     champion = classification_report.classifier_champion(MlflowClient())
@@ -562,14 +575,15 @@ def run(data_dir: Path, *, judgment: bool = False, workers: int = WORKERS) -> st
             earlier = final_eval.earlier_runs(
                 splits.Split.VALIDATION, experiment=EXPERIMENT, role=role
             )
-            require_judgment_allowed(job, code=code, earlier=earlier)
+            require_judgment_allowed(job, code=code, earlier=earlier, rerun=rerun)
         with tracking.start_run(EXPERIMENT, run_name=f"{EXPERIMENT}-{role}"):
             # Tagged before any schedule is read: a failed judgment counts as read.
             snapshot = data_prep.snapshot(
                 data_dir, data_prep.require_processed_days(data_dir, splits.Split.VALIDATION)
             )
             arms = {"baseline": job.baseline.version, "candidate": job.candidate.version}
-            mlflow.set_tags({**tracking.validation_tags(snapshot), "role": role, **arms})
+            why = {"rerun_reason": rerun} if rerun else {}
+            mlflow.set_tags({**tracking.validation_tags(snapshot), "role": role, **arms, **why})
             scored = score_all(job, seeds, workers)
             result = summarize([s.graded for s in scored.seeds])
             md = render(
@@ -580,6 +594,7 @@ def run(data_dir: Path, *, judgment: bool = False, workers: int = WORKERS) -> st
                     "Baseline": job.baseline.version,
                     "Candidate": job.candidate.version,
                     "Code": code,
+                    **({"Rerun": rerun} if rerun else {}),
                 },
                 [s.earlier for s in scored.seeds],
             )
@@ -595,11 +610,14 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("--data-dir", type=Path, default=Path("data"))
     ap.add_argument("--judgment", action="store_true", help="the judgment schedules, once")
+    ap.add_argument("--rerun", metavar="REASON", help="why the judgment may be read again")
     ap.add_argument("--workers", type=int, default=WORKERS, help="processes (memory: each ~1 GiB)")
     args = ap.parse_args(argv)
+    if args.rerun and not args.judgment:
+        ap.error("--rerun is for --judgment")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     try:
-        md = run(args.data_dir, judgment=args.judgment, workers=args.workers)
+        md = run(args.data_dir, judgment=args.judgment, rerun=args.rerun, workers=args.workers)
     except cli.RefusedError as exc:
         log.error("refused: %s", exc)
         return cli.REFUSED
