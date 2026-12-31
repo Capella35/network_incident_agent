@@ -19,7 +19,8 @@ specs/09-evals.md):
   fault: whether any incident graded against it has another label. The same rates under the label
   rule before milestone 15 (`metrics.graded_by_cells`) are reported beside them;
 - 95% intervals from a paired bootstrap over schedules.
-Beside it the report prints Milestone 11's bars pooled over the schedules (`pooled_bars`).
+Beside it the report prints Milestone 11's bars pooled over the schedules (`pooled_bars`) and
+whether the injected overloads are real (`overload_check`).
 
 `DEVELOPMENT` seeds are for building and tuning. `JUDGMENT` seeds are read once: only with
 `--judgment`, from a clean commit, with arms that differ (exit 2 = refused); a failed run counts,
@@ -38,12 +39,13 @@ import tempfile
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import astuple, dataclass, replace
+from dataclasses import asdict, astuple, dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
 import mlflow
 import numpy as np
+import polars as pl
 from mlflow import MlflowClient
 
 from classification import columns
@@ -63,6 +65,7 @@ from evaluation import (
     labels,
     mesh_bars,
     metrics,
+    overload_check,
     pooled_bars,
     report,
 )
@@ -70,7 +73,7 @@ from evaluation.ground_truth import Fault
 from evaluation.m11_bars import MAX_MISLABELS
 from evaluation.mesh_bars import IMPACTS, MAX_FALSE_PER_DAY, SEVERAL, Bar, bar_table
 from models import cli, detectors, tracking
-from producer import data_prep, injector
+from producer import data_prep, injector, replay
 
 log = logging.getLogger("evaluation.many_schedules")
 
@@ -453,10 +456,13 @@ class _Loaded:
     job: Job
     detector: tracking.Champion
     classifiers: dict[str, Classifier]
+    normal: pl.DataFrame  # the days' load ratio without faults (`overload_check`)
 
 
 def _load(job: Job) -> _Loaded:
     client = MlflowClient()
+    days = list(data_prep.require_processed_days(job.data_dir, splits.Split.VALIDATION))
+    normal = replay.telemetry_for(job.data_dir, days).rows
     return _Loaded(
         job,
         tracking.load_version(client, DETECTOR, cache=job.cache),
@@ -464,6 +470,7 @@ def _load(job: Job) -> _Loaded:
             v: load_labeler(client, v, cache=job.cache).classifier
             for v in {job.baseline.classifier, job.candidate.classifier}
         },
+        normal.select("cell_id", "interval_start", "load_ratio"),
     )
 
 
@@ -479,6 +486,7 @@ def _start(job: Job) -> None:
 class SeedScore:
     graded: Graded
     earlier: pooled_bars.ScheduleBars  # Milestone 11's bars
+    overload: overload_check.OverloadCheck
     fingerprint: str  # the schedule's
 
 
@@ -523,6 +531,7 @@ def score(loaded: _Loaded, seed: int) -> SeedScore:
     return SeedScore(
         grade(seed, len(days), truth.faults, unsplit=unsplit, arms=(base, cand)),
         pooled_bars.ScheduleBars(seed, outcomes, tuple(truth.faults), base_bars, cand_bars),
+        overload_check.check(context.inputs.evidence, loaded.normal, truth.faults),
         truth.fingerprint,
     )
 
@@ -567,9 +576,7 @@ def require_judgment_allowed(job: Job, *, code: str, earlier: int, rerun: str | 
         raise cli.RefusedError("both arms are the same: there is nothing to judge")
 
 
-def render(
-    r: Result, provenance: Mapping[str, str], earlier: Sequence[pooled_bars.ScheduleBars]
-) -> str:
+def render(r: Result, provenance: Mapping[str, str], seeds: Sequence[SeedScore]) -> str:
     return "\n".join(
         [
             "# Backhaul labels on many schedules (Milestone 14)",
@@ -590,10 +597,15 @@ def render(
             *_type_table("Shared faults", r.shared),
             *_type_table("Single faults", r.single),
             *_rule_table(r),
-            *pooled_bars.render(earlier),
+            *pooled_bars.render([s.earlier for s in seeds]),
+            *overload_check.render(_overload(seeds)),
             "",
         ]
     )
+
+
+def _overload(seeds: Sequence[SeedScore]) -> overload_check.OverloadCheck:
+    return sum((s.overload for s in seeds), overload_check.OverloadCheck())
 
 
 def _type_table(title: str, by_type: Mapping[str, Pair]) -> list[str]:
@@ -708,9 +720,14 @@ def run(
                     "Code": code,
                     **({"Rerun": rerun} if rerun else {}),
                 },
-                [s.earlier for s in scored.seeds],
+                scored.seeds,
             )
-            mlflow.log_metrics({**mlflow_metrics(result), "peak_rss_mib": scored.peak_rss_mib})
+            overload = {
+                f"overload.{k}": float(v) for k, v in asdict(_overload(scored.seeds)).items()
+            }
+            mlflow.log_metrics(
+                {**mlflow_metrics(result), **overload, "peak_rss_mib": scored.peak_rss_mib}
+            )
             mlflow.log_dict(
                 {str(s.graded.seed): s.fingerprint for s in scored.seeds}, "schedules.json"
             )

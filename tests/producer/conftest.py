@@ -84,7 +84,8 @@ def index() -> topology.Index:
 
 
 def flat_loads(capacity: float = 1e9, **tight: float) -> transport_load.Loads:
-    """`small_index`'s three sites at load 10 in every interval; every element at `capacity`
+    """`small_index`'s three sites at load 10 and its cells at half their capacity in every
+    interval; every element at `capacity`
     except the ones named in `tight` (e.g. `**{"LNK-7": 12.5}`)."""
     elements = [k.link_id for k in MESH_LINKS] + ["AGG-1", "AGG-2"]
     return transport_load.Loads(
@@ -92,4 +93,5 @@ def flat_loads(capacity: float = 1e9, **tight: float) -> transport_load.Loads:
         capacity={e: tight.get(e, capacity) for e in elements},
         onset=0.8,
         max_utilisation=0.98,
+        cells=defaultdict(lambda: defaultdict(lambda: 0.5)),
     )

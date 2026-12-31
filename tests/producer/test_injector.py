@@ -103,11 +103,13 @@ def test_the_holdout_is_a_validation_schedule_only(caplog: pytest.LogCaptureFixt
 @pytest.mark.parametrize(
     ("old", "new"),
     [
-        ("holdout_seed: 20131212", "holdout_seed: 20131210"),  # a split's seed
+        ("holdout_seed: 20131212", "holdout_seed: 20131213"),  # a split's seed
         ("duration: [3, 36]", "duration: [36, 3]"),  # low > high
         ("ramp: [3, 6]", "ramp: [0, 6]"),  # ramp below 1
         ("  backhaul:", "  fibre_cut:"),  # not a real fault type
         ("dying_gasp: 0.8", "dying_gasp: 0.0"),  # a power_loss type that never gasps
+        ("peak: [1.1, 1.8]", "peak: [0.9, 1.8]"),  # an overload under the capacity
+        ("min_intervals: 3", "min_intervals: 4"),  # longer than the shortest congestion fault
     ],
 )
 def test_config_rejects_bad_values(tmp_path: Path, old: str, new: str) -> None:
@@ -341,7 +343,7 @@ def _apply(frame: pl.DataFrame, faults: list[inj.InjectedFault]) -> pl.DataFrame
     """Inject with a stand-in KPI model that adds a constant latency (the real one: below)."""
 
     def model(d: pl.DataFrame) -> pl.DataFrame:
-        return d.with_columns(pl.lit(20.0).alias("latency_ms"))
+        return d.with_columns(pl.lit(20.0).alias("latency_ms"), pl.lit(0.1).alias("load_ratio"))
 
     return inj.inject(frame, inj.effects(faults, INDEX, FLAT, CFG), model)
 
@@ -390,6 +392,95 @@ def test_replay_scales_traffic_before_and_latency_after_the_kpi_model() -> None:
     assert (q["latency_ms"] > p["latency_ms"] * 1.5).all()  # higher load, then x1.5
     assert faulted.filter(~in_win).equals(plain.filter(~in_win))
     assert faulted.columns == plain.columns
+
+
+# --- overload: demand against capacity (milestone 15) -----------------------------------------
+
+
+def _under(mult: float, f: inj.InjectedFault = SITE_POWER) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """CELL-1-1 at a tenth of its capacity (interval 11: 1.2 times it), without a fault and with
+    traffic x `mult` in intervals 10-12, both through the real KPI model."""
+    params = kpi_model.load_params()
+    cells = {sq: c for c, sq in CELL_SQUARES.items()}
+    sites = {c: c.rsplit("-", 1)[0].replace("CELL", "SITE") for c in CELL_SQUARES}
+    calib = {"capacity": dict.fromkeys(CELL_SQUARES, 100.0)}
+    frame = traffic(DAY, {1: [10.0] * 11 + [120.0] + [10.0] * 8})
+    fx = inj.effects([replace(f, cells=("CELL-1-1",), traffic_factor=mult)], INDEX, FLAT, CFG)
+    window = pl.col("interval_start").is_between(_at(10), _at(12), closed="both")
+    plain, _ = replay.build_rows(frame, cells, sites, calib, params)
+    faulted, _ = replay.build_rows(frame, cells, sites, calib, params, fault_effects=fx)
+    return plain.filter(window), faulted.filter(window)
+
+
+def test_a_cell_carries_at_most_its_capacity_or_its_normal_traffic() -> None:
+    plain, jam = _under(15.0)  # demand 1.5, 18 and 1.5 times the capacity
+    assert jam["load_ratio"].to_list() == pytest.approx([1.0, 1.2, 1.0])
+    assert jam["internet"].to_list() == pytest.approx([100.0, 120.0, 100.0])
+    # the other activity is cut by the same share: x15 demanded, 1/1.5 of it carried
+    assert jam["call_in"][0] == pytest.approx(plain["call_in"][0] * 10)
+    assert jam["call_in"][1] == pytest.approx(plain["call_in"][1])
+
+
+def test_latency_and_drops_follow_the_demand_not_the_carried_traffic() -> None:
+    _, full = _under(10.0)  # demand exactly at the capacity
+    _, jam = _under(15.0)
+    assert full["load_ratio"][0] == jam["load_ratio"][0] == pytest.approx(1.0)
+    assert jam["drop_rate"][0] > full["drop_rate"][0] * 1.1
+    assert jam["latency_ms"][0] == pytest.approx(full["latency_ms"][0])  # the model's own ceiling
+
+
+@pytest.mark.parametrize("mult", [0.0, 0.05, 0.6, 1.0])
+def test_a_fault_that_adds_no_traffic_is_never_capped(mult: float) -> None:
+    plain, hit = _under(mult)  # interval 11 is over the capacity without any fault
+    for column in (*inj.telemetry.TRAFFIC_FIELDS, "load_ratio"):
+        assert hit[column].to_list() == pytest.approx((plain[column] * mult).to_list())
+
+
+def _starts(
+    busy: list[list[float]], peak: float, duration: int = 3
+) -> list[tuple[datetime, float]]:
+    overload = CFG.types["congestion"].overload
+    assert overload is not None
+    slots = [_at(i) for i in range(len(busy[0]))]
+    return inj._overload_starts(
+        slots,
+        [dict(zip(slots, cell, strict=True)) for cell in busy],
+        overload,
+        limits=CFG.types["congestion"].traffic_factor,
+        duration=duration,
+        peak=peak,
+    )
+
+
+def test_an_overload_starts_only_where_the_factor_can_reach_the_capacity() -> None:
+    quiet_then_busy = [0.1, 0.1, 0.5, 0.5, 0.5, 0.1]
+    ((onset, factor),) = _starts([quiet_then_busy], peak=1.2)
+    assert onset == _at(2) and factor == pytest.approx(2.4)
+    assert _starts([quiet_then_busy], peak=1.6) == []  # would take x3.2
+
+
+def test_an_overload_needs_half_of_the_cells_at_capacity() -> None:
+    busy, half, quiet = [0.5] * 3, [0.4] * 3, [0.1] * 3
+    assert len(_starts([busy, half, quiet], peak=1.3)) == 1  # 1.3 and 1.04: two of three
+    assert _starts([busy, half, quiet], peak=1.2) == []  # 0.96: one of three
+    assert len(_starts([busy, quiet], peak=1.2)) == 1  # one of two is half
+
+
+def test_every_scheduled_congestion_fault_overloads_its_cells(
+    index: topology.Index, cfg: inj.Config
+) -> None:
+    # busy from interval 60 to 100 of every UTC day, too quiet to overload outside it
+    def usual(at: datetime) -> float:
+        return 0.6 if 60 <= (at.hour * 60 + at.minute) // 10 < 100 else 0.05
+
+    by_time = {t: usual(t) for d in splits.days(VAL) for t in milan.day_intervals(d)}
+    loads = replace(FLAT, cells=dict.fromkeys(CELL_SQUARES, by_time))
+    jams = [f for f in inj.schedule(VAL, index, cfg, loads=loads) if f.fault_type == "congestion"]
+    assert jams
+    for f in jams:
+        demand = [f.traffic_factor * by_time[f.onset + k * inj.INTERVAL] for k in range(f.duration)]
+        assert 1.1 <= max(demand) <= 1.8 and sum(d >= 1 for d in demand) >= 3
+        assert f.traffic_factor <= 3
 
 
 # --- outputs ---------------------------------------------------------------------------------
@@ -581,9 +672,14 @@ def test_a_change_below_min_effect_is_neither_applied_nor_recorded(cfg: inj.Conf
     assert "SITE-3" in _effect({"LNK-6"}, cfg, flat_loads(**{"LNK-7": 30 / 0.85})).congested_sites
 
 
-def test_made_from_hashes_the_links_and_the_transport_calibration(tmp_path: Path) -> None:
+def test_made_from_hashes_the_links_and_both_calibrations(tmp_path: Path) -> None:
     (tmp_path / "topology_links.csv").write_text("link_id,role,end_a,end_b\n")
     (tmp_path / "transport_calibration.json").write_text("{}\n")
+    (tmp_path / "kpi_calibration.json").write_text("[]\n")
     got = inj.made_from(tmp_path)
-    assert set(got) == {"topology_links_sha256", "transport_calibration_sha256"}
-    assert got["topology_links_sha256"] != got["transport_calibration_sha256"]
+    assert set(got) == {
+        "topology_links_sha256",
+        "transport_calibration_sha256",
+        "kpi_calibration_sha256",
+    }
+    assert len(set(got.values())) == 3

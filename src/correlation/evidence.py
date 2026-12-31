@@ -9,7 +9,7 @@ Columns of `frame` (`COLUMNS`), one row per telemetry row:
   data-gap row (gaps carry zero traffic, `common.telemetry`, and are not outages);
 - `load_ratio`: the MODELED load itself (load / modeled capacity);
 - `load_vs_baseline`: MODELED load against its seasonal baseline (`features.log_ratio`, > 1 iff
-  above it). MODELED latency and drop rate are functions of load alone (`producer.kpi_model`),
+  above it). MODELED latency and drop rate depend on demand alone (`producer.kpi_model`),
   so "latency or drops above baseline" is judged as load above its baseline (`DECISIONS.md`
   2026-11-29, M3 Step 3).
 The seasonal level shift is not applied: it barely moves the 5% outage threshold, but it does

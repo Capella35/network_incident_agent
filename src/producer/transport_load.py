@@ -52,12 +52,26 @@ SiteLoads = Mapping[str, float]  # site -> load in one interval
 @dataclass(frozen=True)
 class Loads:
     """What congestion is computed from: each site's load per interval (real traffic) for the
-    days a schedule covers, and each element's MODELED capacity."""
+    days a schedule covers, and each element's MODELED capacity; and per cell, its no-fault load
+    per interval as a share of its own MODELED capacity."""
 
     by_interval: Mapping[datetime, SiteLoads]
     capacity: Mapping[str, float]
     onset: float  # utilisation above which an element slows its traffic
     max_utilisation: float
+    cells: Mapping[str, Mapping[datetime, float]]
+
+
+def _cell_utilisation(
+    frame: pl.DataFrame, index: topology.Index, load_kpi: str, capacity: Mapping[str, float]
+) -> dict[str, dict[datetime, float]]:
+    """`Loads.cells` from processed traffic (0 in a data gap, which carries no traffic)."""
+    cells = index.cells_by_square()
+    out: dict[str, dict[datetime, float]] = defaultdict(dict)
+    rows = telemetry.add_real_kpis(frame).select("square_id", "interval_start", load_kpi)
+    for square, at, load in rows.iter_rows():
+        out[cells[square]][at] = load / capacity[cells[square]]
+    return dict(out)
 
 
 def site_loads(frame: pl.DataFrame, index: topology.Index, load_kpi: str) -> pl.DataFrame:
@@ -196,8 +210,8 @@ def load(
     final_eval: bool = False,
 ) -> Loads:
     """The `Loads` for a split's whole schedule: its processed days' traffic and the
-    calibrated capacities (ValueError if calibrated on other links than the topology's). The
-    test split only for the final evaluation (Rule 7)."""
+    calibrated capacities, transport and cell (ValueError if calibrated on other links than the
+    topology's). The test split only for the final evaluation (Rule 7)."""
     if split is splits.Split.TEST and not final_eval:
         raise ValueError("test-week traffic is read once, for the final numbers")
     path = data_dir / "processed" / CALIBRATION_FILE
@@ -219,6 +233,9 @@ def load(
         capacity=calib["capacity"],
         onset=onset,
         max_utilisation=params.latency_ms.max_utilisation,
+        cells=_cell_utilisation(
+            frame, index, params.load_kpi, kpi_model.load_calibration(data_dir)["capacity"]
+        ),
     )
 
 

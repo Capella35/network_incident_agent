@@ -15,6 +15,7 @@ from correlation.config import load_settings
 from evaluation import classification_report, final_eval, labels
 from evaluation import many_schedules as ms
 from evaluation.many_schedules import Pair, Tally
+from evaluation.overload_check import OverloadCheck
 from models import cli, tracking
 from producer.injector import Impact
 from tests.evaluation.conftest import correlated, fault
@@ -216,7 +217,9 @@ def scored_seeds(monkeypatch: pytest.MonkeyPatch, local_mlflow: None) -> list[in
         asked.extend(seeds)
         if job.data_dir.name == "broken":
             raise ValueError("a worker failed")
-        done = [ms.SeedScore(_grade(s), earlier(s), f"fp-{s}") for s in seeds]
+        done = [
+            ms.SeedScore(_grade(s), earlier(s), OverloadCheck(3, 2, 1), f"fp-{s}") for s in seeds
+        ]
         return ms.Scored(done, 1200.0)
 
     monkeypatch.setattr(ms, "score_all", score_all)
@@ -239,9 +242,11 @@ def test_a_development_run_is_logged_with_its_schedules(
     both_rules = "320/1600 (20.0%) | 160/1600 (10.0%)"
     assert f"| backhaul | {both_rules} | {both_rules} |" in out
     assert "| Unclear | 0 | 160 | 0 | 160 |" in out
+    assert "as defined: 320/480" in out and "normal traffic: 160" in out
     (run,) = mlflow.search_runs(experiment_names=[ms.EXPERIMENT], output_format="list")
     assert run.data.tags["role"] == "development"
     assert run.data.metrics["unclear.candidate"] == 160
+    assert run.data.metrics["overload.over_limit"] == 160
     assert run.data.metrics["shared.root_first.candidate"] == 0.5
     schedules = mlflow.artifacts.load_dict(f"{run.info.artifact_uri}/schedules.json")
     assert schedules["900001"] == "fp-900001"

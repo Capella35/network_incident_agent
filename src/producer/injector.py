@@ -11,7 +11,9 @@ of reading any file.
 
 Effects are physical and come only from the injector's own parameters, never from the fault
 signatures (Rule 15, enforced by tests/test_import_boundaries.py): traffic is scaled before the
-modeled KPIs are computed, latency after (see the config for the formula). A **transport** fault
+modeled KPIs are computed, latency after (see the config for the formula). A cell carries no more
+than its MODELED capacity, or its normal traffic if that is higher (milestone 15): of a higher
+demand the excess is lost, while latency and drops follow the demand. A **transport** fault
 (milestone 10: a failed aggregation node or one or two cut links) affects the sites its failure
 leaves without a path to the core (they lose their traffic) or reroutes (slower by the extra
 hops), from the topology's own routing (`topology.Index`; MODELED). Every fault records its
@@ -42,10 +44,11 @@ import contextvars
 import hashlib
 import json
 import logging
+import math
 import random
 import sys
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
@@ -65,6 +68,7 @@ from common.domain.loader import FrozenModel, read_config, require_ordered
 from common.power import PowerEvent
 from common.reports import FieldReport
 from producer import integrity, manifest, milan, reports, topology, transport_load
+from producer.kpi_model import CALIBRATION_FILE as CELL_CALIBRATION
 
 log = logging.getLogger("producer.injector")
 
@@ -90,14 +94,37 @@ class Impact(StrEnum):
     NONE = "none"
 
 
+class OverloadParams(FrozenModel):
+    """A fault that is demand over the cells' MODELED capacity (milestone 15)."""
+
+    peak: tuple[float, float]  # the busiest cell's highest demand, as a share of its capacity
+    min_intervals: int = Field(ge=1)  # at or above capacity for at least this long,
+    min_cell_share: float = Field(gt=0, le=1)  # on at least this share of the root's cells
+
+    @model_validator(mode="after")
+    def _ordered(self) -> OverloadParams:
+        require_ordered(peak=self.peak)
+        if self.peak[0] < 1:
+            raise ValueError("an overload's peak is at least the capacity (1)")
+        return self
+
+    def met_by(self, demand: Sequence[Sequence[float]]) -> bool:
+        """Whether `demand` (per cell of the root: its share of capacity per interval) is an
+        overload."""
+        over = sum(sum(d >= 1 for d in cell) >= self.min_intervals for cell in demand)
+        return over >= math.ceil(self.min_cell_share * len(demand))
+
+
 class TypeParams(FrozenModel):
     weight: float = Field(gt=0)
     duration: tuple[int, int]
-    traffic_factor: tuple[float, float]  # on a transport fault: the isolated sites' cells
+    traffic_factor: tuple[float, float]  # on a transport fault: the isolated sites' cells;
+    # with `overload`: the limits of the factor its peak demand needs
     latency_factor: tuple[float, float] = (1.0, 1.0)
     ramp: tuple[int, int] = (1, 1)
     transport: bool = False  # effect from reachability over the transport links (milestone 10)
     dying_gasp: float = Field(default=0.0, ge=0, le=1)  # P(the failed site's gasp arrives) (M11)
+    overload: OverloadParams | None = None
 
     @model_validator(mode="after")
     def _ordered(self) -> TypeParams:
@@ -109,6 +136,8 @@ class TypeParams(FrozenModel):
         )
         if self.duration[0] < 1 or self.ramp[0] < 1:
             raise ValueError("duration and ramp are at least 1 interval")
+        if self.overload and self.duration[0] < self.overload.min_intervals:
+            raise ValueError("an overload lasts at least its min_intervals")
         return self
 
 
@@ -375,6 +404,31 @@ def _transport_effect(
     )
 
 
+def _overload_starts(
+    slots: Sequence[datetime],
+    normal: Sequence[Mapping[datetime, float]],
+    overload: OverloadParams,
+    *,
+    limits: tuple[float, float],
+    duration: int,
+    peak: float,
+) -> list[tuple[datetime, float]]:
+    """The onsets on one day (`slots`) from which `duration` intervals of demand peaking at `peak`
+    are an overload of the root's cells (`normal`: their no-fault utilisation), each with the
+    traffic factor it takes; only factors within `limits`."""
+    low, high = limits
+    found = []
+    for i in range(len(slots) - duration + 1):
+        usual = [[cell[t] for t in slots[i : i + duration]] for cell in normal]
+        busiest = max(max(cell) for cell in usual)
+        if not low * busiest <= peak <= high * busiest:
+            continue
+        factor = peak / busiest
+        if overload.met_by([[factor * u for u in cell] for cell in usual]):
+            found.append((slots[i], factor))
+    return found
+
+
 def _draw(
     rng: random.Random,
     slots: Sequence[datetime],
@@ -384,8 +438,9 @@ def _draw(
     *,
     pairs: Sequence[tuple[str, str]],
     loads: transport_load.Loads,
-) -> InjectedFault:
-    """One candidate fault on one day (the caller rejects it if it overlaps another)."""
+) -> InjectedFault | None:
+    """One candidate fault on one day (the caller rejects it if it overlaps another), or None if
+    its demand cannot overload the drawn root that day."""
     names = sorted(cfg.types)
     ftype = rng.choices(names, [cfg.types[t].weight for t in names])[0]
     fault, params = load_domain().fault(ftype), cfg.types[ftype]
@@ -400,8 +455,21 @@ def _draw(
     else:
         root = rng.choice(_roots(index, level))
     duration = rng.randint(*params.duration)
-    onset = slots[rng.randrange(len(slots) - duration + 1)]
-    traffic_factor = rng.uniform(*params.traffic_factor)
+    if params.overload:
+        starts = _overload_starts(
+            slots,
+            [loads.cells[c] for c in index.cells_under(root)],
+            params.overload,
+            limits=params.traffic_factor,
+            duration=duration,
+            peak=rng.uniform(*params.overload.peak),
+        )
+        if not starts:
+            return None
+        onset, traffic_factor = rng.choice(starts)
+    else:
+        onset = slots[rng.randrange(len(slots) - duration + 1)]
+        traffic_factor = rng.uniform(*params.traffic_factor)
     if params.transport:
         where = _transport_effect(
             index,
@@ -441,7 +509,8 @@ def schedule(
     final_eval: bool = False,
 ) -> list[InjectedFault]:
     """The split's fault schedule. Deterministic in (split seed, config, topology, and the
-    split's traffic, which sets where rerouted load congests: `loads`)."""
+    split's traffic, which sets where rerouted load congests and when demand can overload a cell:
+    `loads`)."""
     if split is splits.Split.TEST and not final_eval:
         raise InjectorError("test-week faults are generated once, for the final numbers")
     seed = cfg.seeds[split]
@@ -458,7 +527,10 @@ def schedule(
                 _draw(rng, slots, index, cfg, fid, pairs=pairs, loads=loads)
                 for _ in range(_MAX_TRIES)
             )
-            f = next((c for c in tries if not any(c.overlaps(p) for p in placed)), None)
+            f = next(
+                (c for c in tries if c is not None and not any(c.overlaps(p) for p in placed)),
+                None,
+            )
             if f is None:
                 log.warning("%s: no free slot for a fault on %s; skipped", split, day)
                 continue
@@ -591,7 +663,7 @@ def ground_truth_path(processed: Path, split: splits.Split, cfg: Config) -> Path
 def split_loads(
     data_dir: Path, split: splits.Split, index: topology.Index, cfg: Config, *, final_eval: bool
 ) -> transport_load.Loads:
-    """The traffic and MODELED transport capacities a split's schedule is made with."""
+    """The traffic and MODELED capacities a split's schedule is made with."""
     return transport_load.load(
         data_dir, split, index, onset=cfg.transport.congestion_onset, final_eval=final_eval
     )
@@ -689,8 +761,10 @@ def inject(
     fx: pl.DataFrame,
     kpi_model: Callable[[pl.DataFrame], pl.DataFrame],
 ) -> pl.DataFrame:
-    """Traffic x multiplier -> `kpi_model` -> latency x multiplier. Data-gap rows stay all-zero
-    with null modeled values (0 x anything = 0; null x anything = null)."""
+    """Traffic x multiplier (the demand) -> `kpi_model` -> latency x multiplier, and the traffic
+    and load ratio cut to what the cell carries (`_carried_share`; latency and drops stay the
+    demand's). Data-gap rows stay all-zero with null modeled values (0 x anything = 0; null x
+    anything = null)."""
     key = ["square_id", "interval_start"]
     scaled = (
         traffic.join(fx.select(*key, "traffic_mult"), on=key, how="left")
@@ -699,12 +773,20 @@ def inject(
         )
         .drop("traffic_mult")
     )
-    rows = kpi_model(scaled)
-    return (
-        rows.join(fx.select(*key, "latency_mult"), on=key, how="left")
-        .with_columns(pl.col("latency_ms") * pl.col("latency_mult").fill_null(1.0))
-        .drop("latency_mult")
-    )
+    rows = kpi_model(scaled).join(fx, on=key, how="left")
+    share = _carried_share(pl.col("load_ratio"), pl.col("traffic_mult").fill_null(1.0))
+    return rows.with_columns(
+        pl.col("latency_ms") * pl.col("latency_mult").fill_null(1.0),
+        *(pl.col(f) * share for f in (*telemetry.TRAFFIC_FIELDS, "load_ratio")),
+    ).drop("traffic_mult", "latency_mult")
+
+
+def _carried_share(demand: pl.Expr, mult: pl.Expr) -> pl.Expr:
+    """The share of its demand (relative to capacity) a cell carries under a fault that multiplies
+    its traffic by `mult`: up to the capacity, or its normal traffic if that is higher. 1 where the
+    fault adds no traffic."""
+    most = pl.max_horizontal(pl.lit(1.0), demand / mult)
+    return pl.when((mult > 1) & (demand > most)).then(most / demand).otherwise(1.0)
 
 
 # --- Outputs ---------------------------------------------------------------------------------
@@ -732,13 +814,14 @@ def _ground_truth_frame(faults: Sequence[InjectedFault]) -> pl.DataFrame:
 
 
 def made_from(processed: Path) -> dict[str, str]:
-    """The hashes of the topology links and the MODELED transport calibration a schedule is
-    made with (milestone 10), for every report to record."""
+    """The hashes of the topology links and the MODELED calibrations (transport, and since
+    milestone 15 the cells') a schedule is made with, for every report to record."""
     return {
         "topology_links_sha256": integrity.sha256_file(processed / topology.LINKS_FILE),
         "transport_calibration_sha256": integrity.sha256_file(
             processed / transport_load.CALIBRATION_FILE
         ),
+        "kpi_calibration_sha256": integrity.sha256_file(processed / CELL_CALIBRATION),
     }
 
 

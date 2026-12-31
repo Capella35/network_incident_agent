@@ -12,11 +12,15 @@
 # Milestone 10: a `transport: true` type takes its cells from reachability over the SYNTHETIC
 # transport links (producer.topology.Index): its isolated sites' cells get traffic_factor, its
 # rerouted sites' cells latency x (1 + hop_latency x extra hops) (MODELED).
+#
+# Milestone 15: a cell carries no more than its capacity (or its normal traffic, if that is higher);
+# latency and drops follow the demand. A type with `overload` draws its peak demand against that
+# capacity, and its traffic_factor follows from it.
 version: 1
 
 seeds:            # one schedule per split; same seed -> same schedule
-  train: 20131111  # M10 Step 7: a fresh seed, so v1's train-20131104 file stays as it was
-  validation: 20131210  # M10: a fresh seed, so v1's validation-20131202 file stays as it was
+  train: 20131113  # M15: a fresh seed for the new faults, so earlier schedules' files stay
+  validation: 20131213  # M15: the same
   test: 20131216  # generated only with --final-eval (Rule 7)
 holdout_seed: 20131212  # M12: the hold-out validation schedule, read only with --holdout (M11's,
                         # 20131211, is used up: never read again, its file stays as it was)
@@ -60,7 +64,11 @@ types:  # keys must be the real fault types in common/domain/faults.yaml
   congestion:
     weight: 1
     duration: [3, 24]
-    traffic_factor: [1.5, 2.5]
+    traffic_factor: [1.0, 3.0]  # what the demand may be of normal traffic: limits, not a draw
+    overload:                  # M15: the demand, against the cells' MODELED capacity
+      peak: [1.1, 1.8]         # of the busiest cell, in its busiest interval
+      min_intervals: 3         # at or above capacity for at least this many intervals,
+      min_cell_share: 0.5      # on at least this share of the root's cells
   config_push:
     weight: 1
     duration: [6, 36]

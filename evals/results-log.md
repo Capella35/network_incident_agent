@@ -42,6 +42,25 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5 (seed 20131212) | **M12 Step 6 judgment**, code f702be1 (T: latency rule member) | `detector` v2 + `correlation/8-4f645de4`, report run **9dc1cc3f** | isolated 33/34; 41/52 (78.8%); no-impact 6/6 | from full effect: **config_push 0 (baseline 12; T kept)**, congestion not reached, others 0 | 0.29 (4 in 14 days) | 2013-12-02 → 12-15 (14) | isolated 21/24 (87.5%); **degraded 4/7 (57.1%; baseline 7/7)**; compound 3/4 | – |
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5; training 55ff746e; tuned on f76096d0 | **M12 Step 6 judgment** classification report | `classifier` v8, run **89a364d3** | – | – | – | 2013-12-02 → 12-15 (14) | – | **27.9% (12/43; baseline 8/47)**; signature baseline 11/43; pool 12/43 (not met); real as `no_fault` 0/39 |
 
+## Milestone 15 Step 2: congestion that congests (development schedules, new faults, 2026-12-31)
+
+`make many-schedules`, run **1148cf57**, 160 SYNTHETIC development schedules (seeds 900001-900160) with **the new congestion faults (Milestone 15 Step 2)**, `detector` v2, `correlation/10-c13e7ba8`, `classifier` v7. The faults changed, so these rates are not compared with earlier rows as gains or losses.
+
+| Check on the simulation (not a score) | Before (measured for the plan) | Now |
+|---|---:|---:|
+| Congestion faults that reach their cells' capacity as defined | 541 of 1,383 reached it at all | **1,109 of 1,109** |
+| Cell-intervals carrying more than the capacity or the normal traffic | up to 195% of capacity | **0** |
+
+No other fault type's effect changed: on two development schedules, 102 faults of the other types give identical telemetry under the old and the new code.
+
+**Real congestion is still missed: 15 of 1,109 faults detected** (25 of 1,385 on the old faults). The plan expected more to be caught once the faults were real; that did not happen. All 7 incidents graded against congestion are labeled wrong. A congested cell now levels off at its capacity, so it shows less extra traffic than before. That this is why is likely, not tested.
+
+**Fewer congestion faults** (1,109, before 1,383): on a quiet day some cells cannot be overloaded by 3 times their traffic, and the fault is drawn again, of any type.
+
+**Other rates on the new faults:** wrong labels overall 1,726/8,593 (20.1%), site_power 434/1,622 (26.8%), backhaul 129/1,288 (10.0%), link_cut 251/1,837 (13.7%), config_push 69/1,331 (5.2%), cell_outage 21/1,693 (1.2%); 1 unclear; 0.36 false incidents a day.
+
+**New stored schedules:** training seed 20131113 (119 faults, fa844ae0), validation seed 20131213 (57 faults, 566156e5). The champions are not re-scored on them yet, so `make classification-report` refuses until then.
+
 ## Milestone 15 Step 1: the label rule, old and new side by side (development schedules, 2026-12-31)
 
 `make many-schedules`, run **59510c15**, 160 SYNTHETIC development schedules (seeds 900001-900160), **the faults of Milestones 12-14** (the injector is unchanged so far), `detector` v2, `classifier` v7. Earlier rule: the matched fault sharing the most cells, then the lower ID. New rule: the fault most of the incident's alarms fall on, then the nearest onset.
