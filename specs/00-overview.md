@@ -287,4 +287,6 @@ Failing 1 or 2: it is abandoned and the hold-out stays unread. Failing 3: it is 
 
 **Goal 6 is not re-measured** (the user: nothing here touches the agent); the last result stays 62/75, schedule f76096d0.
 
+**Outcome (2026-12-31; no limit was changed).** *Ranks 1 and 2 stopped:* the control failed (3.83 times the champion's events, limit 2.0), because of a flaw in the registered threshold rule; the voice-alarm lead does not hold on other weeks (4 of 97 events). The "no fault" answer is not built, the hold-out is unread, goal 5 is unchanged. *Rank 3 confirmed:* at live speed 494 incidents become 5,138 and 96.1% of single faults are split (9 schedules); no setting fixes it. Numbers: `evals/results-log.md`.
+
 **What the hold-out cannot show:** it shares its 14 days, and so the known false events, with the practice schedules. Only part 1 speaks about other traffic.

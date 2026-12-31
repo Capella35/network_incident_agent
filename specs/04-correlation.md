@@ -23,6 +23,8 @@ Groups the alarm storm into **one incident** and ranks the most likely **root no
 - **Consistency constraints** (`01-domain-model.md` §4) are checked on every incident: every affected cell is a descendant of the root node, and the fault type's root level matches.
 - **Alarm-to-incident compression ratio** is reported (Definition of done) and shown on the "alarm storm vs. incidents" dashboard.
 
+**Known limit (Milestone 16, 2026-12-31):** an incident is written once, when it is final. That suits a fast replay. At live speed (one interval per 10 minutes) the 60-second quiet rule closes every incident at every update: 494 incidents became 5,138 on 9 SYNTHETIC schedules (`make live-speed`). No setting fixes it; see `evals/results-log.md`.
+
 ## Quality bar
 Correct root node ranked **#1 in ≥ 80%** of multi-cell incidents (`00-overview.md`, measured as in `09-evals.md`).
 
