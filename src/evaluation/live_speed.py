@@ -13,23 +13,21 @@ fast replay does, has to give exactly the offline incidents (`correlation.pipeli
 ValueError and no result.
 
 Reported for the live run: the incidents stored at the end and how many differ from the offline
-ones (missing, extra, or with other alarms, root candidates or violations); how many incidents
-shown were withdrawn; and what an engineer saw **first**: a fault's delay runs from its onset to
-the first incident shown that matches it, in intervals (0 is the interval of the onset, as for
-alarms). **Single** faults share no offline incident with another impact fault. Validation days
-(Rule 7), SYNTHETIC faults: the stored tuning schedule and development seeds, never judgment ones.
+ones (missing, extra, or with other alarms, root candidates, violations or report text); how many
+incidents shown were withdrawn; and what an engineer saw **first**: a fault's delay runs from its
+onset to the first incident shown that matches it, in intervals (0 is the interval of the onset,
+as for alarms). **Single** faults share no offline incident with another impact fault. Validation
+days (Rule 7), SYNTHETIC faults: the stored tuning schedule and development seeds, never judgment
+ones.
 """
 
 from __future__ import annotations
 
 import argparse
 import logging
-import multiprocessing
-import os
 import sys
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
-from concurrent.futures import ProcessPoolExecutor
 from contextlib import nullcontext
 from dataclasses import astuple, dataclass, field, replace
 from datetime import datetime, timedelta
@@ -39,6 +37,7 @@ import mlflow
 import numpy as np
 import polars as pl
 
+from classification.label import Labeled, label
 from common import splits
 from common.alarms import AlarmMessage
 from common.changes import ChangeEvent
@@ -55,10 +54,17 @@ from correlation.service import (
     Update,
     load_service_config,
 )
-from evaluation import correlation_report, ground_truth, labels, metrics, validation_report
+from evaluation import (
+    correlation_report,
+    ground_truth,
+    labels,
+    many_schedules,
+    metrics,
+    report,
+    validation_report,
+)
 from evaluation.ground_truth import Fault
-from evaluation.many_schedules import DEVELOPMENT
-from evaluation.mesh_bars import IMPACTS, SEVERAL
+from evaluation.mesh_bars import IMPACTS, MAX_DELAY, SEVERAL
 from models import cli, tracking, tune
 from producer import data_prep, injector, replay
 
@@ -69,22 +75,25 @@ OFFLINE, LIVE = "offline (fast replay)", "live"
 
 @dataclass
 class MemoryStore:
-    """`correlation.service.Store` holding what has arrived by data time `at`."""
+    """`correlation.service.Store` with the telemetry that has arrived by data time `at`. Change
+    events, power events and field reports are all there from the start, as the replay writes
+    them: it is for the service not to use one dated later."""
 
     rows: pl.DataFrame  # the run's telemetry
     change_events: Sequence[ChangeEvent]
     power_events: Sequence[PowerEvent]
+    field_reports: Sequence[FieldReport]
     at: datetime  # the latest interval that has ended
     busy_at: datetime | None = None
     alarms: list[AlarmMessage] = field(default_factory=list)
-    incidents: dict[str, Correlated] = field(default_factory=dict)  # as stored now
+    incidents: dict[str, Labeled] = field(default_factory=dict)  # as stored now
     withdrawn: set[str] = field(default_factory=set)
 
     def open_runs(self, version: str) -> list[str]:
         return sorted({a.replay_run_id for a in self.alarms})
 
     def resume(self, run: str, version: str) -> Resumed:
-        return Resumed(list(self.alarms), set(), {})
+        return Resumed(list(self.alarms), set(), [], {})
 
     def decided(self, incident_ids: Iterable[str]) -> set[str]:
         return set()  # no operator in the harness (tests/correlation/test_service.py has one)
@@ -100,13 +109,13 @@ class MemoryStore:
         )
 
     def changes(self, run: str) -> tuple[ChangeEvent, ...]:
-        return tuple(c for c in self.change_events if c.applied_at < self.at + INTERVAL)
+        return tuple(self.change_events)
 
     def power(self, run: str) -> tuple[PowerEvent, ...]:
-        return tuple(p for p in self.power_events if p.sent_at < self.at + INTERVAL)
+        return tuple(self.power_events)
 
     def reports(self, run: str) -> tuple[FieldReport, ...]:
-        return ()  # read for labels only, and nothing is labeled here
+        return tuple(self.field_reports)
 
     def last_interval(self, run: str) -> datetime | None:
         return self.at
@@ -119,7 +128,7 @@ class MemoryStore:
             del self.incidents[i]
             self.withdrawn.add(i)
         for w in update.incidents:
-            self.incidents[w.correlated.incident.incident_id] = w.correlated
+            self.incidents[w.correlated.incident.incident_id] = w
         return True
 
     def heartbeat(self, beat: Heartbeat) -> None: ...
@@ -134,7 +143,7 @@ class Written:
 Make = Callable[[MemoryStore, Callable[[], datetime]], Correlator]
 
 
-def fast(messages: Sequence[AlarmMessage], store: MemoryStore, make: Make) -> list[Correlated]:
+def fast(messages: Sequence[AlarmMessage], store: MemoryStore, make: Make) -> list[Labeled]:
     """Every alarm at once, then quiet: a fast replay."""
     now = [store.at + INTERVAL]
     service = make(store, lambda: now[0])
@@ -142,7 +151,7 @@ def fast(messages: Sequence[AlarmMessage], store: MemoryStore, make: Make) -> li
     service.add(messages)
     cfg = load_service_config()
     now[0] += timedelta(seconds=cfg.idle_flush_seconds)
-    return [w.correlated for w in service.due(cfg)]
+    return service.due(cfg)
 
 
 @dataclass(frozen=True)
@@ -150,7 +159,7 @@ class Lived:
     """A live run: every version of an incident shown, those stored at the end, those withdrawn."""
 
     shown: list[Written]  # in time order
-    final: list[Correlated]
+    final: list[Labeled]
     withdrawn: set[str]
 
 
@@ -201,42 +210,49 @@ class Tally:
         return Tally(*(a + b for a, b in zip(astuple(self), astuple(other), strict=True)))
 
 
-def tally(written: Sequence[Written], faults: Sequence[Fault], single: set[str]) -> Tally:
-    by_fault: dict[str, list[Written]] = defaultdict(list)
+def tally(found: Sequence[Correlated], faults: Sequence[Fault], single: set[str]) -> Tally:
+    """The counts of `found`; a fault's first incident is its earliest."""
+    by_fault: dict[str, list[Correlated]] = defaultdict(list)
     false = 0
-    for w in written:
-        matched = metrics.matched_faults(w.correlated.incident, faults)
+    for c in found:
+        matched = metrics.matched_faults(c.incident, faults)
         false += not matched
         for f in matched:
             if f.impact in IMPACTS:
-                by_fault[f.fault_id].append(w)
+                by_fault[f.fault_id].append(c)
     known = {f.fault_id: f for f in faults}
-    first = {i: min(ws, key=lambda w: w.delay_from) for i, ws in by_fault.items()}
     alone = single & by_fault.keys()
+    first = {i: min(by_fault[i], key=lambda c: c.incident.opened_at) for i in alone}
     return Tally(
-        incidents=len(written),
+        incidents=len(found),
         false=false,
         single=len(alone),
         several=sum(len(by_fault[i]) >= SEVERAL for i in alone),
-        root_first=sum(
-            known[i].rank_in(first[i].correlated.ranking.candidates) == 1 for i in alone
-        ),
-        delays=tuple((w.delay_from - known[i].onset) / INTERVAL for i, w in first.items()),
+        root_first=sum(known[i].rank_in(c.ranking.candidates) == 1 for i, c in first.items()),
     )
 
 
 def tally_live(
-    lived: Lived, offline: Sequence[Correlated], faults: Sequence[Fault], single: set[str]
+    lived: Lived, offline: Sequence[Labeled], faults: Sequence[Fault], single: set[str]
 ) -> Tally:
     """The final incidents, with the delay and the root of the first version shown that matches
     each fault (it may join an incident already open)."""
-    final = tally([Written(c, c.incident.opened_at) for c in lived.final], faults, single)
-    first = tally(lived.shown, faults, single)
+    final = tally([w.correlated for w in lived.final], faults, single)
+    first: dict[str, tuple[Fault, Written]] = {}
+    for w in lived.shown:
+        for f in metrics.matched_faults(w.correlated.incident, faults):
+            if f.impact in IMPACTS:
+                first.setdefault(f.fault_id, (f, w))
     ours, theirs = by_id(lived.final), by_id(offline)
     return replace(
         final,
-        root_first=first.root_first,
-        delays=first.delays,
+        root_first=sum(
+            f.rank_in(w.correlated.ranking.candidates) == 1
+            for i, (f, w) in first.items()
+            if i in single
+        ),
+        # as `metrics.outcome`: an alarm just before the onset is no delay
+        delays=tuple(max(0.0, (w.delay_from - f.onset) / INTERVAL) for f, w in first.values()),
         shown=len({w.correlated.incident.incident_id for w in lived.shown}),
         withdrawn=len(lived.withdrawn),
         differ=sum(ours.get(i) != theirs.get(i) for i in ours.keys() | theirs.keys()),
@@ -256,22 +272,6 @@ def single_faults(offline: Sequence[Correlated], faults: Sequence[Fault]) -> set
     return seen - shared
 
 
-def alarm_delays(messages: Sequence[AlarmMessage], faults: Sequence[Fault]) -> tuple[float, ...]:
-    """Impact faults' delays from onset to the first alarm on their cells."""
-    out = []
-    for f in faults:
-        cells = set(f.cells)
-        at = [
-            m.interval_start
-            for m in messages
-            if m.cell_id in cells
-            and metrics.matches(m.interval_start, m.interval_start + INTERVAL, (m.cell_id,), f)
-        ]
-        if at and f.impact in IMPACTS:
-            out.append((min(at) - f.onset) / INTERVAL)
-    return tuple(out)
-
-
 def score(data_dir: Path, seed: int | None) -> tuple[str, tuple[float, ...], dict[str, Tally]]:
     """(schedule fingerprint, alarm delays, path -> tally) of development `seed` (None: the
     stored tuning schedule). ValueError if a fast replay does not equal the offline run."""
@@ -282,45 +282,51 @@ def score(data_dir: Path, seed: int | None) -> tuple[str, tuple[float, ...], dic
         nullcontext() if seed is None else injector.validation_seed(seed),
     ):
         truth = ground_truth.built(data_dir, split)
-        scoring, _ = labels.scoring_of(champion, data_dir, days)
+        scoring, frame = labels.scoring_of(champion, data_dir, days)
+        gaps = report.gaps(frame)
+        del frame  # the days' features: not held beside the evidence
         messages, context = labels.alarms_in_context(data_dir, split, days, scoring, truth)
         rows = replay.telemetry_for(data_dir, days, inject=True).rows
     inputs, end = context.inputs, correlation_report.last_interval(days)
 
     def store() -> MemoryStore:
-        return MemoryStore(rows, inputs.changes, inputs.power, end)
+        return MemoryStore(rows, inputs.changes, inputs.power, context.field_reports, end)
 
     def make(s: MemoryStore, clock: Callable[[], datetime]) -> Correlator:
         spec = champion.package.spec
         return Correlator(s, inputs.index, lambda _v: spec, settings=inputs.settings, clock=clock)
 
-    offline = correlate(messages, inputs, until=end)
+    found = correlate(messages, inputs, until=end)
+    offline = label([(c, inputs) for c in found], context.field_reports, None)
     if by_id(fast(messages, store(), make)) != by_id(offline):
         raise ValueError(f"{truth.fingerprint[:8]}: a fast replay does not equal the offline run")
-    single = single_faults(offline, truth.faults)
-    # Offline incidents have no writing time; their opening stands in and is not reported.
-    paths = {
-        OFFLINE: replace(
-            tally([Written(c, c.incident.opened_at) for c in offline], truth.faults, single),
-            delays=(),
-        )
-    }
+    single = single_faults(found, truth.faults)
     start = rows["interval_start"].min()
     if not isinstance(start, datetime):
         raise ValueError("no telemetry")
     lived = live(messages, store(), make, start=start, end=end)
-    paths[LIVE] = tally_live(lived, offline, truth.faults, single)
-    return truth.fingerprint, alarm_delays(messages, truth.faults), paths
+    summary = metrics.evaluate(
+        scoring.alarms, truth.faults, days=days, index=inputs.index, gaps=gaps
+    )
+    impact = {f.fault_id: f.impact for f in truth.faults}
+    alarms = tuple(
+        float(o.time) for o in summary.outcomes if o.detected and impact[o.fault_id] in IMPACTS
+    )
+    paths = {
+        OFFLINE: tally(found, truth.faults, single),
+        LIVE: tally_live(lived, offline, truth.faults, single),
+    }
+    return truth.fingerprint, alarms, paths
 
 
-def by_id(found: Iterable[Correlated]) -> dict[str, Correlated]:
-    return {c.incident.incident_id: c for c in found}
+def by_id(found: Iterable[Labeled]) -> dict[str, Labeled]:
+    return {w.correlated.incident.incident_id: w for w in found}
 
 
 def _delay(delays: Sequence[float]) -> str:
     if not delays:
         return "n/a"
-    return f"{np.median(delays):.1f} ({sum(d <= 2 for d in delays)}/{len(delays)})"  # noqa: PLR2004 - goal 2
+    return f"{np.median(delays):.1f} ({sum(d <= MAX_DELAY for d in delays)}/{len(delays)})"
 
 
 def render(
@@ -352,11 +358,8 @@ def render(
 
 def run(data_dir: Path, schedules: int, workers: int) -> str:
     """Measure, log one MLflow run; returns the report. Raises as `score`."""
-    seeds = [None, *DEVELOPMENT[:schedules]]
-    # Read by polars when a worker imports it: the workers share the cores.
-    os.environ["POLARS_MAX_THREADS"] = str(max(1, (os.cpu_count() or 1) // workers))
-    context = multiprocessing.get_context("spawn")
-    with ProcessPoolExecutor(workers, mp_context=context) as pool:
+    seeds = [None, *many_schedules.DEVELOPMENT[:schedules]]
+    with many_schedules.pool(workers) as pool:
         scored = list(pool.map(score, [data_dir] * len(seeds), seeds))
     paths = {name: sum((p[name] for _, _, p in scored), Tally()) for name in scored[0][2]}
     names = [

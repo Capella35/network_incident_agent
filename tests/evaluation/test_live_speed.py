@@ -22,7 +22,7 @@ END = t(20)
 
 
 def _store() -> ls.MemoryStore:
-    return ls.MemoryStore(rows(t(-10), END, down=("CELL-1-1",)), (), (), END)
+    return ls.MemoryStore(rows(t(-10), END, down=("CELL-1-1",)), (), (), (), END)
 
 
 def _make(store: ls.MemoryStore, clock: Callable[[], datetime]) -> Correlator:
@@ -35,7 +35,7 @@ def _live(messages: Sequence[AlarmMessage] = ALARMS) -> ls.Lived:
 
 def test_a_fast_replay_writes_one_incident() -> None:
     (one,) = ls.fast(ALARMS, _store(), _make)
-    assert len(one.incident.alarm_ids) == len(ALARMS)
+    assert len(one.correlated.incident.alarm_ids) == len(ALARMS)
 
 
 def test_an_incident_is_shown_at_its_first_alarm_and_ends_as_offline() -> None:
@@ -57,12 +57,11 @@ def test_the_store_shows_only_what_has_arrived() -> None:
 def test_a_fault_is_counted_on_its_final_incident_and_timed_on_the_first() -> None:
     f = replace(fault("F1", "cell_outage", ("CELL-1-1",), 0, 4), onset=t(0), end=t(4))
     offline = ls.fast(ALARMS, _store(), _make)
-    assert ls.single_faults(offline, [f]) == {"F1"}
+    assert ls.single_faults([w.correlated for w in offline], [f]) == {"F1"}
     got = ls.tally_live(_live(), offline, [f], {"F1"})
     assert (got.incidents, got.false, got.single, got.several) == (1, 0, 1, 0)
     assert (got.shown, got.withdrawn, got.differ) == (1, 0, 0)
     assert len(got.delays) == 1 and got.delays[0] == pytest.approx(0.0, abs=0.2)
-    assert ls.alarm_delays(ALARMS, [f]) == (0.0,)
 
 
 def test_a_fault_that_joins_an_open_incident_is_timed_when_it_joins() -> None:

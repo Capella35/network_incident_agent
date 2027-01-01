@@ -44,6 +44,14 @@ CREATE TABLE IF NOT EXISTS incident_alarms (
         REFERENCES incidents (incident_id, correlator_version)
 );
 
+-- Milestone 16: an incident is stored at its first alarm and kept up to date until it is final
+-- (src/correlation/service.py). `stored_at` is when what it says was last changed: an operator's
+-- action names the version it was decided on (src/console/actions.py).
+-- final: never changed again (earlier rows were written once, when final). withdrawn: shown once,
+-- then merged into another incident by a later alarm; kept for the record, without alarms.
+ALTER TABLE incidents ADD COLUMN IF NOT EXISTS final boolean NOT NULL DEFAULT true;
+ALTER TABLE incidents ADD COLUMN IF NOT EXISTS withdrawn boolean NOT NULL DEFAULT false;
+
 COMMENT ON TABLE incidents IS
     'Correlator incidents from detector alarms; topology SYNTHETIC, faults on injected replays SYNTHETIC.';
 
@@ -51,5 +59,6 @@ COMMENT ON TABLE incidents IS
 -- 008_human_gate.sql (never status or the human fields), the only write grants it has there:
 -- a table-wide grant here would reopen them on every `make db-migrate` until 008 runs.
 GRANT SELECT ON incidents TO pipeline_writer;
-GRANT SELECT, INSERT ON incident_alarms TO pipeline_writer;
+-- DELETE: an alarm moves with its incident.
+GRANT SELECT, INSERT, DELETE ON incident_alarms TO pipeline_writer;
 GRANT SELECT ON incidents, incident_alarms TO readonly;

@@ -94,12 +94,19 @@ class FakeStore:
 
     def resume(self, run: str, version: str) -> svc.Resumed:
         mine = [a for a in self.alarms if a.replay_run_id == run]
-        shown = {
-            i: svc.Shown(frozenset(w.correlated.incident.alarm_ids), w.correlated.incident.settled)
-            for i, w in self.incidents.items()
-            if w.correlated.incident.replay_run_id == run and i not in self.final | self.human
-        }
-        return svc.Resumed([a for a in mine if a.alarm_id not in self._done()], self._done(), shown)
+        held = {i: w.correlated.incident for i, w in self.incidents.items()}
+        frozen = {a for i in self.human - self.final for a in held[i].alarm_ids}
+        closed = frozen | {a for i in self.final for a in held[i].alarm_ids}
+        return svc.Resumed(
+            pending=[a for a in mine if a.alarm_id not in closed],
+            closed=closed,
+            frozen=[a for a in mine if a.alarm_id in frozen],
+            shown={
+                i: svc.Shown(frozenset(inc.alarm_ids), inc.settled)
+                for i, inc in held.items()
+                if inc.replay_run_id == run and i not in self.final | self.human
+            },
+        )
 
     def decided(self, incident_ids: Iterable[str]) -> set[str]:
         return set(incident_ids) & self.human
@@ -264,6 +271,55 @@ def test_an_incident_a_human_acted_on_never_changes(meanwhile: bool) -> None:
     c.due(CFG)
     assert store.incidents[i] == shown and i not in store.final
     assert len(store.incidents) == 2
+
+
+def test_acting_on_one_incident_leaves_its_neighbours_as_they_are() -> None:
+    """Two causes in one chain of alarms; the one acted on holds the other's alarms together."""
+    down = ("CELL-1-1", "CELL-2-1")
+    store, clock = FakeStore(down=down), Clock()
+    c = _correlator(store, clock)
+    gap = SETTINGS.window
+    bridge = [alarm("CELL-1-1", 0), alarm("CELL-2-1", gap), alarm("CELL-1-1", 2 * gap)]
+    _quiet(c, store, clock, *bridge)
+    acted, other = sorted(
+        store.incidents.values(), key=lambda w: w.correlated.incident.affected_cells, reverse=True
+    )
+    assert acted.correlated.incident.affected_cells == ("CELL-2-1",)
+    store.human.add(acted.correlated.incident.incident_id)
+    store.alarms = bridge
+    restarted = _correlator(store, clock)
+    restarted.rebuild()
+    for service in (c, restarted):
+        store.last, store.busy_at = t(2 * gap + 1), clock()
+        clock.advance(61)
+        service.due(CFG)
+        assert len(store.incidents) == 2
+        kept = store.incidents[other.correlated.incident.incident_id]
+        assert kept.correlated.incident.alarm_ids == other.correlated.incident.alarm_ids
+
+
+def test_an_open_incident_gets_a_report_when_it_is_made_and_not_before() -> None:
+    made = FieldReport("RPT-1", INDEX.parent("CELL-1-1"), t(3), "site down")
+    store, clock = FakeStore(field_reports=[made]), Clock()  # the replay writes it ahead of time
+    c = _correlator(store, clock)
+    (shown,) = _quiet(c, store, clock, alarm("CELL-1-1", 0))
+    assert shown.reported_description is None
+    for at, text in ((1, []), (3, [made.text])):  # no alarm: only telemetry goes on
+        store.last, store.busy_at = t(at), clock()
+        clock.advance(61)
+        assert [w.reported_description for w in c.due(CFG)] == text
+
+
+def test_a_finished_run_is_not_looked_at_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    store, clock = FakeStore(alarms=[alarm("CELL-1-1", 0)]), Clock()
+    c = _correlator(store, clock)
+    _quiet(c, store, clock, *store.alarms)
+    restarted = _correlator(store, clock)
+    restarted.rebuild()
+    monkeypatch.setattr(svc, "group", lambda *_a, **_k: pytest.fail("grouped again"))
+    store.busy_at = clock()  # the detector scored another run
+    clock.advance(61)
+    assert c.due(CFG) == [] and restarted.due(CFG) == []
 
 
 def test_a_restart_goes_on_with_the_incidents_still_open() -> None:

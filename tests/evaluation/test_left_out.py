@@ -52,3 +52,11 @@ def test_no_false_incident_is_a_stop_not_a_crash() -> None:
 @pytest.mark.parametrize("minutes", [59, 60])
 def test_the_hour_is_inclusive(minutes: int) -> None:
     assert len(left_out.events([false(0, "A"), false(minutes, "A")])) == 1
+
+
+def test_a_champion_no_fitting_row_alarms_on_is_flagged() -> None:
+    days = [T0.date()]
+    found = [false(0, "A")]
+    for share, flagged in ((0.0, True), (0.01, False)):
+        m = left_out.Measured(days, days, share, [found], [found], found, "detector/2")
+        assert (left_out.SHARE_0 in left_out.render(m)) is flagged

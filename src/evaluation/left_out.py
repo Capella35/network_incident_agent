@@ -40,7 +40,7 @@ from correlation import evidence
 from correlation.config import correlator_version, load_settings
 from correlation.pipeline import correlate
 from correlation.rank import Inputs
-from evaluation import correlation_report, validation_report
+from evaluation import correlation_report, many_schedules, validation_report
 from models import cli, detectors, ensemble, tracking, tune
 from producer import data_prep, topology
 from streaming import baseline, features, offline
@@ -93,8 +93,7 @@ def day_interval(per_day: Sequence[int]) -> tuple[float, float]:
     counts = np.asarray(per_day)
     rng = np.random.default_rng(SEED)
     means = counts[rng.integers(0, len(counts), (RESAMPLES, len(counts)))].mean(axis=1)
-    low, high = np.quantile(means, [0.025, 0.975])
-    return float(low), float(high)
+    return many_schedules.interval(means)
 
 
 def top_cell_share(found: Sequence[Sequence[FalseIncident]]) -> tuple[str, float]:
@@ -121,17 +120,24 @@ def failures(left_out: Sequence[FalseIncident], control_ratio: float) -> list[st
     return out
 
 
+# Found after the verdict of 2026-12-31 (evals/results-log.md), which stands as registered.
+SHARE_0 = (
+    "**Caution:** no fitting row of the champion reaches its threshold, so each refit's is its "
+    "own highest row, much lower. The counts and the control ratio are too high."
+)
+
+
 def refit(
     champion: detectors.Union, share: float, fitting: pl.DataFrame
 ) -> tuple[tracking.Tuned, float]:
     """The champion's union refitted on the feature rows `fitting`, and the autoencoder's
-    threshold there: where `share` of the rows is above it."""
+    threshold there: where `share` of the rows is above it. At `share` 0 that is the highest
+    fitting row, far under a champion's threshold that no row of its own reaches: see
+    `SHARE_0`."""
     (auto, _), *rules = champion.members
     params = auto.p.model_dump()
     fresh = detectors.build(auto.name, detectors.load_config(), params).fit(fitting)
-    threshold = fresh.score(fitting)["score"].drop_nulls().quantile(1 - share)
-    if threshold is None:
-        raise ValueError("no fitting row was scored: cannot set a threshold")
+    threshold = tune.share_threshold(fresh.score(fitting), share)
     return ensemble.union([(fresh, threshold), *rules]), threshold
 
 
@@ -179,6 +185,10 @@ class Measured:
     control: list[list[FalseIncident]]  # the same detectors on the validation days
     champion: list[FalseIncident]  # the champion on the validation days
     version: str
+
+    @property
+    def unseen(self) -> list[FalseIncident]:
+        return [i for week in self.left_out for i in week]
 
     @property
     def control_ratio(self) -> float:
@@ -231,7 +241,7 @@ def _rate_row(name: str, found: Sequence[FalseIncident], days: Sequence[date]) -
 
 
 def render(m: Measured) -> str:
-    unseen = [i for week in m.left_out for i in week]
+    unseen = m.unseen
     lines = [
         "# False incidents on days the detector was not fitted on",
         "",
@@ -268,7 +278,7 @@ def render(m: Measured) -> str:
         )
     stops = failures(unseen, m.control_ratio)
     verdict = "**Stop:** " + "; ".join(stops) if stops else "**Passed:** rank 2 may be tested."
-    return "\n".join([*lines, "", verdict, ""])
+    return "\n".join([*lines, "", *([] if m.share else [SHARE_0, ""]), verdict, ""])
 
 
 def _events_csv(m: Measured) -> str:
@@ -295,7 +305,6 @@ def run(data_dir: Path) -> str:
     """Measure, log one MLflow run; returns the report. Raises as `measure`."""
     m = measure(data_dir)
     md = render(m)
-    unseen = [i for week in m.left_out for i in week]
     snapshot = data_prep.snapshot(data_dir, [*m.train_days, *m.validation_days])
     with tracking.start_run(tune.EXPERIMENT, run_name="left-out-weeks"):
         mlflow.set_tags(
@@ -310,8 +319,8 @@ def run(data_dir: Path) -> str:
         )
         mlflow.log_metrics(
             {
-                "false_incidents_per_day": len(unseen) / len(m.train_days),
-                "distinct_events": len(events(unseen)),
+                "false_incidents_per_day": len(m.unseen) / len(m.train_days),
+                "distinct_events": len(events(m.unseen)),
                 "control_ratio": m.control_ratio,
             }
         )

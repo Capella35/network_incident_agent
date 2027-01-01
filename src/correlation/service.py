@@ -5,14 +5,16 @@
 Per replay run it keeps the *pending* alarms, those not yet in a final incident:
 - **shown while open (milestone 16):** once the run's alarms and the detector have both been quiet
   for `idle_flush_seconds` (a live feed between two intervals, or a replay's end), every pending
-  incident is stored as it stands at the last telemetry interval, and stored again when alarms
-  join it or it settles. One that later alarms merge into another is withdrawn;
+  incident is stored as it stands at the last telemetry interval (no report or event dated
+  later), and looked at again at every later interval until it settles: an alarm, a field report
+  or a late row can change it. One that later alarms merge into another is withdrawn;
 - **final:** an incident settled `lateness_intervals` (`service.yaml`) ago is never regrouped
   again: alarms arrive out of order, and one finished earlier could still gain an earlier first
   alarm (a new ID). While alarms still stream in (a fast replay) only final incidents are stored,
   and "ago" counts from the run's latest alarm, since telemetry runs ahead of the detector;
 - **a human's incident is frozen (Rule 4):** once an operator has acted on an incident it is
-  never changed or withdrawn; later alarms open another;
+  never changed or withdrawn; later alarms open another. Its alarms still hold their group
+  together, so its neighbours do not change either;
 - **evidence first:** an incident is ranked once `telemetry_raw` holds every row of its span
   (`rank.evidence_window`; the sink can lag), or after `evidence_wait_seconds` with the rows
   present, the gap recorded as a violation.
@@ -43,7 +45,7 @@ import dataclasses
 import logging
 import sys
 import uuid
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import astuple, dataclass, field, fields
 from datetime import UTC, datetime, timedelta
 from functools import cache
@@ -68,7 +70,7 @@ from common.reports import FieldReport
 from common.telemetry import INTERVAL
 from correlation import evidence
 from correlation.config import Settings, correlator_version, load_settings
-from correlation.group import Incident, group
+from correlation.group import Incident, group, is_settled, part
 from correlation.pipeline import Correlated
 from correlation.rank import EvidenceWindow, Inputs, evidence_window
 from correlation.split import split
@@ -106,20 +108,21 @@ class Heartbeat:  # one `correlator_heartbeats` row (its columns, in order)
 
 @dataclass(frozen=True)
 class Shown:
-    """A stored incident that is not final, as stored."""
+    """A stored incident that is not closed, as stored."""
 
     alarm_ids: frozenset[str]
     settled: bool
+    stored: Labeled | None = None  # None: stored before a restart
 
 
 @dataclass(frozen=True)
 class Resumed:
-    """A run as stored: its alarms not in a final incident, the IDs of those that are (or in one
-    a human acted on), and the incidents still open to change."""
+    """A run as stored. An incident is closed once final or acted on by a human."""
 
-    pending: list[AlarmMessage]
-    written: set[str]
-    shown: dict[str, Shown]
+    pending: list[AlarmMessage]  # in no closed incident
+    closed: set[str]  # the IDs of those that are
+    frozen: list[AlarmMessage]  # of the closed: in an incident a human acted on before it was final
+    shown: dict[str, Shown]  # the incidents still open to change
 
 
 @dataclass(frozen=True)
@@ -180,31 +183,58 @@ class RunState:
     latest: datetime  # the latest alarm interval seen
     last_alarm_at: datetime  # wall clock of the last new alarm
     pending: dict[str, AlarmMessage] = field(default_factory=dict)
-    written: set[str] = field(default_factory=set)  # alarm IDs in final or human-decided incidents
-    shown: dict[str, Shown] = field(default_factory=dict)  # stored, not final
-    done: tuple[datetime, datetime | None] | None = None  # (last alarm, detector busy) handled
+    closed: set[str] = field(default_factory=set)  # alarm IDs in closed incidents
+    frozen: dict[str, AlarmMessage] = field(default_factory=dict)  # as `Resumed.frozen`
+    shown: dict[str, Shown] = field(default_factory=dict)  # stored, not closed
     waiting_since: datetime | None = None  # an incident has waited for evidence since then
+    polled: tuple[object, ...] | None = None  # what the last look was based on
+    reached: tuple[int, datetime] | None = None  # (alarms taken, telemetry) stored when quiet
 
     def put(self, a: AlarmMessage) -> None:
         self.pending[a.alarm_id] = a
         self.latest = max(self.latest, a.interval_start)
 
+    def taken(self) -> int:
+        """How many alarms the run has: grows with each new one."""
+        return len(self.pending) + len(self.closed)
+
+    def unstored(self) -> int:
+        """How many pending alarms are in no stored incident."""
+        return len(self.pending) - sum(len(s.alarm_ids) for s in self.shown.values())
+
     def close(self, alarm_ids: Iterable[str]) -> None:
-        """These alarms' incidents no longer change: they are never regrouped."""
+        """These alarms' incidents are final: they are never regrouped."""
         for a in alarm_ids:
-            del self.pending[a]
-            self.written.add(a)
+            self.pending.pop(a, None)
+            self.frozen.pop(a, None)
+            self.closed.add(a)
+
+    def freeze(self, incident_id: str) -> None:
+        """Rule 4: a human acted on this incident. Its alarms still link others in time."""
+        for a in self.shown.pop(incident_id).alarm_ids:
+            self.frozen[a] = self.pending.pop(a)
+            self.closed.add(a)
 
     def shown_in(self, group: Incident) -> list[str]:
         """The stored incidents that hold any of the group's alarms."""
         mine = set(group.alarm_ids)
         return [i for i, s in self.shown.items() if not mine.isdisjoint(s.alarm_ids)]
 
-    def stores(self, group: Incident) -> bool:
-        """Whether the group is stored as it is: the same alarms, settled or not as it is."""
+    def settled_as_stored(self, group: Incident) -> bool:
+        """Whether the group is stored settled, with the same alarms: nothing can change it but
+        an alarm."""
         parts = [self.shown[i] for i in self.shown_in(group)]
         held = frozenset[str]().union(*(p.alarm_ids for p in parts))
-        return held == set(group.alarm_ids) and all(p.settled == group.settled for p in parts)
+        return held == set(group.alarm_ids) and all(p.settled for p in parts)
+
+
+@dataclass(frozen=True)
+class Groups:
+    """A run's pending alarms grouped as of `until`, without those a human's incident holds."""
+
+    until: datetime
+    incidents: list[Incident]
+    over: frozenset[str]  # the alarms of every group settled at the final margin
 
 
 class Correlator:
@@ -240,7 +270,7 @@ class Correlator:
         added = 0
         for m in messages:
             state = self.runs.get(m.replay_run_id) or self._load(m.replay_run_id, m.interval_start)
-            if m.alarm_id in state.written or m.alarm_id in state.pending:
+            if m.alarm_id in state.closed or m.alarm_id in state.pending:
                 continue
             state.put(m)
             state.last_alarm_at = self.clock()
@@ -254,10 +284,17 @@ class Correlator:
         if latest is None:  # an open run always has a stored alarm
             raise RuntimeError(f"run {run}: no alarm to start from")
         state = self.runs[run] = RunState(
-            latest, self.clock(), written=stored.written, shown=stored.shown
+            latest,
+            self.clock(),
+            closed=stored.closed,
+            frozen={a.alarm_id: a for a in stored.frozen},
+            shown=stored.shown,
         )
         for a in stored.pending:
             state.put(a)
+        reached = self.store.last_interval(run)
+        if reached is not None and not state.unstored():  # stored as it is: wait for news
+            state.reached = (state.taken(), max(reached, latest))
         return state
 
     def due(self, cfg: ServiceConfig) -> list[Labeled]:
@@ -267,76 +304,100 @@ class Correlator:
         now, idle = self.clock(), timedelta(seconds=cfg.idle_flush_seconds)
         busy = self.store.detector_busy_at()
         detector_idle = busy is None or now - busy >= idle
-        late = cfg.lateness_intervals * INTERVAL
         out: list[Labeled] = []
         for run, state in self.runs.items():
-            if not state.pending:
-                continue
-            if not (detector_idle and now - state.last_alarm_at >= idle):
-                watermark = state.latest - late
-                known = [a for a in state.pending.values() if a.interval_start <= watermark]
-                grouped = self._grouped(known, watermark)
-                out += self._store([g for g in grouped if g.settled], run, state, watermark, cfg)
-            elif state.done != (state.last_alarm_at, busy):  # else nothing arrived since
-                state.done = (state.last_alarm_at, busy)
-                self._release_decided(state)
-                until = max(self.store.last_interval(run) or state.latest, state.latest)
-                grouped = self._grouped(state.pending.values(), until)
-                out += self._store(grouped, run, state, until - late, cfg)
+            quiet = detector_idle and now - state.last_alarm_at >= idle
+            look = (quiet, state.taken(), busy if quiet else None)
+            if not state.pending or state.polled == look:
+                continue  # no alarm, and no telemetry scored, since the last look
+            for i in self.store.decided(state.shown) if state.shown else ():
+                state.freeze(i)
+            stored, complete = (self._quiet if quiet else self._streaming)(run, state, cfg)
+            state.polled = look if complete else None  # None: look again at the next poll
+            out += stored
         return out
 
-    def _grouped(self, known: Collection[AlarmMessage], until: datetime) -> list[Incident]:
-        return group(known, self.index, settings=self.settings, until=until) if known else []
+    def _quiet(self, run: str, state: RunState, cfg: ServiceConfig) -> tuple[list[Labeled], bool]:
+        """Every incident, as of the last telemetry interval."""
+        until = max(self.store.last_interval(run) or state.latest, state.latest)
+        reached = (state.taken(), until)
+        if state.reached == reached:
+            return [], True
+        late = cfg.lateness_intervals * INTERVAL
+        groups = self._grouped(state, until, final_at=until - late)
+        stored, complete = self._store(groups, run, state, cfg)
+        if complete:
+            state.reached = reached
+        return stored, complete
 
-    def _release_decided(self, state: RunState) -> None:
-        """Rule 4: the alarms of an incident a human acted on are never regrouped."""
-        for i in self.store.decided(state.shown) if state.shown else ():
-            state.close(state.shown.pop(i).alarm_ids)
+    def _streaming(
+        self, run: str, state: RunState, cfg: ServiceConfig
+    ) -> tuple[list[Labeled], bool]:
+        """Only the incidents final at the watermark: alarms are out of order, and telemetry
+        runs ahead of them."""
+        watermark = state.latest - cfg.lateness_intervals * INTERVAL
+        groups = self._grouped(state, watermark, final_at=watermark)
+        final = [g for g in groups.incidents if groups.over.issuperset(g.alarm_ids)]
+        return self._store(dataclasses.replace(groups, incidents=final), run, state, cfg)
+
+    def _grouped(self, state: RunState, until: datetime, *, final_at: datetime) -> Groups:
+        every = (*state.pending.values(), *state.frozen.values())
+        known = [a for a in every if a.interval_start <= until]
+        groups = group(known, self.index, settings=self.settings, until=until) if known else []
+        incidents: list[Incident] = []
+        over: set[str] = set()
+        for g in groups:
+            if is_settled(g.updated_at, final_at, self.settings):
+                over.update(g.alarm_ids)
+            mine = [state.pending[a] for a in g.alarm_ids if a in state.pending]
+            if mine:
+                incidents.append(g if len(mine) == len(g.alarm_ids) else part(g, mine, self.index))
+        return Groups(until, incidents, frozenset(over))
 
     def _store(
-        self,
-        groups: Sequence[Incident],
-        run: str,
-        state: RunState,
-        final_at: datetime,
-        cfg: ServiceConfig,
-    ) -> list[Labeled]:
-        """Rank, label and store the `groups` not stored as they are, withdraw the incidents they
-        replace, and close those settled at `final_at`. Returns the incidents stored."""
-        changed = [g for g in groups if not state.stores(g)]
-        ranked, waiting = self._evidenced(changed, run, state, cfg) if changed else ([], set())
+        self, groups: Groups, run: str, state: RunState, cfg: ServiceConfig
+    ) -> tuple[list[Labeled], bool]:
+        """Rank, label and store the incidents that changed, withdraw those they replace, and
+        close those that are over. Returns the incidents stored, and whether that was all: not
+        if one still waits for its evidence, or a human acted on one meanwhile (then nothing is
+        stored)."""
+        open_ = [g for g in groups.incidents if not state.settled_as_stored(g)]
+        reports = [r for r in self.store.reports(run) if r.reported_at < groups.until + INTERVAL]
+        ranked, waiting = self._evidenced(open_, groups.until, run, state, cfg)
         # Labeled before anything changes: a failed report read or prediction leaves the state
         # as Postgres has it.
-        labeled = label(ranked, self.store.reports(run), self.labeler) if ranked else []
-        ready = [g for g in groups if g.incident_id not in waiting]
-        replaced = {i for g in changed if g in ready for i in state.shown_in(g)}
+        labeled = label(ranked, reports, self.labeler) if ranked else []
+        replaced = {i for g in open_ if g.incident_id not in waiting for i in state.shown_in(g)}
         now = {
-            w.correlated.incident.incident_id: Shown(
-                frozenset(w.correlated.incident.alarm_ids), w.correlated.incident.settled
-            )
+            (i := w.correlated.incident).incident_id: Shown(frozenset(i.alarm_ids), i.settled, w)
             for w in labeled
         }
         shown = {i: s for i, s in state.shown.items() if i not in replaced} | now
-        settle = self.settings.settle * INTERVAL
-        over = {a for g in ready if final_at - g.updated_at > settle for a in g.alarm_ids}
+        over = groups.over - {a for g in open_ if g.incident_id in waiting for a in g.alarm_ids}
         final = {i for i, s in shown.items() if s.alarm_ids <= over}
-        if not (labeled or final):
-            return []
-        if not self.store.write(
-            Update(labeled, frozenset(replaced - now.keys()), frozenset(final))
+        changed = [w for i, s in now.items() if state.shown.get(i) != s and (w := s.stored)]
+        withdrawn = frozenset(replaced - now.keys())
+        if (changed or final or withdrawn) and not self.store.write(
+            Update(changed, withdrawn, frozenset(final))
         ):
-            state.done = None  # a human acted meanwhile: group again without that incident
-            self._release_decided(state)
-            return []
+            return [], False
         state.shown = {i: s for i, s in shown.items() if i not in final}
         state.close(over)
-        return labeled
+        return changed, not waiting
 
     def _evidenced(
-        self, groups: Sequence[Incident], run: str, state: RunState, cfg: ServiceConfig
+        self,
+        groups: Sequence[Incident],
+        until: datetime,
+        run: str,
+        state: RunState,
+        cfg: ServiceConfig,
     ) -> tuple[list[tuple[Correlated, Inputs]], set[str]]:
         """The `groups` split by cause and ranked, and the IDs of those that wait: their span
-        lacks telemetry rows, for up to `evidence_wait_seconds`."""
+        lacks telemetry rows, for up to `evidence_wait_seconds`. Changes and power events
+        dated after `until` are not known yet."""
+        if not groups:
+            return [], set()
         windows = [evidence_window(g, self.index) for g in groups]
         frames = [self.store.evidence_rows(run, w) for w in windows]
         gaps = [_missing(f, w) for f, w in zip(frames, windows, strict=True)]
@@ -346,7 +407,9 @@ class Correlator:
         waited = state.waiting_since is not None and now - state.waiting_since >= timedelta(
             seconds=cfg.evidence_wait_seconds
         )
-        changes, power = self.store.changes(run), self.store.power(run)
+        known = until + INTERVAL
+        changes = tuple(c for c in self.store.changes(run) if c.applied_at < known)
+        power = tuple(p for p in self.store.power(run) if p.sent_at < known)
         ranked: list[tuple[Correlated, Inputs]] = []
         waiting: set[str] = set()
         for g, frame, gap in zip(groups, frames, gaps, strict=True):
@@ -357,9 +420,7 @@ class Correlator:
             ev = evidence.frame(frame, spec.reference, spec.config)
             inputs = Inputs(self.index, ev, changes, self.settings, power)
             ranked += [(c, inputs) for c in self._ranked(g, state, inputs, gap)]
-        if waiting:
-            state.done = None  # look again at the next poll
-        else:
+        if not waiting:
             state.waiting_since = None
         return ranked, waiting
 
@@ -375,10 +436,7 @@ class Correlator:
 
     def pending(self) -> int:
         """Alarms in no stored incident."""
-        return sum(
-            len(s.pending) - sum(len(x.alarm_ids) for x in s.shown.values())
-            for s in self.runs.values()
-        )
+        return sum(s.unstored() for s in self.runs.values())
 
 
 def load_labeler(client: Any, version: str, *, cache: Path) -> Labeler:
@@ -471,14 +529,26 @@ _INCIDENT_COLUMNS = (
     *Label.STORED,
 )  # fmt: skip
 _FIXED = ("incident_id", "replay_run_id", "opened_at", "detector_model_version")  # by the ID
+_STATE = ("settled", "final")  # of the record, not of what it says
+_CONTENT = [
+    c for c in _INCIDENT_COLUMNS if c not in (*_FIXED, *_STATE, "correlator_version")
+]  # fmt: skip
+
+
+def _columns(template: str, names: Iterable[str]) -> sql.Composed:
+    return sql.SQL(", ").join(sql.SQL(template).format(sql.Identifier(c)) for c in names)
+
+
+# `stored_at` moves only when the incident says something else: an operator's click and an agent
+# draft stay good while it merely settles.
 _UPSERT_INCIDENT = insert_into("incidents", _INCIDENT_COLUMNS) + sql.SQL(
-    " ON CONFLICT (incident_id) DO UPDATE SET stored_at = now(), withdrawn = false, {}"
+    " ON CONFLICT (incident_id) DO UPDATE SET {}, withdrawn = false, "
+    "stored_at = CASE WHEN ({}) IS DISTINCT FROM ({}) OR incidents.withdrawn "
+    "THEN now() ELSE incidents.stored_at END"
 ).format(
-    sql.SQL(", ").join(
-        sql.SQL("{0} = EXCLUDED.{0}").format(sql.Identifier(c))
-        for c in _INCIDENT_COLUMNS
-        if c not in (*_FIXED, "correlator_version")
-    )
+    _columns("{0} = EXCLUDED.{0}", (*_CONTENT, *_STATE)),
+    _columns("incidents.{}", _CONTENT),
+    _columns("EXCLUDED.{}", _CONTENT),
 )
 # Locked until the update commits, so an operator acts on it either before (and it stays as it
 # is) or after (and `console.actions` sees that it changed).
@@ -499,17 +569,17 @@ _WRITTEN = (  # a run's alarms already in an incident of a correlator version
     "SELECT ia.alarm_id FROM incident_alarms ia JOIN alarms a USING (alarm_id) "
     "WHERE ia.correlator_version = %s AND a.replay_run_id = %s"
 )
-_CLOSED = "(i.final OR i.human_decision_by IS NOT NULL)"  # never changed again
 _STORED = (
-    f"SELECT i.incident_id, i.settled, {_CLOSED}, array_agg(ia.alarm_id) FROM incidents i "  # noqa: S608 - a constant
+    "SELECT i.incident_id, i.settled, i.final, i.human_decision_by IS NOT NULL, "
+    "array_agg(ia.alarm_id) FROM incidents i "
     "JOIN incident_alarms ia USING (incident_id, correlator_version) "
     "WHERE i.correlator_version = %s AND i.replay_run_id = %s GROUP BY i.incident_id"
 )
-
 _OPEN_RUNS = (
-    "SELECT DISTINCT a.replay_run_id FROM alarms a WHERE NOT EXISTS ("  # noqa: S608 - a constant
+    "SELECT DISTINCT a.replay_run_id FROM alarms a WHERE NOT EXISTS ("
     "SELECT 1 FROM incident_alarms ia JOIN incidents i USING (incident_id) "
-    f"WHERE ia.alarm_id = a.alarm_id AND ia.correlator_version = %s AND {_CLOSED}) ORDER BY 1"
+    "WHERE ia.alarm_id = a.alarm_id AND ia.correlator_version = %s "
+    "AND (i.final OR i.human_decision_by IS NOT NULL)) ORDER BY 1"
 )
 
 
@@ -530,14 +600,23 @@ class PgStore:
         return [AlarmMessage(**dict(zip(_ALARM_COLUMNS, r, strict=True))) for r in rows]
 
     def resume(self, run: str, version: str) -> Resumed:
-        written: set[str] = set()
+        final: set[str] = set()
+        human: set[str] = set()
         shown: dict[str, Shown] = {}
-        for i, settled, closed, alarm_ids in self.reader.execute(_STORED, (version, run)):
-            if closed:
-                written.update(alarm_ids)
+        for i, settled, is_final, decided, ids in self.reader.execute(_STORED, (version, run)):
+            if is_final:
+                final.update(ids)
+            elif decided:
+                human.update(ids)
             else:
-                shown[i] = Shown(frozenset(alarm_ids), settled)
-        return Resumed([a for a in self.alarms(run) if a.alarm_id not in written], written, shown)
+                shown[i] = Shown(frozenset(ids), settled)
+        alarms_, closed = self.alarms(run), final | human
+        return Resumed(
+            pending=[a for a in alarms_ if a.alarm_id not in closed],
+            closed=closed,
+            frozen=[a for a in alarms_ if a.alarm_id in human],
+            shown=shown,
+        )
 
     def decided(self, incident_ids: Iterable[str]) -> set[str]:
         rows = self.reader.execute(
@@ -613,13 +692,13 @@ class PgStore:
             )
             for w in update.incidents:
                 i = w.correlated.incident
-                row = _incident_row(w, final=i.incident_id in update.final)
-                self.writer.execute(_UPSERT_INCIDENT, row)
-                for alarm_id in i.alarm_ids:
-                    self.writer.execute(
-                        _INSERT_LINK, (i.incident_id, i.correlator_version, alarm_id)
+                self.writer.execute(_UPSERT_INCIDENT, _incident_row(w))
+                with self.writer.cursor() as cur:
+                    cur.executemany(
+                        _INSERT_LINK,
+                        [(i.incident_id, i.correlator_version, a) for a in i.alarm_ids],
                     )
-            self.writer.execute(  # the unchanged ones too
+            self.writer.execute(  # those not in `incidents` too
                 "UPDATE incidents SET final = true WHERE incident_id = ANY(%s)",
                 (list(update.final),),
             )
@@ -629,7 +708,7 @@ class PgStore:
         self.writer.execute(_INSERT_HEARTBEAT, astuple(beat))
 
 
-def _incident_row(w: Labeled, *, final: bool) -> tuple[Any, ...]:
+def _incident_row(w: Labeled) -> tuple[Any, ...]:
     """`_INCIDENT_COLUMNS` of an incident, its ranking and labels."""
     i, r = w.correlated.incident, w.correlated.ranking
     return (
@@ -646,7 +725,7 @@ def _incident_row(w: Labeled, *, final: bool) -> tuple[Any, ...]:
         i.detector_model_version,
         i.correlator_version,
         w.reported_description,
-        final,
+        False,  # final: set once the alarms are linked (`PgStore.write`)
         *(UNLABELED if w.label is None else w.label.row()),
     )
 

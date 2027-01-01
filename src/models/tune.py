@@ -161,6 +161,14 @@ class Best:
     result: metrics.Result
 
 
+def share_threshold(scored: pl.DataFrame, share: float) -> float:
+    """The score that `share` of the scored rows is above. ValueError if no row was scored."""
+    threshold = scored["score"].drop_nulls().quantile(1 - share)
+    if threshold is None:
+        raise ValueError("no row was scored: cannot set a threshold")
+    return threshold
+
+
 class Objective:
     """One Optuna trial: fit with the trial's parameters (reusing the last fit when they repeat,
     e.g. every z-score trial), threshold at a validation-score quantile, score, log a nested
@@ -185,9 +193,7 @@ class Objective:
         params = {p: trial.suggest_int(p, r.low, r.high, log=r.log) for p, r in ranges.items()}
         share = trial.suggest_float("alarm_share", *self.cfg.alarm_share, log=True)
         detector, scored = self._fit_and_score(params)
-        threshold = scored["score"].drop_nulls().quantile(1 - share)
-        if threshold is None:
-            raise ValueError("no validation rows scored: cannot set a threshold")
+        threshold = share_threshold(scored, share)
         alarms = detectors.alarms(scored, threshold, self.dcfg.alarm)
         result, self.fault_schedule = report.score(
             self.data_dir, alarms, days=self.data.days, gaps=self.data.gaps

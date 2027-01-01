@@ -5,7 +5,7 @@ incidents, their alarms and heartbeats are stored once. Writes are rolled back."
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import psycopg
@@ -133,10 +133,18 @@ def _labeled(run: str, alarms: list[AlarmMessage], store: svc.PgStore) -> Labele
     return Labeled(Correlated(inc, ranking), None, None)
 
 
+def _stored_at(conn: psycopg.Connection[Any], incident: str) -> datetime:
+    row = conn.execute(
+        "SELECT stored_at FROM incidents WHERE incident_id = %s", (incident,)
+    ).fetchone()
+    assert row is not None
+    return row[0]  # type: ignore[no-any-return]
+
+
 def test_an_open_incident_grows_and_is_withdrawn_when_merged(
     writer_conn: psycopg.Connection[Any],
 ) -> None:
-    """Milestone 16: as `pipeline_writer`, with the grants of `020_open_incidents.sql`."""
+    """Milestone 16: as `pipeline_writer`, with its grants."""
     run, version = unique("corr"), correlator_version(SETTINGS)
     at = telemetry_message().interval_start
     a0, a1, a2 = (
@@ -152,7 +160,7 @@ def test_an_open_incident_grows_and_is_withdrawn_when_merged(
         first = shown.correlated.incident.incident_id
         resumed = store.resume(run, version)
         assert resumed.shown == {first: svc.Shown(frozenset({a1.alarm_id, a2.alarm_id}), False)}
-        assert len(resumed.pending) == 3 and not resumed.written
+        assert len(resumed.pending) == 3 and not resumed.closed
         assert run in store.open_runs(version)
 
         whole = _labeled(run, [a0, a1, a2], store)  # a late first alarm: another ID
@@ -163,6 +171,19 @@ def test_an_open_incident_grows_and_is_withdrawn_when_merged(
         ).fetchall()
         assert dict(state) == {first: True, kept: False}
         assert len(store.resume(run, version).shown[kept].alarm_ids) == 3
+        writer_conn.execute(
+            "UPDATE incidents SET stored_at = now() - interval '1 h' WHERE incident_id = %s",
+            (kept,),
+        )
+        before = _stored_at(writer_conn, kept)
+        settled = replace(
+            whole,
+            correlated=replace(
+                whole.correlated, incident=replace(whole.correlated.incident, settled=True)
+            ),
+        )
+        assert store.write(svc.Update([settled], frozenset(), frozenset()))
+        assert _stored_at(writer_conn, kept) == before  # it says the same: clicks stay good
         assert store.write(svc.Update([], frozenset(), frozenset({kept})))  # final, unchanged
         assert store.resume(run, version).pending == [] and run not in store.open_runs(version)
 
