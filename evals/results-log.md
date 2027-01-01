@@ -805,3 +805,21 @@ Chosen and committed in `correlation.yaml`: **window 6, settle 6, weights 1/1/1*
 | 2026-12-29 | validation (mesh set, f76096d0) | gpt-6-luna | batched check_signature (A), step 7; cap 8 | 75 (20 investigations) | 82.7% (62/75) | 5.0% (1/20; a sentence in root_node) | – | negatives 18/19 | 5.0% (1/20; the answer check, not the cap) | 502,400 |
 | 2026-12-29 | validation (mesh set, f76096d0) | gpt-6-luna | batched check_signature, step 7 removed (ablation; shipped); cap 8 | 75 (20 investigations) | 82.7% (62/75) | 0% (0/20) | – | negatives 17/19 | 0% (0/20) | 447,174 |
 | 2026-12-30 | validation (mesh set, f76096d0) | gpt-6-luna | shipped + every fault type checked (not adopted); cap 8 | 75 (20 investigations) | 80.0% (60/75) | 5.0% (1/20; both twins in root_node) | – | negatives 19/19 | 5.0% (1/20; at the cap) | 452,784 |
+
+## Milestone 16 Step 4: incidents stay open until final (validation schedules, 2026-12-31)
+
+`make live-speed`, code 33ec1d9, run **db6940a2**: the same 9 SYNTHETIC validation schedules as Step 3 (566156e5 and seeds 900001-900008; 126 schedule-days), `detector` v2, `correlation/11-0f18ba89`, in memory on a fake clock. An incident is stored at its first alarm and updated until it is final. Every limit was fixed before the change was built.
+
+| | Before (Step 3) | Now | Offline | Abandon if |
+|---|---:|---:|---:|---|
+| Incidents | 5,138 | 494 | 494 | not as offline on any schedule |
+| Not exactly as offline (alarms, ranking, violations, report text) | not counted | **0** | 0 | > 0 |
+| False incidents per day | 3.37 | 0.37 | 0.37 | - |
+| Single faults with 2+ incidents | 322/335 (96.1%) | 63/335 (18.8%) | 63/335 (18.8%) | - |
+| Median delay to an incident, intervals (faults within 2) | 0.1 (337/384) | **0.1 (337/384)** | n/a | > 2 |
+| Shown, then withdrawn (merged into another) | n/a | **4/498 (0.8%)** | n/a | > 5% |
+| First version ranks the root #1, single faults | 276/335 (82.4%) | 282/335 (84.2%) | 305/335 (91.0%) | - |
+
+- An incident a human acted on never changes: unit tests (also when the human acts during the write, and for its neighbours) and integration tests on Postgres.
+- **Fast replays are unchanged:** `make correlate-check` on the real pipeline, MATCH on 2013-12-02 (6 = 6) and 2013-12-06 (21 = 21), labels included.
+- **Limits of this measurement:** a fake clock, not a live run of days; labels are not compared at live speed (they are in `make correlate-check`). These are practice schedules, not the final test.

@@ -289,4 +289,6 @@ Failing 1 or 2: it is abandoned and the hold-out stays unread. Failing 3: it is 
 
 **Outcome (2026-12-31; no limit was changed).** *Ranks 1 and 2 stopped:* the control failed (3.83 times the champion's events, limit 2.0), because of a flaw in the registered threshold rule; the voice-alarm lead does not hold on other weeks (4 of 97 events). The "no fault" answer is not built, the hold-out is unread, goal 5 is unchanged. *Rank 3 confirmed:* at live speed 494 incidents become 5,138 and 96.1% of single faults are split (9 schedules); no setting fixes it. Numbers: `evals/results-log.md`.
 
+**Live-speed fix (2026-12-31, confirmed by the user before it was built; no limit was changed).** An incident is stored at its first alarm and updated until it is final. On the same 9 schedules the live incidents equal the offline ones (494, none different), the median delay is 0.1 intervals (limit 2), 4 of 498 shown were withdrawn (0.8%, limit 5%), and one a human acted on never changes. Kept. The final-test goals do not move: they were measured on fast replays, which are unchanged.
+
 **What the hold-out cannot show:** it shares its 14 days, and so the known false events, with the practice schedules. Only part 1 speaks about other traffic.
