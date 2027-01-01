@@ -489,9 +489,8 @@ def _share(n: int, of: int) -> str:
     return f"{n}/{of} ({n / of:.1%})" if of else "n/a"
 
 
-def run(data_dir: Path, schedules: int, workers: int) -> str:
-    """Measure, log one MLflow run; returns the report. Raises as `score`."""
-    seeds = [None, *many_schedules.DEVELOPMENT[:schedules]]
+def run(data_dir: Path, seeds: Sequence[int | None], workers: int) -> str:
+    """Measure `seeds` (as `score`), log one MLflow run; returns the report. Raises as `score`."""
     with many_schedules.pool(workers) as pool:
         scored = list(pool.map(score, [data_dir] * len(seeds), seeds))
     paths = {name: sum((x.paths[name] for x in scored), Tally()) for name in (OFFLINE, LIVE)}
@@ -514,12 +513,16 @@ def run(data_dir: Path, schedules: int, workers: int) -> str:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("--schedules", type=int, default=8, help="development seeds beside the stored")
+    ap.add_argument(
+        "--skip", type=int, default=0, help="leave out the stored one and the first N seeds"
+    )
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--data-dir", type=Path, default=Path("data"))
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    fresh = many_schedules.DEVELOPMENT[args.skip :][: args.schedules]
     try:
-        sys.stdout.write(run(args.data_dir, args.schedules, args.workers))
+        sys.stdout.write(run(args.data_dir, fresh if args.skip else [None, *fresh], args.workers))
     except cli.RUN_ERRORS as exc:
         log.error("%s", exc)
         return 1

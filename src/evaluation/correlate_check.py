@@ -225,7 +225,7 @@ def offline_incidents(
 class Untouched:
     """What human actions left alone: IDs of `streamed` and `offline` incidents to compare, and
     of the offline `neighbors` that took in alarms an acted-on incident could no longer take
-    (a known limit, milestone 17)."""
+    (none since milestone 18)."""
 
     streamed: set[str]
     offline: set[str]

@@ -42,6 +42,26 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5 (seed 20131212) | **M12 Step 6 judgment**, code f702be1 (T: latency rule member) | `detector` v2 + `correlation/8-4f645de4`, report run **9dc1cc3f** | isolated 33/34; 41/52 (78.8%); no-impact 6/6 | from full effect: **config_push 0 (baseline 12; T kept)**, congestion not reached, others 0 | 0.29 (4 in 14 days) | 2013-12-02 → 12-15 (14) | isolated 21/24 (87.5%); **degraded 4/7 (57.1%; baseline 7/7)**; compound 3/4 | – |
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5; training 55ff746e; tuned on f76096d0 | **M12 Step 6 judgment** classification report | `classifier` v8, run **89a364d3** | – | – | – | 2013-12-02 → 12-15 (14) | – | **27.9% (12/43; baseline 8/47)**; signature baseline 11/43; pool 12/43 (not met); real as `no_fault` 0/39 |
 
+## Milestone 18 Step 1: an approval no longer changes a neighbour (validation schedules, 2027-01-01)
+
+**The fix:** an approved incident's alarms were taken out of their group before the group was split by cause, so its later alarms could be credited to a neighbour. The whole group is now split, as offline, and the approved alarms are taken out after. Offline incidents do not change, so the version stays `correlation/11-0f18ba89`.
+
+`make live-speed`, code a042a5c plus the fix (uncommitted), `detector` v2, simulated clock, SYNTHETIC faults, 350 schedule-days each. Limits and both sets fixed before the runs. **A:** the 25 schedules of Milestone 17 Step 2 (566156e5, 900001-900024), run **ed912940**. **B:** 25 never used for this measurement (900025-900049), run **ca3cc6bc**.
+
+| | Before the fix (A, 4c503232) | A | B | Limit |
+|---|---:|---:|---:|---|
+| Not approved, no alarm shared with an approved one, and not as offline (every second incident approved after 60 minutes) | 6/715 (0.8%) | **0/715** | **0/733** | 0 |
+| Approved incidents changed after, all five operators | 0 | **0** | **0** | 0 |
+| Without an operator: final incidents not as offline | 0/1,354 | **0/1,354** | **0/1,357** | 0 |
+| Shown, then withdrawn | 1.5% | 21/1,374 (1.5%) | 18/1,374 (1.3%) | 5% |
+| Median delay to an incident, intervals | 0.1 | 0.1 | 0.1 | 2 |
+| Approved after 60 minutes, got a further incident | 54.5% | 736/1,347 (54.6%) | 743/1,346 (55.2%) | - |
+
+- **All limits hold.** The old code was not run on B, so B shows that the limit holds there, not how much the fix gained.
+- **Unchanged, by design:** approving while a fault grows still opens a further incident in about half the cases after an hour; the console does not link the two yet (Step 2).
+- **Real pipeline:** `make correlate-check ARGS="--day 2013-12-06"` MATCH, 21 = 21 incidents, 3,218 alarms (`correlate-check-2013-12-06-66bbccb6`). Nobody approved an incident in it, so the fix itself is shown on the simulated clock and in tests only.
+- B's other rates: first version ranks the root #1 for 794/961 (82.6%) single faults, 898/961 (93.4%) once final; 0.37 false incidents a day. Practice schedules, not the final test.
+
 ## Milestone 17 Step 2: live pace on 25 schedules, with a simulated operator; one limit failed (validation schedules, 2027-01-01)
 
 `make live-speed ARGS="--schedules 24"`, run **4c503232**, code 67cc762 plus the uncommitted Milestone 17 harness. 25 SYNTHETIC schedules (566156e5 and development seeds 900001-900024; 350 schedule-days; 9 of them were in Milestone 16), `detector` v2, `correlation/11-0f18ba89`, the service's own `Correlator` in memory on a simulated clock. Limits and schedules fixed before the run.

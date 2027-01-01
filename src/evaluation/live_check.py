@@ -161,7 +161,7 @@ class Report:
 
     @property
     def ok(self) -> bool:
-        return self.parity.ok and not self.watched.changed_after
+        return self.parity.ok and not self.watched.changed_after and not self.neighbors
 
 
 def render(r: Report) -> str:
@@ -186,8 +186,8 @@ def render(r: Report) -> str:
             "",
             f"- Compared with offline: {r.compared} of {r.parity.streamed} incidents (the others "
             "follow from a human's action).",
-            f"- Neighbors that took in later alarms of an incident a human acted on (a known "
-            f"limit): {r.neighbors}.",
+            f"- Neighbors that took in later alarms of an incident a human acted on (must be 0): "
+            f"{r.neighbors}.",
             f"- {acted}.",
             f"- From a first alarm's telemetry to its incident: {delay}.",
             f"- Incidents shown: {len(w.versions)}; withdrawn: {len(w.withdrawn)}; with more than "

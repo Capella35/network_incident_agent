@@ -298,6 +298,29 @@ def test_acting_on_one_incident_leaves_its_neighbours_as_they_are() -> None:
         assert kept.correlated.incident.alarm_ids == other.correlated.incident.alarm_ids
 
 
+def test_what_an_acted_on_incident_still_gets_never_joins_its_neighbour() -> None:
+    """Two causes; the first is acted on, then both alarm at once. Seen without the alarm a human
+    acted on, they start together and would not be split; offline splits them."""
+    batch = [alarm("CELL-1-1", 0), alarm("CELL-1-1", 1), alarm("CELL-2-1", 1)]
+    down = ("CELL-1-1", "CELL-2-1")
+    store, clock = FakeStore(down=down), Clock()
+    c = _correlator(store, clock)
+    (acted,) = _quiet(c, store, clock, batch[0])
+    store.human.add(acted.correlated.incident.incident_id)
+    later = [w.correlated for w in _quiet(c, store, clock, *batch[1:])]
+    everything = evidence.frame(rows(t(-20), t(1), down=down), SPEC.reference, SPEC.config)
+    offline = correlate(batch, Inputs(INDEX, everything, (), SETTINGS, ()), until=t(1))
+    (neighbour,) = [o for o in offline if o.incident.affected_cells == ("CELL-2-1",)]
+    (rest,) = [x for x in later if x.incident.affected_cells != ("CELL-2-1",)]
+    assert neighbour in later
+    assert rest.incident.alarm_ids == (batch[1].alarm_id,)
+    store.last, store.busy_at = t(30), clock()
+    clock.advance(61)
+    c.due(CFG)
+    assert len(store.incidents) == 3 and len(store.final) == 2  # all but the one acted on
+    assert c.pending() == 0
+
+
 def test_an_open_incident_gets_a_report_when_it_is_made_and_not_before() -> None:
     made = FieldReport("RPT-1", INDEX.parent("CELL-1-1"), t(3), "site down")
     store, clock = FakeStore(field_reports=[made]), Clock()  # the replay writes it ahead of time

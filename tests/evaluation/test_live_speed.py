@@ -124,3 +124,20 @@ def test_an_unapproved_incident_that_took_in_leftovers_is_counted() -> None:
     lived = ls.Lived([], [acted, merged(ALARMS[1:3])], set(), ls.by_id([acted]))
     got = ls.approvals(lived, offline, [], set())
     assert (got.compared, got.differ) == (1, 1)
+
+
+@pytest.mark.parametrize(
+    ("skip", "seeds"), [("0", [None, 900001, 900002]), ("24", [900025, 900026])]
+)
+def test_skip_leaves_out_the_schedules_already_measured(
+    monkeypatch: pytest.MonkeyPatch, skip: str, seeds: list[int | None]
+) -> None:
+    asked: list[int | None] = []
+
+    def run(_data: object, got: Sequence[int | None], _workers: int) -> str:
+        asked.extend(got)
+        return ""
+
+    monkeypatch.setattr(ls, "run", run)
+    assert ls.main(["--schedules", "2", "--skip", skip]) == 0
+    assert asked == seeds
