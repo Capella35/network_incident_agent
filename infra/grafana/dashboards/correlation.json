@@ -48,7 +48,7 @@
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "SELECT $__timeGroupAlias(opened_at, '1h'), count(*) AS incidents_opened\nFROM incidents\nWHERE replay_run_id = '$run' AND correlator_version = '$version' AND $__timeFilter(opened_at)\nGROUP BY 1 ORDER BY 1",
+          "rawSql": "SELECT $__timeGroupAlias(opened_at, '1h'), count(*) AS incidents_opened\nFROM incidents\nWHERE replay_run_id = '$run' AND correlator_version = '$version' AND NOT withdrawn AND $__timeFilter(opened_at)\nGROUP BY 1 ORDER BY 1",
           "refId": "B"
         }
       ],
@@ -93,7 +93,7 @@
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "SELECT date_trunc('day', opened_at AT TIME ZONE 'Europe/Rome') AT TIME ZONE 'Europe/Rome' AS time,\n  count(*)::float / count(DISTINCT incident_id) AS alarms_per_incident\nFROM incidents JOIN incident_alarms USING (incident_id, correlator_version)\nWHERE replay_run_id = '$run' AND correlator_version = '$version' AND $__timeFilter(opened_at)\nGROUP BY 1 ORDER BY 1",
+          "rawSql": "SELECT date_trunc('day', opened_at AT TIME ZONE 'Europe/Rome') AT TIME ZONE 'Europe/Rome' AS time,\n  count(*)::float / count(DISTINCT incident_id) AS alarms_per_incident\nFROM incidents JOIN incident_alarms USING (incident_id, correlator_version)\nWHERE replay_run_id = '$run' AND correlator_version = '$version' AND NOT withdrawn AND $__timeFilter(opened_at)\nGROUP BY 1 ORDER BY 1",
           "refId": "A"
         }
       ],
@@ -134,7 +134,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT root_node_level AS level, count(*) AS incidents\nFROM incidents\nWHERE replay_run_id = '$run' AND correlator_version = '$version' AND $__timeFilter(opened_at)\nGROUP BY 1 ORDER BY 2 DESC",
+          "rawSql": "SELECT root_node_level AS level, count(*) AS incidents\nFROM incidents\nWHERE replay_run_id = '$run' AND correlator_version = '$version' AND NOT withdrawn AND $__timeFilter(opened_at)\nGROUP BY 1 ORDER BY 2 DESC",
           "refId": "A"
         }
       ],
@@ -175,7 +175,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT incident_id, opened_at, updated_at,\n  cardinality(affected_cells) AS cells, root_node_id, root_node_level, settled,\n  constraint_violations\nFROM incidents\nWHERE replay_run_id = '$run' AND correlator_version = '$version' AND $__timeFilter(opened_at)\nORDER BY opened_at",
+          "rawSql": "SELECT incident_id, opened_at, updated_at,\n  cardinality(affected_cells) AS cells, root_node_id, root_node_level, settled,\n  constraint_violations\nFROM incidents\nWHERE replay_run_id = '$run' AND correlator_version = '$version' AND NOT withdrawn AND $__timeFilter(opened_at)\nORDER BY opened_at",
           "refId": "A"
         }
       ],

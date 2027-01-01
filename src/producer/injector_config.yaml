@@ -22,8 +22,8 @@ seeds:            # one schedule per split; same seed -> same schedule
   train: 20131113  # M15: a fresh seed for the new faults, so earlier schedules' files stay
   validation: 20131213  # M15: the same
   test: 20131216  # generated only with --final-eval (Rule 7)
-holdout_seed: 20131212  # M12: the hold-out validation schedule, read only with --holdout (M11's,
-                        # 20131211, is used up: never read again, its file stays as it was)
+holdout_seed: 20131214  # M16: the hold-out validation schedule, read only with --holdout (M11's
+                        # 20131211 and M12's 20131212 are used up: never read again)
 
 faults_per_day: [3, 5]        # inclusive; uniform per day
 decoy_changes_per_fault: 2    # harmless change events, so a change alone is never a label

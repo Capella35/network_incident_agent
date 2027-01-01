@@ -58,9 +58,9 @@ GRANT INSERT (incident_id, replay_run_id, opened_at, updated_at, settled, affect
               root_node_id, root_node_level, root_candidates, constraint_violations,
               detector_model_version, correlator_version, stored_at,
               fault_category, severity, owning_team, classifier_confidence,
-              classifier_model_version, label_violations, reported_description)
+              classifier_model_version, label_violations, reported_description, final)
     ON incidents TO pipeline_writer;
-GRANT UPDATE (updated_at, settled, affected_cells, root_node_id, root_node_level,
+GRANT UPDATE (stored_at, final, withdrawn, updated_at, settled, affected_cells, root_node_id, root_node_level,
               root_candidates, constraint_violations,
               fault_category, severity, owning_team, classifier_confidence,
               classifier_model_version, label_violations, reported_description)

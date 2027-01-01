@@ -103,6 +103,17 @@ def test_audit_action_check_lists_exactly_the_lifecycle_actions() -> None:
     assert [a.strip(" '") for a in actions.split(",")] == list(load_domain().lifecycle.actions)
 
 
+def test_the_roles_grants_on_incidents_are_made_in_one_place() -> None:
+    """`make db-migrate` revokes and re-grants them in one transaction each: a grant in a later
+    file would be missing meanwhile, and a running correlator would fail."""
+    owners = {"pipeline_writer": "008_human_gate.sql", "console_writer": "010_console_reads.sql"}
+    for path in MIGRATIONS:
+        for st in statements(path.read_text(encoding="utf-8")):
+            m = re.match(r"GRANT\b.*\bON\s+incidents\s+TO\s+(\w+)$", st, _I)
+            if m and (m[1] in owners) and path.name > owners[m[1]]:
+                pytest.fail(f"{path.name} grants on incidents to {m[1]}: {st}")
+
+
 def test_new_incidents_start_in_the_initial_status() -> None:
     assert f"status text NOT NULL DEFAULT '{load_domain().lifecycle.initial}'" in _GATE
 

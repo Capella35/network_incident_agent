@@ -5,7 +5,7 @@ incidents, their alarms and heartbeats are stored once. Writes are rolled back."
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import psycopg
@@ -89,8 +89,9 @@ def test_unwritten_write_and_heartbeat_round_trip(writer_conn: psycopg.Connectio
         ranking = rank(inc, stored, Inputs(INDEX, ev, (), SETTINGS, ()))
         label = Label("site_power", "major", "field_ops", 0.875, ("a note",), "classifier/4")
         written = Labeled(Correlated(inc, ranking), "power gone at the site", label)
-        store.write([written])
-        store.write([written])  # a re-run: stored once
+        final = svc.Update([written], frozenset(), frozenset({inc.incident_id}))
+        assert store.write(final)
+        assert store.write(final)  # a re-run: stored once
         stored_label = writer_conn.execute(
             "SELECT reported_description, fault_category, severity, owning_team, "
             "classifier_confidence, label_violations, classifier_model_version "
@@ -100,7 +101,8 @@ def test_unwritten_write_and_heartbeat_round_trip(writer_conn: psycopg.Connectio
         assert Label.of_row(stored_label[1:]) == label
         assert stored_label[0] == written.reported_description
         bare = replace(inc, incident_id=unique("INC-unlabeled"), alarm_ids=())
-        store.write([Labeled(Correlated(bare, ranking), None, None)])  # no classifier
+        unlabeled_one = Labeled(Correlated(bare, ranking), None, None)  # no classifier
+        store.write(svc.Update([unlabeled_one], frozenset(), frozenset()))
         unlabeled = writer_conn.execute(
             "SELECT reported_description, fault_category, label_violations, "
             "classifier_model_version FROM incidents WHERE incident_id = %s",
@@ -120,6 +122,94 @@ def test_unwritten_write_and_heartbeat_round_trip(writer_conn: psycopg.Connectio
             "SELECT count(*) FROM correlator_heartbeats WHERE job_id = %s", (beat.job_id,)
         ).fetchone()
         assert n == (1,)
+
+
+def _labeled(run: str, alarms: list[AlarmMessage], store: svc.PgStore) -> Labeled:
+    at = alarms[0].interval_start
+    (inc,) = group(alarms, INDEX, settings=SETTINGS, until=alarms[-1].interval_start)
+    rows = store.evidence_rows(run, EvidenceWindow(("CELL-1-1",), at, at, at))
+    ev = evidence.frame(rows, flat_baseline(["CELL-1-1"]), features.load_config())
+    ranking = rank(inc, alarms, Inputs(INDEX, ev, (), SETTINGS, ()))
+    return Labeled(Correlated(inc, ranking), None, None)
+
+
+def _stored_at(conn: psycopg.Connection[Any], incident: str) -> datetime:
+    row = conn.execute(
+        "SELECT stored_at FROM incidents WHERE incident_id = %s", (incident,)
+    ).fetchone()
+    assert row is not None
+    return row[0]  # type: ignore[no-any-return]
+
+
+def test_an_open_incident_grows_and_is_withdrawn_when_merged(
+    writer_conn: psycopg.Connection[Any],
+) -> None:
+    """Milestone 16: as `pipeline_writer`, with its grants."""
+    run, version = unique("corr"), correlator_version(SETTINGS)
+    at = telemetry_message().interval_start
+    a0, a1, a2 = (
+        alarm_message(run=run, at=at + i * timedelta(minutes=10), cell_id="CELL-1-1")
+        for i in range(3)
+    )
+    with writer_conn.transaction(force_rollback=True):
+        _store_alarms(writer_conn, [a0, a1, a2])
+        store = svc.PgStore(writer_conn, writer_conn)
+        for members in ([a1], [a1, a2]):  # one alarm, then a second joins it
+            shown = _labeled(run, members, store)
+            assert store.write(svc.Update([shown], frozenset(), frozenset()))
+        first = shown.correlated.incident.incident_id
+        resumed = store.resume(run, version)
+        assert resumed.shown == {first: svc.Shown(frozenset({a1.alarm_id, a2.alarm_id}), False)}
+        assert len(resumed.pending) == 3 and not resumed.closed
+        assert run in store.open_runs(version)
+
+        whole = _labeled(run, [a0, a1, a2], store)  # a late first alarm: another ID
+        kept = whole.correlated.incident.incident_id
+        assert store.write(svc.Update([whole], frozenset({first}), frozenset()))
+        state = writer_conn.execute(
+            "SELECT incident_id, withdrawn FROM incidents WHERE replay_run_id = %s", (run,)
+        ).fetchall()
+        assert dict(state) == {first: True, kept: False}
+        assert len(store.resume(run, version).shown[kept].alarm_ids) == 3
+        writer_conn.execute(
+            "UPDATE incidents SET stored_at = now() - interval '1 h' WHERE incident_id = %s",
+            (kept,),
+        )
+        before = _stored_at(writer_conn, kept)
+        settled = replace(
+            whole,
+            correlated=replace(
+                whole.correlated, incident=replace(whole.correlated.incident, settled=True)
+            ),
+        )
+        assert store.write(svc.Update([settled], frozenset(), frozenset()))
+        assert _stored_at(writer_conn, kept) == before  # it says the same: clicks stay good
+        assert store.write(svc.Update([], frozenset(), frozenset({kept})))  # final, unchanged
+        assert store.resume(run, version).pending == [] and run not in store.open_runs(version)
+
+
+def test_an_incident_a_human_acted_on_is_never_written_again(
+    writer_conn: psycopg.Connection[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rule 4 in the store. The pipeline's role cannot take a decision, so the locking read is
+    made to find one."""
+    run = unique("corr")
+    alarm = alarm_message(run=run, at=telemetry_message().interval_start, cell_id="CELL-1-1")
+    with writer_conn.transaction(force_rollback=True):
+        _store_alarms(writer_conn, [alarm])
+        store = svc.PgStore(writer_conn, writer_conn)
+        shown = _labeled(run, [alarm], store)
+        incident = shown.correlated.incident.incident_id
+        assert store.write(svc.Update([shown], frozenset(), frozenset()))
+        assert store.decided([incident]) == set()
+        decided = svc._LOCK.replace("SELECT human_decision_by", "SELECT 'operator'")
+        monkeypatch.setattr(svc, "_LOCK", decided)
+        assert not store.write(svc.Update([shown], frozenset(), frozenset({incident})))
+        assert not store.write(svc.Update([], frozenset({incident}), frozenset()))
+        row = writer_conn.execute(
+            "SELECT final, withdrawn FROM incidents WHERE incident_id = %s", (incident,)
+        ).fetchone()
+        assert row == (False, False)
 
 
 def test_field_reports_are_read_for_their_run(writer_conn: psycopg.Connection[Any]) -> None:

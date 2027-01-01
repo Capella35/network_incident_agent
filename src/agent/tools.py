@@ -274,7 +274,7 @@ _INCIDENT = (
     "severity, owning_team, classifier_confidence, label_violations, status, "
     "reported_description, "
     "(SELECT count(*) FROM incident_alarms a WHERE a.incident_id = i.incident_id) AS alarms "
-    "FROM incidents i WHERE incident_id = %s"
+    "FROM incidents i WHERE incident_id = %s AND NOT withdrawn"
 )
 
 

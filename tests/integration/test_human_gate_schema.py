@@ -6,6 +6,7 @@ write is rolled back."""
 from __future__ import annotations
 
 from collections.abc import Iterator
+from datetime import datetime, timedelta
 from typing import Any
 
 import psycopg
@@ -164,7 +165,7 @@ def open_incident(console: psycopg.Connection[Any]) -> tuple[str, list[str]]:
     """An open incident: its ID, then its cells followed by its ranked candidates' nodes."""
     row = console.execute(
         "SELECT incident_id, affected_cells, root_candidates FROM incidents "
-        "WHERE status = %s LIMIT 1",
+        "WHERE status = %s AND NOT withdrawn LIMIT 1",
         (LIFE.initial,),
     ).fetchone()
     if row is None:
@@ -172,10 +173,34 @@ def open_incident(console: psycopg.Connection[Any]) -> tuple[str, list[str]]:
     return str(row[0]), [*row[1], *(c["node_id"] for c in row[2])]
 
 
+def _stored_at(conn: psycopg.Connection[Any], incident: str) -> datetime:
+    row = conn.execute(
+        "SELECT stored_at FROM incidents WHERE incident_id = %s", (incident,)
+    ).fetchone()
+    assert row is not None
+    return row[0]  # type: ignore[no-any-return]
+
+
+def test_an_action_on_an_earlier_version_of_the_incident_is_refused(
+    console: psycopg.Connection[Any], open_incident: tuple[str, list[str]]
+) -> None:
+    """Milestone 16: an incident changes while alarms join it; nobody decides on what they did
+    not see."""
+    incident, _ = open_incident
+    plain = next(n for n, a in LIFE.actions.items() if not a.corrects and LIFE.initial in a.from_)
+    now = _stored_at(console, incident)
+    earlier = now - timedelta(microseconds=1)
+    with pytest.raises(actions.Refused, match="changed meanwhile"):
+        actions.act(console, incident_id=incident, action=plain, operator=OPERATOR, seen=earlier)
+    to = actions.act(console, incident_id=incident, action=plain, operator=OPERATOR, seen=now)
+    assert to == LIFE.actions[plain].to
+
+
 def test_a_correction_may_name_a_node_of_the_incidents_own_topology_only(
     console: psycopg.Connection[Any], open_incident: tuple[str, list[str]]
 ) -> None:
     incident, nodes = open_incident
+    seen = _stored_at(console, incident)
     cells = [n for n in nodes if _level(n) == DOMAIN.topology_types()[-1].name]
     own = actions.own_topology(console, cells)
     levels = [DOMAIN.topology_type_of(n) for n in own]
@@ -199,6 +224,7 @@ def test_a_correction_may_name_a_node_of_the_incidents_own_topology_only(
             incident_id=incident,
             action=correcting,
             operator=OPERATOR,
+            seen=seen,
             correction=actions.Correction(fault.name, outside),
         )
     to = actions.act(
@@ -206,6 +232,7 @@ def test_a_correction_may_name_a_node_of_the_incidents_own_topology_only(
         incident_id=incident,
         action=correcting,
         operator=OPERATOR,
+        seen=seen,
         correction=actions.Correction(fault.name, inside),
     )
     assert to == LIFE.actions[correcting].to  # rolled back with the test's transaction

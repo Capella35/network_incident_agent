@@ -42,6 +42,43 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5 (seed 20131212) | **M12 Step 6 judgment**, code f702be1 (T: latency rule member) | `detector` v2 + `correlation/8-4f645de4`, report run **9dc1cc3f** | isolated 33/34; 41/52 (78.8%); no-impact 6/6 | from full effect: **config_push 0 (baseline 12; T kept)**, congestion not reached, others 0 | 0.29 (4 in 14 days) | 2013-12-02 → 12-15 (14) | isolated 21/24 (87.5%); **degraded 4/7 (57.1%; baseline 7/7)**; compound 3/4 | – |
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5; training 55ff746e; tuned on f76096d0 | **M12 Step 6 judgment** classification report | `classifier` v8, run **89a364d3** | – | – | – | 2013-12-02 → 12-15 (14) | – | **27.9% (12/43; baseline 8/47)**; signature baseline 11/43; pool 12/43 (not met); real as `no_fault` 0/39 |
 
+## Milestone 16 Step 3: at live speed one fault becomes many incidents (validation schedules, 2026-12-31)
+
+`make live-speed`, code 5f67cfd: the service's own `Correlator`, in memory, one interval per 10 minutes on a fake clock. 9 SYNTHETIC validation schedules (566156e5 and seeds 900001-900008; 126 schedule-days), `detector` v2, `correlation/11-0f18ba89`. **Harness check:** given all alarms at once, it gave exactly the offline incidents on all 9. Diagnosis only.
+
+| Path | Incidents | False per day | Single faults with 2+ incidents | First incident ranks the root #1 | Median delay to an incident, intervals (faults within 2) |
+|---|---:|---:|---:|---:|---|
+| *first alarm* | | | | | 0.0 (359/384) |
+| Fast replay = offline, all numbers so far | 494 | 0.37 | 63/335 (18.8%) | 305/335 (91.0%) | n/a |
+| **Live, as shipped** | **5,138** | **3.37** | **322/335 (96.1%)** | 276/335 (82.4%) | 0.1 (337/384) |
+| Live, quiet rule off | 494 | 0.37 | 63/335 (18.8%) | 305/335 (91.0%) | **177.0** (0/384) |
+| Live, quiet rule and lateness margin off | 494 | 0.37 | 63/335 (18.8%) | 305/335 (91.0%) | **37.6** (0/384) |
+
+- **Confirmed** (limits fixed before: +5 points of split faults, or a median over 2 intervals): split faults +77.3 points. The 60-second quiet rule closes every incident at every update.
+- **No setting fixes it.** An incident is written once, when it is final: early means split, whole means hours late (177 intervals = 29.5 hours; 37.6 = 6.3 hours).
+- **So "about 10 minutes" holds for alarms, and for incidents only at the price of about ten times as many.** False incidents would be 3.37 a day, over the limit of 1. Every recorded incident number is a fast-replay number.
+- **Not covered:** Kafka, Spark and Postgres delays; labels; late or missing telemetry.
+
+## Milestone 16 Step 1: false incidents on other traffic; ranks 1 and 2 stop (training and validation days without faults, 2026-12-31)
+
+`make left-out`, code 4f5a359, MLflow run **fab81dde** (a second run gave the same numbers). Each training week scored, without faults, by a detector fitted on the other three. `detector` v2's parameters, `correlation/11-0f18ba89`.
+
+| Scored | Days | Distinct events (= false incidents) | Per day [95%, days resampled] |
+|---|---:|---:|---|
+| `detector` v2 on the validation days | 14 | 6, on 5 days | **0.43 [0.14, 0.79]** |
+| Training weeks left out, all | 28 | 97, on 16 days | 3.46 [1.57, 5.82] |
+| - week of 2013-11-04 | 7 | 84 | 12.00 [8.29, 16.86] |
+| - week of 2013-11-11 | 7 | 3 | 0.43 [0.00, 1.00] |
+| - week of 2013-11-18 | 7 | 2 | 0.29 [0.00, 0.57] |
+| - week of 2013-11-25 | 7 | 8 | 1.14 [0.43, 1.86] |
+| Control: the 4 refits on the validation days | 14 each | 74, 5, 7, 6 | 5.29, 0.36, 0.50, 0.43 |
+
+- **Stop: the control failed, 3.83 times v2's events (limit 2.0).** The other limits held (97 events, 16 days, no cell over 25%). By the rule fixed in Step 0, ranks 1 and 2 end. The hold-out (66fe83b0) stays unread.
+- **The failure comes from a flaw in the registered method (Claude's).** The refits' threshold was to leave the same share of fitting rows above it as v2's. That share is **0**: v2's threshold (3.05) is above all its training rows. The rule then takes each refit's highest row, and without the first week, which holds the extreme rows, that is 0.57.
+- **Diagnostic after the verdict, not a result:** with v2's own threshold every limit would have held: 38 events on 15 days, top cell 13%, control 1.21. But 27 of the 38 are in the first week, whose level adjustment has only the 3 days of a holiday weekend as history. The other three weeks give 11 events (13 in the registered run, 0.62 a day [0.29, 1.00]), under the 20 needed.
+- **The voice-alarm lead does not hold on other traffic:** voice-only alarms (with or without load) are 5 of v2's 6 events on the validation days, but **4 of 97** on the weeks left out (3 of 38 in the diagnostic, 2 of 13 without the first week). It was a pattern of those 14 days.
+- **Goal 3, stated honestly:** the old 0.36 a day (intervals within 0.34-0.39) varied only the faults. With days resampled v2 gives 0.43 [0.14, 0.79] on the same 14 days, which it was tuned on; none of this covers holiday traffic. Not a better number, a wider and more honest one.
+
 ## Milestone 15 Step 4: battery alarms used by the correlator only; keep rule not met (development schedules, 2026-12-31)
 
 160 SYNTHETIC development schedules (seeds 900001-900160), **the new faults (Milestone 15 Steps 2 and 3)**, `detector` v2. Baseline: `correlation/11-03e46142` (`battery_lookback` 0) + `classifier` v7. **Keep rule: site-power wrong labels fall by at least 5 points and every guard rises or falls by at most 1 point, each with its whole 95% interval.**
@@ -768,3 +805,21 @@ Chosen and committed in `correlation.yaml`: **window 6, settle 6, weights 1/1/1*
 | 2026-12-29 | validation (mesh set, f76096d0) | gpt-6-luna | batched check_signature (A), step 7; cap 8 | 75 (20 investigations) | 82.7% (62/75) | 5.0% (1/20; a sentence in root_node) | – | negatives 18/19 | 5.0% (1/20; the answer check, not the cap) | 502,400 |
 | 2026-12-29 | validation (mesh set, f76096d0) | gpt-6-luna | batched check_signature, step 7 removed (ablation; shipped); cap 8 | 75 (20 investigations) | 82.7% (62/75) | 0% (0/20) | – | negatives 17/19 | 0% (0/20) | 447,174 |
 | 2026-12-30 | validation (mesh set, f76096d0) | gpt-6-luna | shipped + every fault type checked (not adopted); cap 8 | 75 (20 investigations) | 80.0% (60/75) | 5.0% (1/20; both twins in root_node) | – | negatives 19/19 | 5.0% (1/20; at the cap) | 452,784 |
+
+## Milestone 16 Step 4: incidents stay open until final (validation schedules, 2026-12-31)
+
+`make live-speed`, code 33ec1d9, run **db6940a2**: the same 9 SYNTHETIC validation schedules as Step 3 (566156e5 and seeds 900001-900008; 126 schedule-days), `detector` v2, `correlation/11-0f18ba89`, in memory on a fake clock. An incident is stored at its first alarm and updated until it is final. Every limit was fixed before the change was built.
+
+| | Before (Step 3) | Now | Offline | Abandon if |
+|---|---:|---:|---:|---|
+| Incidents | 5,138 | 494 | 494 | not as offline on any schedule |
+| Not exactly as offline (alarms, ranking, violations, report text) | not counted | **0** | 0 | > 0 |
+| False incidents per day | 3.37 | 0.37 | 0.37 | - |
+| Single faults with 2+ incidents | 322/335 (96.1%) | 63/335 (18.8%) | 63/335 (18.8%) | - |
+| Median delay to an incident, intervals (faults within 2) | 0.1 (337/384) | **0.1 (337/384)** | n/a | > 2 |
+| Shown, then withdrawn (merged into another) | n/a | **4/498 (0.8%)** | n/a | > 5% |
+| First version ranks the root #1, single faults | 276/335 (82.4%) | 282/335 (84.2%) | 305/335 (91.0%) | - |
+
+- An incident a human acted on never changes: unit tests (also when the human acts during the write, and for its neighbours) and integration tests on Postgres.
+- **Fast replays are unchanged:** `make correlate-check` on the real pipeline, MATCH on 2013-12-02 (6 = 6) and 2013-12-06 (21 = 21), labels included.
+- **Limits of this measurement:** a fake clock, not a live run of days; labels are not compared at live speed (they are in `make correlate-check`). These are practice schedules, not the final test.

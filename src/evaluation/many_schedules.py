@@ -37,11 +37,12 @@ import os
 import sys
 import tempfile
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, astuple, dataclass, replace
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import mlflow
 import numpy as np
@@ -262,14 +263,15 @@ def estimate(rows: Sequence[tuple[float, float, float, float]]) -> Estimate:
     return Estimate(
         base / base_total,
         cand / cand_total,
-        _interval(c / cn),
+        interval(c / cn),
         # From the counts: a difference of two rates would round a change on a limit past it.
         (cand * base_total - base * cand_total) / (base_total * cand_total),
-        _interval((c * bn - b * cn) / (bn * cn)),
+        interval((c * bn - b * cn) / (bn * cn)),
     )
 
 
-def _interval(values: np.ndarray) -> tuple[float, float]:
+def interval(values: np.ndarray) -> tuple[float, float]:
+    """The 95% percentile interval of resampled `values`."""
     low, high = np.quantile(values, (0.025, 0.975))
     return float(low), float(high)
 
@@ -534,16 +536,23 @@ class Scored:
     peak_rss_mib: float  # the largest worker's
 
 
+def pool(
+    workers: int, *, initializer: Callable[..., None] | None = None, initargs: tuple[Any, ...] = ()
+) -> ProcessPoolExecutor:
+    """`workers` fresh processes that share the cores (the thread limit is read by polars when a
+    worker imports it)."""
+    os.environ["POLARS_MAX_THREADS"] = str(max(1, (os.cpu_count() or 1) // workers))
+    return ProcessPoolExecutor(
+        workers, multiprocessing.get_context("spawn"), initializer=initializer, initargs=initargs
+    )
+
+
 def score_all(job: Job, seeds: Sequence[int], workers: int) -> Scored:
     """Every seed's schedule, in seed order, over `workers` processes."""
     _models(job)  # downloads each model once, before the workers share the copies
-    # Read by polars when a worker imports it: the workers share the cores.
-    os.environ["POLARS_MAX_THREADS"] = str(max(1, (os.cpu_count() or 1) // workers))
     done, peaks = [], []
-    with ProcessPoolExecutor(
-        workers, multiprocessing.get_context("spawn"), initializer=_start, initargs=(job,)
-    ) as pool:
-        for scored, peak in pool.map(_score_seed, seeds):
+    with pool(workers, initializer=_start, initargs=(job,)) as shared:
+        for scored, peak in shared.map(_score_seed, seeds):
             done.append(scored)
             peaks.append(peak)
             if len(done) % 20 == 0:

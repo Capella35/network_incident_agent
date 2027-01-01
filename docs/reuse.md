@@ -62,6 +62,7 @@ Search before you write (`CLAUDE.md` → Code quality). Existing helpers, by mod
 - `evaluation.mesh_bars.measure` / `render` (M10: every bar with both denominators; impact and no-impact faults never merged); `bar_table` for any list of bars
 - `evaluation.m11_bars` (M11: KM delay per type from full effect, `delay_by_type`; mislabels judged alone at >= 10 incidents, the rest pooled with `wilson`)
 - `common.power.PowerEvent`, `producer.injector.dying_gasps` / `battery_alarms` / `write_power_events` (M11, M15: SYNTHETIC power messages of two `PowerKind`s, operational data, each on its own random stream)
+- `many_schedules.pool` (worker processes that share the cores) and `many_schedules.interval` (95% percentile interval); `tune.share_threshold` (the score a share of rows is above); `correlation.group.is_settled`
 - `producer.injector.gasps_in_window` (power events of a day range plus each kept fault's own gasp, as `in_window` keeps its change) and `tune.latest_studies(role=...)` (latest finished run per candidate of a role: studies, or `models.members`' rule member fits)
 - `correlation.rank.outage_power` (M11, M15: per site that lost service in an incident's outage, which kinds of power message it sent for it; one pass per incident) and `power_loss_floor`: the ranking's silent sites and the classifier's `gasp_seen`
 - `producer.injector.holdout()` / `holdout_selected` and `evaluation.ground_truth.tuning_fingerprint` / `schedule_name` (M11, M12: the current hold-out validation schedule, entered only by `--holdout`; tuning programs never enter it)

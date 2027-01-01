@@ -545,7 +545,7 @@ _VERSIONS = (
     "SELECT correlator_version FROM incidents WHERE replay_run_id = '$run' "
     "GROUP BY 1 ORDER BY max(stored_at) DESC"
 )
-_RUN_INCIDENTS = "replay_run_id = '$run' AND correlator_version = '$version'"
+_RUN_INCIDENTS = "replay_run_id = '$run' AND correlator_version = '$version' AND NOT withdrawn"
 
 
 def _incident_variables() -> list[dict[str, Any]]:

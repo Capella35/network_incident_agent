@@ -47,14 +47,18 @@ def incidents(conn: Any, run: str, correlator: str) -> list[dict[str, Any]]:
         "SELECT incident_id, status, opened_at, cardinality(affected_cells) AS cells, "
         "fault_category, severity, owning_team, classifier_confidence, label_violations, "
         "root_node_id, root_node_level, human_decision_by FROM incidents "
-        "WHERE replay_run_id = %s AND correlator_version = %s ORDER BY opened_at, incident_id",
+        "WHERE replay_run_id = %s AND correlator_version = %s AND NOT withdrawn "
+        "ORDER BY opened_at, incident_id",
         (run, correlator),
     )
 
 
 def incident(conn: Any, incident_id: str) -> dict[str, Any] | None:
-    """Every stored field of one incident; None if there is no such incident."""
-    rows = dict_rows(conn, "SELECT * FROM incidents WHERE incident_id = %s", (incident_id,))
+    """Every stored field of one incident; None if there is none, or it was withdrawn (merged into
+    another by a later alarm)."""
+    rows = dict_rows(
+        conn, "SELECT * FROM incidents WHERE incident_id = %s AND NOT withdrawn", (incident_id,)
+    )
     return rows[0] if rows else None
 
 

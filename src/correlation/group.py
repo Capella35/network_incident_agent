@@ -112,11 +112,20 @@ def group(
         chain.nodes.update(reach)
         chain.alarms.append(alarm)
     version = correlator_version(settings)
-    settle = settings.settle * INTERVAL
     return [
-        _incident(c, index, version, settled=until - c.alarms[-1].interval_start > settle)
+        _incident(
+            c,
+            index,
+            version,
+            settled=is_settled(c.alarms[-1].interval_start, until, settings),
+        )
         for c in sorted(chains, key=lambda c: (c.alarms[0].interval_start, c.alarms[0].alarm_id))
     ]
+
+
+def is_settled(updated_at: datetime, until: datetime, settings: Settings) -> bool:
+    """Whether an incident with its last alarm at `updated_at` takes no more alarms at `until`."""
+    return until - updated_at > settings.settle * INTERVAL
 
 
 def part(incident: Incident, alarms: Iterable[AlarmMessage], index: Index) -> Incident:

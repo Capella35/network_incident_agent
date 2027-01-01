@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +60,9 @@ def _incident() -> dict[str, Any]:
         "label_violations": ["planted violation"],
         "reported_description": "**not markdown** <b>nor html</b>",
         "human_correction": None,
+        "human_decision_by": None,
+        "final": True,
+        "stored_at": datetime(2026, 12, 6, 8, 0),
     }
 
 
@@ -226,6 +229,24 @@ def test_the_page_warns_of_a_battery_alarm_only_before_an_outage(
     assert bool([w for w in at.warning if "no dying gasp (SITE-1)" in w.value]) is warned
 
 
+def test_a_click_acts_on_the_version_the_page_showed(store: Store) -> None:
+    """Milestone 16: alarms may join the incident between the page and the click."""
+    shown = store.incident["stored_at"]
+    at = _logged_in()
+    store.incident["stored_at"] = shown + timedelta(minutes=10)
+    _button(at, APPROVE.capitalize()).click().run()
+    updated = next(params for verb, params in store.written if verb == "UPDATE")
+    assert updated[-1] == shown  # the database refuses it: no longer the stored version
+
+
+def test_an_incident_still_open_to_change_says_so(store: Store) -> None:
+    at = _logged_in()
+    assert not any("Still open to change" in i.value for i in at.info)
+    store.incident["final"] = False
+    at.run()
+    assert any("Still open to change" in i.value for i in at.info)
+
+
 def test_viewing_an_incident_and_its_draft_slot_writes_nothing(store: Store) -> None:
     """A5: the page, the agent's draft slot included, changes no incident field; only an
     operator's action writes (`console.actions`)."""
@@ -361,6 +382,15 @@ def _draft(**over: Any) -> dict[str, Any]:
         "started_at": datetime(2026, 12, 6, 9, 0), "finished_at": datetime(2026, 12, 6, 9, 1),
     }  # fmt: skip
     return row | over
+
+
+def test_a_draft_older_than_the_incident_says_so(store: Store) -> None:
+    store.drafts = [_draft()]
+    at = _logged_in()
+    assert not any("before the incident last changed" in w.value for w in at.warning)
+    store.incident["stored_at"] = datetime(2026, 12, 6, 9, 30)
+    at.run()
+    assert any("before the incident last changed" in w.value for w in at.warning)
 
 
 def test_with_the_agent_off_the_page_says_so_and_offers_no_draft(store: Store) -> None:

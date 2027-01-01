@@ -46,7 +46,7 @@ MODEL_CACHE = Path(tempfile.gettempdir()) / "console-models"
 # A loaded spec, or a failure to load one, is kept this long (s): Streamlit reruns the page on
 # every click, and a failed load must not wait on MLflow again each time.
 SPEC_TTL = 300
-# Charts are kept this long (s): an incident is written once it settles, but the telemetry after
+# Charts are kept this long (s): an incident changes while alarms join it, and the telemetry after
 # its last alarm (`queries.EVIDENCE_AFTER`) may still be on its way through the sink.
 CHARTS_TTL = 60
 SYNTHETIC_NOTE = (
@@ -371,6 +371,8 @@ def _draft(conn: Any, inc: dict[str, Any], operator: str) -> None:
     if run is None:
         st.write("No draft yet.")
         return
+    if run["started_at"] < inc["stored_at"]:
+        st.warning("Drafted before the incident last changed: ask again for its current state.")
     _show_draft(conn, run)
 
 
@@ -397,6 +399,11 @@ def _requested(conn: Any, inc: dict[str, Any], name: str) -> tuple[bool, actions
 
 def _actions(conn: Any, inc: dict[str, Any], operator: str) -> None:
     st.subheader("Actions")
+    # A click reruns the page, which reads the incident again: the version the operator decided
+    # on is the one the page showed before the click.
+    shown = f"shown-{inc['incident_id']}"
+    seen = st.session_state.get(shown, inc["stored_at"])
+    st.session_state[shown] = inc["stored_at"]
     allowed = load_domain().lifecycle.actions_from(inc["status"])
     if not allowed:
         st.write(f"No action: {inc['status']} is final.")
@@ -411,6 +418,7 @@ def _actions(conn: Any, inc: dict[str, Any], operator: str) -> None:
                     incident_id=inc["incident_id"],
                     action=name,
                     operator=operator,
+                    seen=seen,
                     correction=correction,
                 )
         except actions.Refused as exc:
@@ -436,6 +444,11 @@ def _detail(conn: Any, incident_id: str, operator: str) -> None:
         f"{len(inc['affected_cells'])} cells · {inc['detector_model_version']} · "
         f"correlator {inc['correlator_version']}"
     )
+    if not (inc["final"] or inc["human_decision_by"]):
+        st.info(
+            "Still open to change: later alarms may join it and change its root and labels. Once "
+            "you act on it, it stays as it is."
+        )
     _labels(inc)
     _actions(conn, inc, operator)
     index = _mesh(conn)
