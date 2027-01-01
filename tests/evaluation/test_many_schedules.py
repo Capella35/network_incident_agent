@@ -15,6 +15,7 @@ from correlation.config import load_settings
 from evaluation import classification_report, final_eval, labels
 from evaluation import many_schedules as ms
 from evaluation.many_schedules import Pair, Tally
+from evaluation.overload_check import OverloadCheck
 from models import cli, tracking
 from producer.injector import Impact
 from tests.evaluation.conftest import correlated, fault
@@ -25,7 +26,7 @@ FAULTS = (
     fault("A", "site_power", SITE_1, 10, 20),  # with B in one baseline incident: shared
     fault("B", "cell_outage", ("CELL-2-1",), 12, 20),
     fault("C", "backhaul", ("CELL-3-1",), 40, 46),  # shares its incident only with N: single
-    fault("N", "link_cut", ("CELL-3-1",), 41, 46, impact=Impact.NONE),
+    fault("N", "link_cut", ("CELL-3-1",), 43, 44, impact=Impact.NONE),
     fault("D", "cell_outage", ("CELL-1-1",), 60, 66),  # single; the candidate loses it
     fault("E", "cell_outage", ("CELL-1-1",), 100, 103),  # no baseline incident: in no group
 )
@@ -36,7 +37,10 @@ UNSPLIT = [
     correlated("false", ("CELL-3-1",), 1, (90, 90), ("CELL-3-1",)),
 ]
 NO_LABELS = labels.Mislabels(
-    labels.Rate(0, 0), dict.fromkeys(load_domain().faults, labels.Rate(1, 10))
+    labels.Rate(0, 0), dict.fromkeys(load_domain().faults, labels.Rate(1, 10)), unclear=1
+)
+BY_CELLS = replace(
+    NO_LABELS, by_category=dict.fromkeys(load_domain().faults, labels.Rate(2, 10)), unclear=0
 )
 BASELINE = ms.ArmResult(
     UNSPLIT,
@@ -47,6 +51,7 @@ BASELINE = ms.ArmResult(
         "INC-false": "congestion",
     },
     NO_LABELS,
+    BY_CELLS,
 )
 CANDIDATE = ms.ArmResult(
     [
@@ -64,6 +69,7 @@ CANDIDATE = ms.ArmResult(
         "INC-E": "cell_outage",
     },
     NO_LABELS,
+    BY_CELLS,
 )
 
 
@@ -123,22 +129,25 @@ def test_nothing_to_rate_is_an_error(row: tuple[int, int, int, int]) -> None:
         ms.estimate([row])
 
 
-def test_the_judged_and_guarded_types_are_the_ones_milestone_14_names() -> None:
-    assert ms.judged() == "backhaul"
-    assert ms.guarded() == ["cell_outage", "config_push", "link_cut", "site_power"]
+def test_the_judged_and_guarded_types_are_the_ones_milestone_15_names() -> None:
+    assert ms.judged() == "site_power"
+    assert ms.guarded() == ["backhaul", "cell_outage", "config_push", "link_cut"]
 
 
 def _result(wrong: tuple[int, int], single: tuple[int, int] = (90, 90)) -> ms.Result:
-    """100 equal schedules: `wrong` of 100 backhaul incidents mislabeled, `single` of 100 single
+    """100 equal schedules: `wrong` of 100 site-power incidents mislabeled, `single` of 100 single
     faults right."""
-    shared = {"backhaul": Pair(Tally(100, 70), Tally(100, 70))}
+    shared = {"site_power": Pair(Tally(100, 70), Tally(100, 70))}
     alone = {"cell_outage": Pair(Tally(100, single[0]), Tally(100, single[1]))}
     said = tuple(
-        replace(NO_LABELS, by_category={**NO_LABELS.by_category, "backhaul": labels.Rate(w, 100)})
+        replace(NO_LABELS, by_category={**NO_LABELS.by_category, "site_power": labels.Rate(w, 100)})
         for w in wrong
     )
     return ms.summarize(
-        [ms.Graded(s, 14, shared, alone, (7, 7), (said[0], said[1])) for s in range(100)]
+        [
+            ms.Graded(s, 14, shared, alone, (7, 7), (said[0], said[1]), (BY_CELLS, BY_CELLS))
+            for s in range(100)
+        ]
     )
 
 
@@ -146,8 +155,8 @@ def _result(wrong: tuple[int, int], single: tuple[int, int] = (90, 90)) -> ms.Re
     ("result", "bar", "kept"),
     [
         (_result((15, 10)), True, True),
-        (_result((15, 11)), False, True),  # kept, the bar recorded as not met
-        (_result((15, 15)), False, False),  # falls under 1 point
+        (_result((25, 12)), False, True),  # kept, the bar recorded as not met
+        (_result((13, 9)), True, False),  # falls under 5 points
         (_result((15, 10), single=(90, 89)), True, True),
         (_result((15, 10), single=(90, 88)), True, False),  # a guard fails
     ],
@@ -208,7 +217,9 @@ def scored_seeds(monkeypatch: pytest.MonkeyPatch, local_mlflow: None) -> list[in
         asked.extend(seeds)
         if job.data_dir.name == "broken":
             raise ValueError("a worker failed")
-        done = [ms.SeedScore(_grade(s), earlier(s), f"fp-{s}") for s in seeds]
+        done = [
+            ms.SeedScore(_grade(s), earlier(s), OverloadCheck(3, 2, 1), f"fp-{s}") for s in seeds
+        ]
         return ms.Scored(done, 1200.0)
 
     monkeypatch.setattr(ms, "score_all", score_all)
@@ -228,8 +239,14 @@ def test_a_development_run_is_logged_with_its_schedules(
     assert "seeds 900001-900160" in out and "SYNTHETIC" in out
     assert "| Root #1, isolated | >= 85% | 160/320 (50.0%) | **no** |" in out  # pooled bars
     assert "| **overall** | 320 | 0 -> 160 | 0 -> 0 | 160 -> 320 | 0 -> 0 |" in out
+    both_rules = "320/1600 (20.0%) | 160/1600 (10.0%)"
+    assert f"| backhaul | {both_rules} | {both_rules} |" in out
+    assert "| Unclear | 0 | 160 | 0 | 160 |" in out
+    assert "as defined: 320/480" in out and "normal traffic: 160" in out
     (run,) = mlflow.search_runs(experiment_names=[ms.EXPERIMENT], output_format="list")
     assert run.data.tags["role"] == "development"
+    assert run.data.metrics["unclear.candidate"] == 160
+    assert run.data.metrics["overload.over_limit"] == 160
     assert run.data.metrics["shared.root_first.candidate"] == 0.5
     schedules = mlflow.artifacts.load_dict(f"{run.info.artifact_uri}/schedules.json")
     assert schedules["900001"] == "fp-900001"
@@ -245,9 +262,9 @@ def test_a_bad_worker_count_does_not_use_up_the_judgment(scored_seeds: list[int]
 def test_a_failed_judgment_still_counts_as_the_one_read(
     scored_seeds: list[int], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # Milestone 13's judgment: other schedules, not a read of these.
+    # An earlier milestone's judgment: other schedules, not a read of these.
     with tracking.start_run(ms.EXPERIMENT, run_name="earlier"):
-        mlflow.set_tags({"role": "judgment", "split": str(splits.Split.VALIDATION)})
+        mlflow.set_tags({"role": "judgment-m14", "split": str(splits.Split.VALIDATION)})
     assert ms.main(["--judgment", "--data-dir", "broken"]) == 1
     assert scored_seeds == list(ms.JUDGMENT)
     val = splits.Split.VALIDATION

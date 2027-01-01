@@ -11,11 +11,11 @@ import pytest
 from common import splits
 from common.changes import ChangeEvent
 from common.domain import load_domain
-from common.power import PowerEvent
+from common.power import PowerEvent, PowerKind
 from producer import grid, kpi_model, milan, replay, reports, topology
 from producer import injector as inj
 from tests.factories import SOURCES
-from tests.producer.conftest import flat_loads, small_index, write_grid
+from tests.producer.conftest import cell_loads, flat_loads, small_index, write_grid
 from tests.producer.conftest import node as _node
 from tests.producer.test_kpi_model import traffic
 
@@ -103,11 +103,14 @@ def test_the_holdout_is_a_validation_schedule_only(caplog: pytest.LogCaptureFixt
 @pytest.mark.parametrize(
     ("old", "new"),
     [
-        ("holdout_seed: 20131212", "holdout_seed: 20131210"),  # a split's seed
+        ("holdout_seed: 20131212", "holdout_seed: 20131213"),  # a split's seed
         ("duration: [3, 36]", "duration: [36, 3]"),  # low > high
         ("ramp: [3, 6]", "ramp: [0, 6]"),  # ramp below 1
         ("  backhaul:", "  fibre_cut:"),  # not a real fault type
         ("dying_gasp: 0.8", "dying_gasp: 0.0"),  # a power_loss type that never gasps
+        ("peak: [1.1, 1.8]", "peak: [0.9, 1.8]"),  # an overload under the capacity
+        ("intervals: [3, 24]          #", "intervals: [0, 24]  #"),  # a battery that never lasts
+        ("min_intervals: 3", "min_intervals: 4"),  # longer than the shortest congestion fault
     ],
 )
 def test_config_rejects_bad_values(tmp_path: Path, old: str, new: str) -> None:
@@ -216,20 +219,20 @@ def test_power_events_are_the_configured_gasps_plus_false_ones(
     gasping = {n for n, tp in cfg.types.items() if tp.dying_gasp}
     failed = [f for f in faults if f.fault_type in gasping]
     assert failed, "the small schedule needs a fault of a gasping type"
-    every = inj.power_events(faults, index, _gasping(cfg, 1.0), VAL)
+    every = inj.dying_gasps(faults, index, _gasping(cfg, 1.0), VAL)
     assert sorted((e.site_id, e.sent_at) for e in every) == sorted(
         (f.root_node, f.onset) for f in failed
     )
-    assert inj.power_events(faults, index, _gasping(cfg, 0.0), VAL) == []
-    events = inj.power_events(faults, index, cfg, VAL)
+    assert inj.dying_gasps(faults, index, _gasping(cfg, 0.0), VAL) == []
+    events = inj.dying_gasps(faults, index, cfg, VAL)
     pattern = load_domain().entity("PowerEvent")
     assert all(pattern.matches(e.event_id) for e in events)
     assert len({e.event_id for e in events}) == len(events)
     no_false = cfg.model_copy(update={"false_gasps_per_fault": 0})
-    real = {(e.site_id, e.sent_at) for e in inj.power_events(faults, index, no_false, VAL)}
+    real = {(e.site_id, e.sent_at) for e in inj.dying_gasps(faults, index, no_false, VAL)}
     assert real <= {(e.site_id, e.sent_at) for e in events}  # false ones drawn after the real
     assert len(events) == len(real) + len(faults) * cfg.false_gasps_per_fault
-    assert events == inj.power_events(faults, index, cfg, VAL)  # seeded: the same every time
+    assert events == inj.dying_gasps(faults, index, cfg, VAL)  # seeded: the same every time
 
 
 def test_gasps_never_shift_the_schedule(index: topology.Index, cfg: inj.Config) -> None:
@@ -247,7 +250,7 @@ def test_a_gasp_from_a_type_not_rooted_at_a_site_is_refused(
         other.fault_type: cfg.types[other.fault_type].model_copy(update={"dying_gasp": 0.5}),
     }
     with pytest.raises(inj.InjectorError, match="dying gasp"):
-        inj.power_events(faults, index, cfg.model_copy(update={"types": types}), VAL)
+        inj.dying_gasps(faults, index, cfg.model_copy(update={"types": types}), VAL)
 
 
 def test_for_days_keeps_exactly_the_faults_touching_the_days(
@@ -263,9 +266,15 @@ def test_for_days_keeps_exactly_the_faults_touching_the_days(
         inside = any(start <= f.onset + k * inj.INTERVAL <= end for k in range(f.duration))
         assert (f in got.faults) == inside
     assert got.change_events and all(start <= e.applied_at <= end for e in got.change_events)
-    gasps = inj.power_events(whole, index, cfg, VAL)
-    assert got.power_events == inj.gasps_in_window(got.faults, gasps, start, end + inj.INTERVAL)
-    assert got.power_events
+    gasps = inj.dying_gasps(whole, index, cfg, VAL)
+    after = end + inj.INTERVAL
+    alarms = inj.battery_alarms(whole, index, cfg, VAL, first_id=len(gasps) + 1)
+    assert got.power_events == (
+        *inj.gasps_in_window(got.faults, gasps, start, after),
+        *inj.alarms_in_window(got.faults, alarms, start, after, longest=24),
+    )
+    assert {e.kind for e in got.power_events} == set(PowerKind)
+    assert len({e.event_id for e in got.power_events}) == len(got.power_events)
     # the reports logged on these days: those of the whole schedule's reports that fall in them
     every = reports.generate(whole, index, report_cfg, VAL, cfg.seeds[VAL])
     assert got.field_reports == tuple(r for r in every if start <= r.reported_at <= end)
@@ -290,6 +299,62 @@ def test_window_keeps_a_kept_faults_gasp_from_before_the_window() -> None:
     assert got == (own, inside)  # its own gasp comes along; a false one before the window does not
 
 
+def _battery(cfg: inj.Config, **changes: float) -> inj.Config:
+    return cfg.model_copy(update={"battery": cfg.battery.model_copy(update=changes)})
+
+
+def test_batteries_are_a_fixed_share_of_the_sites(index: topology.Index, cfg: inj.Config) -> None:
+    some = inj.battery_sites(index, cfg)
+    assert len(some) == 2  # 0.7 of three sites
+    reseeded = cfg.model_copy(update={"seeds": {**cfg.seeds, VAL: 1}})
+    assert inj.battery_sites(index, reseeded) == some  # the same sites in every schedule
+
+
+def test_battery_alarms_come_before_the_site_goes_down_plus_false_ones(
+    index: topology.Index, cfg: inj.Config
+) -> None:
+    faults = inj.schedule(VAL, index, cfg, loads=FLAT)
+    lost = [f for f in faults if f.fault_type == "site_power"]
+    sure = _battery(cfg, site_share=1.0, alarm_arrives=1.0, false_alarms_per_fault=0)
+    every = inj.battery_alarms(faults, index, sure, VAL, first_id=9)
+    assert lost and len(every) == len(lost)
+    assert {e.kind for e in every} == {PowerKind.ON_BATTERY}
+    assert sorted(e.event_id for e in every) == sorted(f"PWR-{9 + i}" for i in range(len(lost)))
+    for f in lost:
+        assert any(
+            e.site_id == f.root_node and 3 <= (f.onset - e.sent_at) / inj.INTERVAL <= 24
+            for e in every
+        )
+    never = _battery(cfg, site_share=1.0, alarm_arrives=0.0, false_alarms_per_fault=0)
+    assert inj.battery_alarms(faults, index, never, VAL, first_id=1) == []
+    false = inj.battery_alarms(faults, index, _battery(cfg, alarm_arrives=0.0), VAL, first_id=1)
+    assert len(false) == len(faults) * cfg.battery.false_alarms_per_fault
+    assert {e.site_id for e in false} <= set(inj.battery_sites(index, cfg))
+    nowhere = _battery(cfg, site_share=0.0)
+    assert inj.battery_alarms(faults, index, nowhere, VAL, first_id=1) == []
+
+
+def test_batteries_shift_neither_the_schedule_nor_the_gasps(
+    index: topology.Index, cfg: inj.Config
+) -> None:
+    faults, none = inj.schedule(VAL, index, cfg, loads=FLAT), _battery(cfg, site_share=0.0)
+    assert inj.schedule(VAL, index, none, loads=FLAT) == faults
+    assert inj.dying_gasps(faults, index, none, VAL) == inj.dying_gasps(faults, index, cfg, VAL)
+
+
+def test_battery_alarms_from_the_hours_before_the_window_come_along() -> None:
+    def alarm(n: int, at: int) -> PowerEvent:
+        return PowerEvent(f"PWR-{n}", "SITE-1", _at(at), PowerKind.ON_BATTERY)
+
+    too_old, before, inside, after = alarm(1, -25), alarm(2, -24), alarm(3, 5), alarm(4, 144)
+    events = [too_old, before, inside, after]
+    got = inj.alarms_in_window([], events, _at(0), _at(144), longest=24)
+    assert got == (before, inside)
+    running = replace(SITE_POWER, onset=_at(-2))  # down since before the window
+    got = inj.alarms_in_window([running], events, _at(0), _at(144), longest=24)
+    assert got == (too_old, before, inside)
+
+
 def test_faults_only_rooted_where_there_are_cells(index: topology.Index) -> None:
     lonely = topology.Index([*index.nodes.values(), _node("SITE-9", "Site", "AGG-2")])
     assert "SITE-9" not in inj._roots(lonely, "Site")
@@ -309,6 +374,20 @@ def test_a_test_schedule_is_never_overwritten(tmp_path: Path, cfg: inj.Config) -
         inj.write_ground_truth([], splits.Split.TEST, cfg, tmp_path, sources=SOURCES)
     inj.write_ground_truth([], VAL, cfg, tmp_path, sources=SOURCES)
     inj.write_ground_truth([], VAL, cfg, tmp_path, sources=SOURCES)  # validation may be redone
+
+
+def test_a_hold_out_record_is_never_replaced_by_another_schedule(
+    tmp_path: Path, index: topology.Index
+) -> None:
+    with inj.holdout():
+        cfg = inj.load_config()
+        faults = inj.schedule(VAL, index, cfg, loads=FLAT)
+        path = inj.write_ground_truth(faults, VAL, cfg, tmp_path, sources=SOURCES)
+        before = path.read_bytes()
+        inj.write_ground_truth(faults, VAL, cfg, tmp_path, sources=SOURCES)  # the same: fine
+        with pytest.raises(inj.InjectorError, match="never replaced"):
+            inj.write_ground_truth(faults[1:], VAL, cfg, tmp_path, sources=SOURCES)
+    assert path.read_bytes() == before
 
 
 def test_replayed_schedule_must_match_its_ground_truth(
@@ -341,7 +420,7 @@ def _apply(frame: pl.DataFrame, faults: list[inj.InjectedFault]) -> pl.DataFrame
     """Inject with a stand-in KPI model that adds a constant latency (the real one: below)."""
 
     def model(d: pl.DataFrame) -> pl.DataFrame:
-        return d.with_columns(pl.lit(20.0).alias("latency_ms"))
+        return d.with_columns(pl.lit(20.0).alias("latency_ms"), pl.lit(0.1).alias("load_ratio"))
 
     return inj.inject(frame, inj.effects(faults, INDEX, FLAT, CFG), model)
 
@@ -390,6 +469,94 @@ def test_replay_scales_traffic_before_and_latency_after_the_kpi_model() -> None:
     assert (q["latency_ms"] > p["latency_ms"] * 1.5).all()  # higher load, then x1.5
     assert faulted.filter(~in_win).equals(plain.filter(~in_win))
     assert faulted.columns == plain.columns
+
+
+# --- overload: demand against capacity (milestone 15) -----------------------------------------
+
+
+def _under(mult: float, f: inj.InjectedFault = SITE_POWER) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """CELL-1-1 at a tenth of its capacity (interval 11: 1.2 times it), without a fault and with
+    traffic x `mult` in intervals 10-12, both through the real KPI model."""
+    params = kpi_model.load_params()
+    cells = {sq: c for c, sq in CELL_SQUARES.items()}
+    sites = {c: c.rsplit("-", 1)[0].replace("CELL", "SITE") for c in CELL_SQUARES}
+    calib = {"capacity": dict.fromkeys(CELL_SQUARES, 100.0)}
+    frame = traffic(DAY, {1: [10.0] * 11 + [120.0] + [10.0] * 8})
+    fx = inj.effects([replace(f, cells=("CELL-1-1",), traffic_factor=mult)], INDEX, FLAT, CFG)
+    window = pl.col("interval_start").is_between(_at(10), _at(12), closed="both")
+    plain, _ = replay.build_rows(frame, cells, sites, calib, params)
+    faulted, _ = replay.build_rows(frame, cells, sites, calib, params, fault_effects=fx)
+    return plain.filter(window), faulted.filter(window)
+
+
+def test_a_cell_carries_at_most_its_capacity_or_its_normal_traffic() -> None:
+    plain, jam = _under(15.0)  # demand 1.5, 18 and 1.5 times the capacity
+    assert jam["load_ratio"].to_list() == pytest.approx([1.0, 1.2, 1.0])
+    assert jam["internet"].to_list() == pytest.approx([100.0, 120.0, 100.0])
+    # the other activity is cut by the same share: x15 demanded, 1/1.5 of it carried
+    assert jam["call_in"][0] == pytest.approx(plain["call_in"][0] * 10)
+    assert jam["call_in"][1] == pytest.approx(plain["call_in"][1])
+
+
+def test_latency_and_drops_follow_the_demand_not_the_carried_traffic() -> None:
+    _, full = _under(10.0)  # demand exactly at the capacity
+    _, jam = _under(15.0)
+    assert full["load_ratio"][0] == jam["load_ratio"][0] == pytest.approx(1.0)
+    assert jam["drop_rate"][0] > full["drop_rate"][0] * 1.1
+    assert jam["latency_ms"][0] == pytest.approx(full["latency_ms"][0])  # the model's own ceiling
+
+
+@pytest.mark.parametrize("mult", [0.0, 0.05, 0.6, 1.0])
+def test_a_fault_that_adds_no_traffic_is_never_capped(mult: float) -> None:
+    plain, hit = _under(mult)  # interval 11 is over the capacity without any fault
+    for column in (*inj.telemetry.TRAFFIC_FIELDS, "load_ratio"):
+        assert hit[column].to_list() == pytest.approx((plain[column] * mult).to_list())
+
+
+def _starts(
+    busy: list[list[float]], peak: float, duration: int = 3
+) -> list[tuple[datetime, float]]:
+    overload = CFG.types["congestion"].overload
+    assert overload is not None
+    slots = [_at(i) for i in range(len(busy[0]))]
+    return inj._overload_starts(
+        slots,
+        busy,
+        overload,
+        limits=CFG.types["congestion"].traffic_factor,
+        duration=duration,
+        peak=peak,
+    )
+
+
+def test_an_overload_starts_only_where_the_factor_can_reach_the_capacity() -> None:
+    quiet_then_busy = [0.1, 0.1, 0.5, 0.5, 0.5, 0.1]
+    ((onset, factor),) = _starts([quiet_then_busy], peak=1.2)
+    assert onset == _at(2) and factor == pytest.approx(2.4)
+    assert _starts([quiet_then_busy], peak=1.6) == []  # would take x3.2
+
+
+def test_an_overload_needs_half_of_the_cells_at_capacity() -> None:
+    busy, half, quiet = [0.5] * 3, [0.4] * 3, [0.1] * 3
+    assert len(_starts([busy, half, quiet], peak=1.3)) == 1  # 1.3 and 1.04: two of three
+    assert _starts([busy, half, quiet], peak=1.2) == []  # 0.96: one of three
+    assert len(_starts([busy, quiet], peak=1.2)) == 1  # one of two is half
+
+
+def test_every_scheduled_congestion_fault_overloads_its_cells(
+    index: topology.Index, cfg: inj.Config
+) -> None:
+    # busy from interval 60 to 100 of every UTC day, too quiet to overload outside it
+    def usual(at: datetime) -> float:
+        return 0.6 if 60 <= (at.hour * 60 + at.minute) // 10 < 100 else 0.05
+
+    loads = replace(FLAT, cells=cell_loads(usual))
+    jams = [f for f in inj.schedule(VAL, index, cfg, loads=loads) if f.fault_type == "congestion"]
+    assert jams
+    for f in jams:
+        demand = [f.traffic_factor * usual(f.onset + k * inj.INTERVAL) for k in range(f.duration)]
+        assert 1.1 <= max(demand) <= 1.8 and sum(d >= 1 for d in demand) >= 3
+        assert f.traffic_factor <= 3
 
 
 # --- outputs ---------------------------------------------------------------------------------
@@ -581,9 +748,14 @@ def test_a_change_below_min_effect_is_neither_applied_nor_recorded(cfg: inj.Conf
     assert "SITE-3" in _effect({"LNK-6"}, cfg, flat_loads(**{"LNK-7": 30 / 0.85})).congested_sites
 
 
-def test_made_from_hashes_the_links_and_the_transport_calibration(tmp_path: Path) -> None:
+def test_made_from_hashes_the_links_and_both_calibrations(tmp_path: Path) -> None:
     (tmp_path / "topology_links.csv").write_text("link_id,role,end_a,end_b\n")
     (tmp_path / "transport_calibration.json").write_text("{}\n")
+    (tmp_path / "kpi_calibration.json").write_text("[]\n")
     got = inj.made_from(tmp_path)
-    assert set(got) == {"topology_links_sha256", "transport_calibration_sha256"}
-    assert got["topology_links_sha256"] != got["transport_calibration_sha256"]
+    assert set(got) == {
+        "topology_links_sha256",
+        "transport_calibration_sha256",
+        "kpi_calibration_sha256",
+    }
+    assert len(set(got.values())) == 3

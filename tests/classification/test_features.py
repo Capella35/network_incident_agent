@@ -11,7 +11,7 @@ import pytest
 from classification import columns as col
 from classification import features
 from common.changes import ChangeEvent
-from common.power import PowerEvent
+from common.power import PowerEvent, PowerKind
 from common.reports import ATTACH_MARGIN, FieldReport
 from common.telemetry import INTERVAL
 from correlation.rank import Inputs, evidence_lookback
@@ -253,6 +253,14 @@ def test_gasp_seen_needs_a_gasp_as_a_site_of_the_incident_lost_service() -> None
         with_power = Inputs(INDEX, evidence(overrides), (), SETTINGS, power)
         c = correlated(storm, overrides)
         assert features.incident_features(c, with_power, [])[col.GASP_SEEN] == seen
+
+
+def test_a_battery_alarm_is_no_gasp_seen() -> None:
+    storm, overrides, _, _ = CASES["site_power"]  # SITE-1 loses service at t(0) and is the root
+    alarm_sent = (PowerEvent("PWR-1", "SITE-1", t(0), PowerKind.ON_BATTERY),)
+    with_power = Inputs(INDEX, evidence(overrides), (), SETTINGS, alarm_sent)
+    row = features.incident_features(correlated(storm, overrides), with_power, [])
+    assert row[col.GASP_SEEN] == 0.0
 
 
 def test_a_site_that_only_degraded_has_no_gasp_seen() -> None:

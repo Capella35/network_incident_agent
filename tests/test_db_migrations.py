@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from common.domain import load_domain
+from common.power import PowerKind
 from tests.factories import DB_DIR
 
 MIGRATIONS = sorted(p for p in DB_DIR.glob("0*.sql") if p.name != "001_init.sql")
@@ -104,3 +105,9 @@ def test_audit_action_check_lists_exactly_the_lifecycle_actions() -> None:
 
 def test_new_incidents_start_in_the_initial_status() -> None:
     assert f"status text NOT NULL DEFAULT '{load_domain().lifecycle.initial}'" in _GATE
+
+
+def test_the_power_event_kinds_are_the_code_s() -> None:
+    sql = (DB_DIR / "019_power_event_kind.sql").read_text(encoding="utf-8")
+    (allowed,) = re.findall(r"kind IN \(([^)]*)\)", sql)
+    assert {k.strip(" '") for k in allowed.split(",")} == set(PowerKind)

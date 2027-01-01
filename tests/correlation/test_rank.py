@@ -4,11 +4,13 @@ Evidence: `conftest.evidence`."""
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from common.changes import ChangeEvent
 from common.domain.signatures import Predicate, load_signatures
-from common.power import PowerEvent
+from common.power import PowerEvent, PowerKind
 from correlation import rank as rank_module
 from correlation.group import group
 from correlation.rank import PREDICATES, Candidate, Inputs, rank, violations
@@ -23,6 +25,7 @@ from tests.correlation.conftest import (
     correlate,
     each,
     evidence,
+    mesh_inputs,
     ranked,
     ranked_on_mesh,
     t,
@@ -188,6 +191,28 @@ def test_a_silent_site_ranks_after_the_links_it_ties_with() -> None:
             ("SITE-1",),
             ("AGG-1",),
         ]
+
+
+@pytest.mark.parametrize(
+    ("at", "lookback", "root"),
+    [
+        (0, 24, "SITE-1"),
+        (-24, 24, "SITE-1"),  # the mains was lost hours before the site went down
+        (-25, 24, "LNK-1"),  # too long ago: another event
+        (1, 24, "LNK-1"),  # after it went down
+        (-24, 0, "LNK-1"),  # not read at all: the baseline of `make many-schedules`
+    ],
+)
+def test_a_battery_alarm_before_the_outage_says_the_power_failed(
+    at: int, lookback: int, root: str
+) -> None:
+    cells = ["CELL-1-1", "CELL-1-2"]
+    power = (PowerEvent("PWR-1", "SITE-1", t(at), PowerKind.ON_BATTERY),)
+    settings = SETTINGS.model_copy(update={"battery_lookback": lookback})
+    inputs = replace(mesh_inputs(each(cells, (0, 1), traffic_ratio=0.0), power), settings=settings)
+    found = alarms(cells, (0, 1))
+    (incident,) = group(found, MESH, settings=settings, until=t(100))
+    assert rank(incident, found, inputs).root.node_id == root
 
 
 def test_with_no_power_loss_fault_no_site_is_silent(monkeypatch: pytest.MonkeyPatch) -> None:

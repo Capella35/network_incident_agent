@@ -11,7 +11,7 @@ import pytest
 
 from common.changes import ChangeEvent
 from common.db import Role
-from common.power import PowerEvent
+from common.power import PowerEvent, PowerKind
 from common.reports import FieldReport
 from producer import injector as inj
 from producer import reports
@@ -62,14 +62,17 @@ def test_power_events_upsert_per_run_and_readonly_can_read_them(
 ) -> None:
     run = unique("it-power")
     t = datetime(2013, 12, 2, 9, 0, tzinfo=UTC)
-    events = [PowerEvent("PWR-1", "SITE-1", t), PowerEvent("PWR-2", "SITE-2", t)]
+    events = [
+        PowerEvent("PWR-1", "SITE-1", t),
+        PowerEvent("PWR-2", "SITE-2", t, PowerKind.ON_BATTERY),
+    ]
     with writer_conn.transaction(force_rollback=True):
         inj.write_power_events(writer_conn, run, events)
         inj.write_power_events(writer_conn, run, events)  # re-run: upsert, no duplicates
         rows = writer_conn.execute(
-            "SELECT event_id, site_id FROM power_events WHERE replay_run_id = %s ORDER BY 1",
+            "SELECT event_id, site_id, kind FROM power_events WHERE replay_run_id = %s ORDER BY 1",
             (run,),
         ).fetchall()
-    assert rows == [("PWR-1", "SITE-1"), ("PWR-2", "SITE-2")]
+    assert rows == [("PWR-1", "SITE-1", "dying_gasp"), ("PWR-2", "SITE-2", "on_battery")]
     with settings_for(Role.READONLY).connect() as conn:  # the correlator and agent read them
         conn.execute("SELECT count(*) FROM power_events")

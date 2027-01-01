@@ -16,7 +16,7 @@ from classification import columns as col
 from common import splits
 from common.domain import load_domain
 from common.reports import FieldReport
-from evaluation import correlation_report, ground_truth, labels
+from evaluation import correlation_report, ground_truth, labels, metrics
 from evaluation.ground_truth import Fault
 from producer.injector import Impact
 from streaming import offline
@@ -30,8 +30,8 @@ OUTAGE = fault("FE", "cell_outage", ("CELL-1-2",), 41, 44)
 FAULTS = (SITE_POWER, BACKHAUL, OUTAGE)
 
 
-def label(cells: tuple[str, ...], span: tuple[int, int]) -> str:
-    return labels.label_of(labels.graded_of(correlated("I", cells, 1, span, ()).incident, FAULTS))
+def label(cells: tuple[str, ...], span: tuple[int, int]) -> str | None:
+    return labels.label_of(metrics.grade(correlated("I", cells, 1, span, ()).incident, FAULTS))
 
 
 def test_an_incident_is_labeled_with_its_matched_faults_type() -> None:
@@ -206,3 +206,33 @@ def test_twins_are_the_other_types_rooted_at_a_failure_with_the_same_footprint()
     assert labels.twins_of(fault("config_push", "SITE-1", "Site"), MESH) == []  # not a loss
     assert labels.twins_of(fault("cell_outage", "CELL-1-1", "Cell"), MESH) == []
     assert labels.twins_of(None, MESH) == []  # a false incident
+
+
+def test_an_unclear_incident_is_in_no_rate_and_the_earlier_rule_can_be_scored_too() -> None:
+    truth = pl.DataFrame(
+        {
+            col.KEY: ["a", "b"],
+            labels.LABEL: ["site_power", None],
+            labels.TWINS: [["link_cut"], []],
+            labels.BY_CELLS: ["link_cut", "cell_outage"],
+        }
+    )
+    said = _predicted(["a", "b"], ["site_power", "site_power"])
+    found = labels.mislabels(truth, said)
+    assert (found.overall, found.unclear) == (labels.Rate(0, 1), 1)
+    before = labels.mislabels(truth, said, truth=labels.BY_CELLS)
+    assert (before.overall, before.unclear) == (labels.Rate(2, 2), 0)
+
+
+def test_unclear_incidents_are_left_out_of_the_labeled_frame_and_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_pipeline(monkeypatch)
+    schedule = labels.ground_truth.read(Path("data"), splits.Split.VALIDATION)
+    (power,) = schedule.faults  # the same cells and times, another type: no telling them apart
+    twice = replace(schedule, faults=(power, replace(power, fault_id="F2", fault_type="backhaul")))
+    monkeypatch.setattr(labels.ground_truth, "read", lambda *_a: twice)
+    out = labels.labeled(Path("data"), splits.Split.VALIDATION)
+    assert out.frame[labels.LABEL].to_list() == [load_domain().no_fault()]
+    assert out.unclear == 1
+    assert "1 incidents, and 1 unclear" in labels.summary(out)

@@ -24,7 +24,8 @@ VALIDATION, TEST = aq.splits.Split.VALIDATION, aq.splits.Split.TEST
 def stored(iid: str, start: int, end: int, cells: tuple[str, ...], **kw: object) -> Stored:
     base = {"report": None, "supported": dict.fromkeys(FAULTS_, False), "changes_before": (),
             "changes_after": ()}  # fmt: skip
-    return Stored("r", iid, t(start), t(end), cells, **(base | kw))  # type: ignore[arg-type]
+    seen = tuple((c, t(i)) for i in range(start, end + 1) for c in cells)
+    return Stored("r", iid, t(start), t(end), cells, seen, **(base | kw))  # type: ignore[arg-type]
 
 
 OUTAGE = stored("INC-a", 10, 12, ("CELL-1-1",), report="cell down",

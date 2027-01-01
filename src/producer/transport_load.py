@@ -52,12 +52,29 @@ SiteLoads = Mapping[str, float]  # site -> load in one interval
 @dataclass(frozen=True)
 class Loads:
     """What congestion is computed from: each site's load per interval (real traffic) for the
-    days a schedule covers, and each element's MODELED capacity."""
+    days a schedule covers, and each element's MODELED capacity; and per cell, its no-fault load
+    per interval as a share of its own MODELED capacity."""
 
     by_interval: Mapping[datetime, SiteLoads]
     capacity: Mapping[str, float]
     onset: float  # utilisation above which an element slows its traffic
     max_utilisation: float
+    cells: pl.DataFrame  # `interval_start`, then one column per cell
+
+
+def _cell_utilisation(
+    frame: pl.DataFrame, index: topology.Index, load_kpi: str, capacity: Mapping[str, float]
+) -> pl.DataFrame:
+    """`Loads.cells` from processed traffic (0 in a data gap, which carries no traffic). A table,
+    not a mapping per interval: labeling the training weeks has little memory to spare (R1)."""
+    cell = pl.col("square_id").replace_strict(index.cells_by_square(), return_dtype=pl.String)
+    return (
+        telemetry.add_real_kpis(frame)
+        .select("interval_start", cell.alias("cell_id"), load_kpi)
+        .with_columns(kpi_model.load_ratio(load_kpi, capacity).alias("load"))
+        .pivot(on="cell_id", index="interval_start", values="load")
+        .sort("interval_start")
+    )
 
 
 def site_loads(frame: pl.DataFrame, index: topology.Index, load_kpi: str) -> pl.DataFrame:
@@ -196,8 +213,8 @@ def load(
     final_eval: bool = False,
 ) -> Loads:
     """The `Loads` for a split's whole schedule: its processed days' traffic and the
-    calibrated capacities (ValueError if calibrated on other links than the topology's). The
-    test split only for the final evaluation (Rule 7)."""
+    calibrated capacities, transport and cell (ValueError if calibrated on other links than the
+    topology's). The test split only for the final evaluation (Rule 7)."""
     if split is splits.Split.TEST and not final_eval:
         raise ValueError("test-week traffic is read once, for the final numbers")
     path = data_dir / "processed" / CALIBRATION_FILE
@@ -219,6 +236,9 @@ def load(
         capacity=calib["capacity"],
         onset=onset,
         max_utilisation=params.latency_ms.max_utilisation,
+        cells=_cell_utilisation(
+            frame, index, params.load_kpi, kpi_model.load_calibration(data_dir)["capacity"]
+        ),
     )
 
 

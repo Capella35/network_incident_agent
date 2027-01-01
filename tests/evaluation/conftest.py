@@ -123,15 +123,23 @@ def _candidate(failed: str) -> Candidate:
 
 
 def correlated(
-    name: str, cells: tuple[str, ...], alarms: int, span: tuple[int, int], ranked: tuple[str, ...]
+    name: str,
+    cells: tuple[str, ...],
+    alarms: int,
+    span: tuple[int, int],
+    ranked: tuple[str, ...],
+    *,
+    alarm_at: tuple[tuple[str, datetime], ...] = (),
 ) -> Correlated:
     """An incident with `alarms` alarms on `cells` over `span`, its candidates `ranked` (only
-    what `measure` reads is meaningful; a compound pair as `LNK-1+LNK-2`)."""
+    what `measure` reads is meaningful; a compound pair as `LNK-1+LNK-2`). It is graded by
+    `alarm_at`: unless given, every cell at every interval of `span`."""
     incident = Incident(
         incident_id=f"INC-{name}",
         replay_run_id=RUN,
         aggregation_nodes=("AGG-1",),
         alarm_ids=tuple(f"{name}-{i}" for i in range(alarms)),
+        alarm_at=alarm_at or tuple((c, t(i)) for i in range(span[0], span[1] + 1) for c in cells),
         affected_cells=cells,
         opened_at=t(span[0]),
         updated_at=t(span[1]),

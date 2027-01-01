@@ -1,4 +1,4 @@
-"""Two versions of the correlator and classifier on many fault schedules (milestones 13 and 14).
+"""Two versions of the correlator and classifier on many fault schedules (milestones 13 to 15).
 
     python -m evaluation.many_schedules [--judgment [--rerun REASON]] [--workers N]
         [--data-dir data]
@@ -6,19 +6,21 @@
 
 One schedule holds too few cases to judge a ranking (DECISIONS.md 2026-12-30), so each seed of a
 set gives the validation weeks its own SYNTHETIC schedule, in memory (`injector.validation_seed`),
-and two **arms** see the same alarms of `DETECTOR`: the **baseline** (Milestone 13's correlator and
-`BASELINE_CLASSIFIER`) and the **candidate** (the current settings and `classifier@champion`). The
-bar, guards and keep rule are Milestone 14's, fixed before any code (specs/00-overview.md; method:
-specs/09-evals.md):
+and two **arms** see the same alarms of `DETECTOR`: the **baseline** (Milestone 14's correlator and
+`BASELINE_CLASSIFIER`, blind to battery alarms) and the **candidate** (the current settings and
+`classifier@champion`). The bar, guards and keep rule are Milestone 15's, fixed before any code
+(specs/00-overview.md; method: specs/09-evals.md):
 - **per fault, not per incident**, over the impact faults an incident matches **before** any
   splitting: **shared** if one of those incidents matches another impact fault too, else
   **single**. Neither arm can choose its own denominator;
 - a fault is **right** if its **main incident**, the one holding most of its cells (then the
   one opened first), ranks its root #1; a fault no incident matches is wrong;
 - wrong labels are per incident, each arm over its own (`labels.mislabels`). Beside them, per
-  fault: whether any incident graded against it has another label;
+  fault: whether any incident graded against it has another label. The same rates under the label
+  rule before milestone 15 (`metrics.graded_by_cells`) are reported beside them;
 - 95% intervals from a paired bootstrap over schedules.
-Beside it the report prints Milestone 11's bars pooled over the schedules (`pooled_bars`).
+Beside it the report prints Milestone 11's bars pooled over the schedules (`pooled_bars`) and
+whether the injected overloads are real (`overload_check`).
 
 `DEVELOPMENT` seeds are for building and tuning. `JUDGMENT` seeds are read once: only with
 `--judgment`, from a clean commit, with arms that differ (exit 2 = refused); a failed run counts,
@@ -37,12 +39,13 @@ import tempfile
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import astuple, dataclass, replace
+from dataclasses import asdict, astuple, dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
 import mlflow
 import numpy as np
+import polars as pl
 from mlflow import MlflowClient
 
 from classification import columns
@@ -62,6 +65,7 @@ from evaluation import (
     labels,
     mesh_bars,
     metrics,
+    overload_check,
     pooled_bars,
     report,
 )
@@ -69,19 +73,19 @@ from evaluation.ground_truth import Fault
 from evaluation.m11_bars import MAX_MISLABELS
 from evaluation.mesh_bars import IMPACTS, MAX_FALSE_PER_DAY, SEVERAL, Bar, bar_table
 from models import cli, detectors, tracking
-from producer import data_prep, injector
+from producer import data_prep, injector, replay
 
 log = logging.getLogger("evaluation.many_schedules")
 
 EXPERIMENT = "many-schedules"
 DEVELOPMENT = range(900001, 900161)
-JUDGMENT = range(920001, 920161)
-JUDGMENT_ROLE = "judgment-m14"  # its runs' tag: Milestone 13's judgment ("judgment") is not one
+JUDGMENT = range(930001, 930161)
+JUDGMENT_ROLE = "judgment-m15"  # its runs' tag: earlier milestones' judgments are not one
 DETECTOR = "2"  # both arms'
 BASELINE_CLASSIFIER = "7"
 WORKERS = 4  # processes, each with its own model and days of telemetry (R1)
 
-MIN_FALL = 0.01  # the judged wrong-label rate's, at the interval's cautious end, to keep the fix
+MIN_FALL = 0.05  # the judged wrong-label rate's, at the interval's cautious end, to keep the fix
 MAX_WORSE = 0.01  # each guard on a rate
 _WORSE = f"{MAX_WORSE * 100:.0f} point"
 _DRAWS = 10_000
@@ -122,6 +126,7 @@ class ArmResult:
     incidents: Sequence[Correlated]
     category: Mapping[str, str]  # incident ID -> predicted fault category
     mislabels: labels.Mislabels
+    by_cells: labels.Mislabels  # under the label rule before milestone 15
 
 
 @dataclass(frozen=True)
@@ -135,6 +140,7 @@ class Graded:
     single: dict[str, Pair]
     false_incidents: tuple[int, int]
     mislabels: tuple[labels.Mislabels, labels.Mislabels]
+    by_cells: tuple[labels.Mislabels, labels.Mislabels]
 
 
 def grade(
@@ -172,6 +178,7 @@ def grade(
         dict(single),
         (false[0], false[1]),
         (arms[0].mislabels, arms[1].mislabels),
+        (arms[0].by_cells, arms[1].by_cells),
     )
 
 
@@ -220,7 +227,7 @@ def _tally(
             any(
                 category[c.incident.incident_id] != fault.fault_type
                 for c in incidents
-                if labels.graded_of(c.incident, faults) == fault
+                if metrics.grade(c.incident, faults).fault == fault
             )
         ),
     )
@@ -283,18 +290,14 @@ class Result:
     any_mislabel: Estimate  # faults of the `judged` type with any wrongly labeled incident
     shared: dict[str, Pair]  # by fault type, over all schedules
     single: dict[str, Pair]
+    # Pooled counts per arm, under the label rule and under the one before milestone 15.
+    pooled: tuple[labels.Mislabels, labels.Mislabels]
+    pooled_by_cells: tuple[labels.Mislabels, labels.Mislabels]
 
 
 def judged() -> str:
-    """The fault type whose labels Milestone 14 is about: sites cut off by a failed node (the
-    other type with that signature is rooted at a link)."""
-    domain, link = load_domain(), load_domain().transport_type().name
-    (fault,) = (
-        s.fault
-        for s in load_signatures().values()
-        if s.predicate is Predicate.SITES_UNREACHABLE
-        and link not in domain.fault(s.fault).root_levels
-    )
+    """The fault type whose labels Milestone 15 is about: a site that loses its power."""
+    (fault,) = (f.name for f in load_domain().faults.values() if f.power_loss)
     return fault
 
 
@@ -343,7 +346,16 @@ def summarize(graded: Sequence[Graded]) -> Result:
         ),
         shared=_by_type([g.shared for g in graded]),
         single=_by_type([g.single for g in graded]),
+        pooled=_per_arm([g.mislabels for g in graded]),
+        pooled_by_cells=_per_arm([g.by_cells for g in graded]),
     )
+
+
+def _per_arm(
+    each: Sequence[tuple[labels.Mislabels, labels.Mislabels]],
+) -> tuple[labels.Mislabels, labels.Mislabels]:
+    pool = pooled_bars.pooled_mislabels
+    return pool([b for b, _ in each]), pool([c for _, c in each])
 
 
 def _by_type(rows: Sequence[Mapping[str, Pair]]) -> dict[str, Pair]:
@@ -355,7 +367,7 @@ def _by_type(rows: Sequence[Mapping[str, Pair]]) -> dict[str, Pair]:
 
 
 def guards(r: Result) -> list[Bar]:
-    """Milestone 14's guards: the whole interval inside the limit."""
+    """Milestone 15's guards: the whole interval inside the limit."""
 
     def falls(name: str, e: Estimate) -> Bar:
         return Bar(name, f"falls <= {_WORSE}", _change(e), e.change_ci[0] >= -MAX_WORSE)
@@ -437,18 +449,21 @@ class _Loaded:
     job: Job
     detector: tracking.Champion
     classifiers: dict[str, Classifier]
+    normal: pl.DataFrame  # the days' load ratio without faults (`overload_check`)
+
+
+def _models(job: Job) -> tuple[tracking.Champion, dict[str, Classifier]]:
+    client = MlflowClient()
+    return tracking.load_version(client, DETECTOR, cache=job.cache), {
+        v: load_labeler(client, v, cache=job.cache).classifier
+        for v in {job.baseline.classifier, job.candidate.classifier}
+    }
 
 
 def _load(job: Job) -> _Loaded:
-    client = MlflowClient()
-    return _Loaded(
-        job,
-        tracking.load_version(client, DETECTOR, cache=job.cache),
-        {
-            v: load_labeler(client, v, cache=job.cache).classifier
-            for v in {job.baseline.classifier, job.candidate.classifier}
-        },
-    )
+    days = list(data_prep.require_processed_days(job.data_dir, splits.Split.VALIDATION))
+    normal = replay.telemetry_for(job.data_dir, days).rows
+    return _Loaded(job, *_models(job), normal.select("cell_id", "interval_start", "load_ratio"))
 
 
 _worker: _Loaded  # set once per worker process, by `_start`
@@ -463,6 +478,7 @@ def _start(job: Job) -> None:
 class SeedScore:
     graded: Graded
     earlier: pooled_bars.ScheduleBars  # Milestone 11's bars
+    overload: overload_check.OverloadCheck
     fingerprint: str  # the schedule's
 
 
@@ -499,12 +515,15 @@ def score(loaded: _Loaded, seed: int) -> SeedScore:
         category = predicted.select(columns.KEY, columns.CATEGORY).iter_rows()
         mesh = mesh_bars.measure(outcomes, incidents, truth.faults, days=days, index=index)
         wrong = labels.mislabels(rows, predicted)
-        return ArmResult(incidents, dict(category), wrong), pooled_bars.ArmBars(mesh, wrong)
+        by_cells = labels.mislabels(rows, predicted, truth=labels.BY_CELLS)
+        result = ArmResult(incidents, dict(category), wrong, by_cells)
+        return result, pooled_bars.ArmBars(mesh, wrong)
 
     (base, base_bars), (cand, cand_bars) = run_arm(job.baseline), run_arm(job.candidate)
     return SeedScore(
         grade(seed, len(days), truth.faults, unsplit=unsplit, arms=(base, cand)),
         pooled_bars.ScheduleBars(seed, outcomes, tuple(truth.faults), base_bars, cand_bars),
+        overload_check.check(context.inputs.evidence, loaded.normal, truth.faults),
         truth.fingerprint,
     )
 
@@ -517,7 +536,7 @@ class Scored:
 
 def score_all(job: Job, seeds: Sequence[int], workers: int) -> Scored:
     """Every seed's schedule, in seed order, over `workers` processes."""
-    _load(job)  # downloads each model once, before the workers share the copies
+    _models(job)  # downloads each model once, before the workers share the copies
     # Read by polars when a worker imports it: the workers share the cores.
     os.environ["POLARS_MAX_THREADS"] = str(max(1, (os.cpu_count() or 1) // workers))
     done, peaks = [], []
@@ -549,12 +568,10 @@ def require_judgment_allowed(job: Job, *, code: str, earlier: int, rerun: str | 
         raise cli.RefusedError("both arms are the same: there is nothing to judge")
 
 
-def render(
-    r: Result, provenance: Mapping[str, str], earlier: Sequence[pooled_bars.ScheduleBars]
-) -> str:
+def render(r: Result, provenance: Mapping[str, str], seeds: Sequence[SeedScore]) -> str:
     return "\n".join(
         [
-            "# Backhaul labels on many schedules (Milestone 14)",
+            f"# {judged()} labels on many schedules (Milestone 15)",
             "",
             *(f"- {k}: {v}" for k, v in provenance.items()),
             "",
@@ -565,16 +582,22 @@ def render(
             *bar_table(bars(r)),
             "",
             f"Keep rule (every guard holds, the {judged()} rate falls >= {MIN_FALL * 100:.0f} "
-            f"point at the interval's cautious end): **{'met' if keep(r) else 'not met'}**.",
+            f"points at the interval's cautious end): **{'met' if keep(r) else 'not met'}**.",
             "",
             f"Reported, no bar: {judged()} faults with any wrongly labeled incident "
             f"{_change(r.any_mislabel)}; shared faults labeled right {_change(r.shared_labeled)}.",
             *_type_table("Shared faults", r.shared),
             *_type_table("Single faults", r.single),
-            *pooled_bars.render(earlier),
+            *_rule_table(r),
+            *pooled_bars.render([s.earlier for s in seeds]),
+            *overload_check.render(_overload(seeds)),
             "",
         ]
     )
+
+
+def _overload(seeds: Sequence[SeedScore]) -> overload_check.OverloadCheck:
+    return sum((s.overload for s in seeds), overload_check.OverloadCheck())
 
 
 def _type_table(title: str, by_type: Mapping[str, Pair]) -> list[str]:
@@ -596,6 +619,30 @@ def _type_table(title: str, by_type: Mapping[str, Pair]) -> list[str]:
     ]
 
 
+def _rule_table(r: Result) -> list[str]:
+    """Wrong labels under both label rules, per arm."""
+    (base, cand), (old_base, old_cand) = r.pooled, r.pooled_by_cells
+    arms = (old_base, base, old_cand, cand)
+    return [
+        "",
+        "## Wrong labels under both label rules",
+        "",
+        "Earlier rule: the matched fault sharing the most cells, then the lower ID. Current rule: "
+        "the fault most of the incident's alarms fall on, then the nearest onset; unclear "
+        "incidents are in no rate.",
+        "",
+        "| True category | Baseline, earlier rule | Baseline | Candidate, earlier rule "
+        "| Candidate |",
+        "|---|---:|---:|---:|---:|",
+        *(
+            f"| {t} | " + " | ".join(m.by_category[t].text() for m in arms) + " |"
+            for t in load_domain().faults
+        ),
+        "| **overall** | " + " | ".join(m.overall.text() for m in arms) + " |",
+        "| Unclear | " + " | ".join(str(m.unclear) for m in arms) + " |",
+    ]
+
+
 def mlflow_metrics(r: Result) -> dict[str, float]:
     named = {
         "shared.root_first": r.shared_root,
@@ -607,7 +654,11 @@ def mlflow_metrics(r: Result) -> dict[str, float]:
         "any_mislabel": r.any_mislabel,
         **{f"mislabels.{t}": e for t, e in r.mislabels.items()},
     }
-    out = {"keep": float(keep(r))}
+    out = {
+        "keep": float(keep(r)),
+        "unclear.baseline": float(r.pooled[0].unclear),
+        "unclear.candidate": float(r.pooled[1].unclear),
+    }
     for name, e in named.items():
         out |= {
             f"{name}.baseline": e.baseline,
@@ -632,7 +683,7 @@ def run(
             data_dir,
             Path(cache),
             baseline=Arm(
-                load_settings().model_copy(update={"keep_overload": False}), BASELINE_CLASSIFIER
+                load_settings().model_copy(update={"battery_lookback": 0}), BASELINE_CLASSIFIER
             ),
             candidate=Arm(load_settings(), str(champion.version)),
         )
@@ -661,9 +712,14 @@ def run(
                     "Code": code,
                     **({"Rerun": rerun} if rerun else {}),
                 },
-                [s.earlier for s in scored.seeds],
+                scored.seeds,
             )
-            mlflow.log_metrics({**mlflow_metrics(result), "peak_rss_mib": scored.peak_rss_mib})
+            overload = {
+                f"overload.{k}": float(v) for k, v in asdict(_overload(scored.seeds)).items()
+            }
+            mlflow.log_metrics(
+                {**mlflow_metrics(result), **overload, "peak_rss_mib": scored.peak_rss_mib}
+            )
             mlflow.log_dict(
                 {str(s.graded.seed): s.fingerprint for s in scored.seeds}, "schedules.json"
             )

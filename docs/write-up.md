@@ -171,6 +171,16 @@ The bars were fixed before the build. The test weeks (2013-12-16 → 2014-01-01,
 - **Fewer side-effect incidents,** and every limit held. The rule is kept, but the 10% bar is still missed: about one backhaul incident in eight has the wrong label, so check it before routing.
 - **The cost:** real congestion beside a failed node or link no longer opens an incident of its own.
 
+### Power loss or cut cable? (Milestone 15; development schedules only)
+
+**Why.** A site without power and a site whose only cable is cut look the same in the traffic, but need different teams.
+
+**What changed.** Most sites now send a simulated "running on battery" alarm before they go dark. The correlator uses it to order causes that fit equally well, and the console tells the operator to check for a power loss. The grading of overlapping faults became fairer, and simulated congestion now really exceeds capacity.
+
+**Result: small gain, goal missed.** Site-power incidents with a wrong label fell from 26.8% to 25.2%; the goal is 10%. Letting the classifier read the alarm cut it to 15-16%, but more cable cuts were then sent to the power team, over the limit set in advance, so that was not built in. The plan's rule was to drop the alarm altogether; the project owner kept the ordering and the console note because no limit was broken.
+
+**Reading it for an operator:** treat "site power" and "link cut" as one question when the console shows both, and check the battery note. These numbers come from the schedules used for building, not from unseen ones.
+
 ## 6. Limits
 
 - **Circularity:** the project injects the faults it detects. Time splits, a separate test seed, new fault locations and unseen report templates limit this, but real faults will be messier.

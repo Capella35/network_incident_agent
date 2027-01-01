@@ -8,9 +8,11 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
+import polars as pl
 import pytest
 
-from producer import integrity, topology, transport_load
+from common import splits
+from producer import integrity, milan, topology, transport_load
 from tests.factories import MESH_LINKS
 
 # 2013-11-05 is a Milan local day starting 2013-11-04 23:00 UTC (CET, UTC+1).
@@ -83,8 +85,19 @@ def index() -> topology.Index:
     return small_index()
 
 
+def cell_loads(usual: Callable[[datetime], float]) -> pl.DataFrame:
+    """`Loads.cells` for `small_index`: every cell at `usual(interval)` of its capacity, over the
+    days of all splits."""
+    slots = [t for s in splits.Split for d in splits.days(s) for t in milan.day_intervals(d)]
+    load = [usual(t) for t in slots]
+    cells = {f"CELL-{s}-{k}": load for s in (1, 2, 3) for k in (1, 2, 3)}
+    times = pl.Series(slots, dtype=pl.Datetime("ms", "UTC"))
+    return pl.DataFrame({"interval_start": times, **cells})
+
+
 def flat_loads(capacity: float = 1e9, **tight: float) -> transport_load.Loads:
-    """`small_index`'s three sites at load 10 in every interval; every element at `capacity`
+    """`small_index`'s three sites at load 10 and its cells at half their capacity in every
+    interval; every element at `capacity`
     except the ones named in `tight` (e.g. `**{"LNK-7": 12.5}`)."""
     elements = [k.link_id for k in MESH_LINKS] + ["AGG-1", "AGG-2"]
     return transport_load.Loads(
@@ -92,4 +105,5 @@ def flat_loads(capacity: float = 1e9, **tight: float) -> transport_load.Loads:
         capacity={e: tight.get(e, capacity) for e in elements},
         onset=0.8,
         max_utilisation=0.98,
+        cells=cell_loads(lambda _at: 0.5),
     )

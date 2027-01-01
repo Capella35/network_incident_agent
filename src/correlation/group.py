@@ -47,6 +47,7 @@ class Incident:
     replay_run_id: str
     aggregation_nodes: tuple[str, ...]  # sorted: those of its cells' sites
     alarm_ids: tuple[str, ...]  # in (interval, alarm ID) order
+    alarm_at: tuple[tuple[str, datetime], ...]  # each alarm's cell and interval, as `alarm_ids`
     affected_cells: tuple[str, ...]  # sorted, each once
     opened_at: datetime  # the first alarm's interval
     updated_at: datetime  # the last alarm's interval
@@ -143,6 +144,7 @@ def _incident(chain: _Chain, index: Index, version: str, *, settled: bool) -> In
         replay_run_id=chain.run,
         aggregation_nodes=tuple(sorted({index.aggregation_node(a.site_id) for a in alarms})),
         alarm_ids=tuple(a.alarm_id for a in alarms),
+        alarm_at=tuple((a.cell_id, a.interval_start) for a in alarms),
         affected_cells=tuple(sorted({a.cell_id for a in alarms})),
         opened_at=alarms[0].interval_start,
         updated_at=alarms[-1].interval_start,

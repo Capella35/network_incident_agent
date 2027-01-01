@@ -34,6 +34,7 @@ def test_bad_settings_are_refused(overrides: dict[str, Any], message: str) -> No
                 "weights": WEIGHTS,
                 "split": True,
                 "keep_overload": True,
+                "battery_lookback": 24,
                 **overrides,
             }
         )

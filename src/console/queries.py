@@ -7,6 +7,7 @@ are SYNTHETIC, and the MODELED KPIs (load, latency, drops) are modeled from load
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -14,8 +15,11 @@ import polars as pl
 
 from agent.service import EVAL_OPERATOR
 from common.db import dict_rows
+from common.power import PowerEvent, PowerKind
+from common.telemetry import INTERVAL
 from correlation import evidence
-from correlation.rank import evidence_lookback
+from correlation.config import load_settings
+from correlation.rank import evidence_lookback, power_sent
 from streaming import features
 
 # Shown after an incident's last alarm, so the chart shows whether the cells recovered.
@@ -76,17 +80,41 @@ def audit(conn: Any, incident_id: str) -> list[dict[str, Any]]:
 
 
 _POWER = (
-    "SELECT event_id, site_id, sent_at, description FROM power_events "
+    "SELECT event_id, site_id, sent_at, kind, description FROM power_events "
     "WHERE replay_run_id = %s AND sent_at BETWEEN %s AND %s AND site_id IN "
-    "(SELECT parent_id FROM topology_nodes WHERE node_id = ANY(%s)) ORDER BY sent_at, event_id"
+    "(SELECT parent_id FROM topology_nodes WHERE node_id = ANY(%s)) "
+    "ORDER BY sent_at, event_id"
 )
 
 
 def power_events(conn: Any, inc: dict[str, Any]) -> list[dict[str, Any]]:
-    """The SYNTHETIC dying gasps (milestone 11) of the incident's sites over the evidence
-    chart's range (`evidence_frame`), in time order."""
+    """The SYNTHETIC dying gasps and battery alarms of the incident's sites over the evidence
+    chart's range (`evidence_frame`) and the correlator's `battery_lookback` before it, in time
+    order."""
     start, end = _evidence_range(inc)
-    return dict_rows(conn, _POWER, (inc["replay_run_id"], start, end, inc["affected_cells"]))
+    start -= load_settings().battery_lookback * INTERVAL
+    asked = (inc["replay_run_id"], start, end, inc["affected_cells"])
+    return dict_rows(conn, _POWER, asked)
+
+
+def battery_only_sites(
+    rows: list[dict[str, Any]],
+    inc: dict[str, Any],
+    evidence_rows: pl.DataFrame,
+    site_of: Mapping[str, str],
+) -> list[str]:
+    """The sites that lost service in the incident's outage after a battery alarm and without a
+    dying gasp, by the ranking's own test (`rank.power_sent`): perhaps a power loss, which the
+    label does not say (milestone 15: false alarms before a link cut look the same). `rows`:
+    `power_events`; `evidence_rows`: `evidence_frame`."""
+    sent = power_sent(
+        evidence_rows.filter(pl.col("interval_start") <= inc["updated_at"]),
+        [PowerEvent(r["event_id"], r["site_id"], r["sent_at"], PowerKind(r["kind"])) for r in rows],
+        opened_at=inc["opened_at"],
+        site_of=site_of,
+        battery_lookback=load_settings().battery_lookback,
+    )
+    return sorted(site for site, kinds in sent.items() if kinds == {PowerKind.ON_BATTERY})
 
 
 def _evidence_range(inc: dict[str, Any]) -> tuple[datetime, datetime]:

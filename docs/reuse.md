@@ -61,9 +61,9 @@ Search before you write (`CLAUDE.md` → Code quality). Existing helpers, by mod
 - `producer.topology.Index.uplink_nodes` (M10: a site's transport segment, the correlator's grouping key); `Index.compound_pairs` (the link pairs one fault can cut); `Index.lost_cells` (M10: the cells a failure of nodes and links cuts off, its footprint; cached); `Index.failures` (what one fault can fail, with its level: nodes, links, pairs; ranking, twins, `split_failures`); `Index.normal_routes` (each site's route with nothing failed); `Index.aggregation_type`; `topology.roles` (the link roles in order); `topology.split_failures` (failures the grouping would split)
 - `evaluation.mesh_bars.measure` / `render` (M10: every bar with both denominators; impact and no-impact faults never merged); `bar_table` for any list of bars
 - `evaluation.m11_bars` (M11: KM delay per type from full effect, `delay_by_type`; mislabels judged alone at >= 10 incidents, the rest pooled with `wilson`)
-- `common.power.PowerEvent`, `producer.injector.power_events` / `write_power_events` (M11: SYNTHETIC dying gasps, operational data, on their own random stream)
+- `common.power.PowerEvent`, `producer.injector.dying_gasps` / `battery_alarms` / `write_power_events` (M11, M15: SYNTHETIC power messages of two `PowerKind`s, operational data, each on its own random stream)
 - `producer.injector.gasps_in_window` (power events of a day range plus each kept fault's own gasp, as `in_window` keeps its change) and `tune.latest_studies(role=...)` (latest finished run per candidate of a role: studies, or `models.members`' rule member fits)
-- `correlation.rank.outage_gasps` (M11: per site that lost service in an incident's outage, whether it gasped; one pass per incident) and `power_loss_floor`: the ranking's silent sites and the classifier's `gasp_seen`
+- `correlation.rank.outage_power` (M11, M15: per site that lost service in an incident's outage, which kinds of power message it sent for it; one pass per incident) and `power_loss_floor`: the ranking's silent sites and the classifier's `gasp_seen`
 - `producer.injector.holdout()` / `holdout_selected` and `evaluation.ground_truth.tuning_fingerprint` / `schedule_name` (M11, M12: the current hold-out validation schedule, entered only by `--holdout`; tuning programs never enter it)
 - `producer.injector.validation_seed(n)` and `evaluation.ground_truth.built` (M13: any other seed's validation schedule and its faults, in memory, no file)
 - `evaluation.many_schedules` (M13, M14: `grade` two arms' incidents per fault, grouped by the incidents before splitting; `estimate` paired bootstrap intervals over schedules, each arm over its own total) and `evaluation.final_eval.require_committed` (refuse a dirty commit); `evaluation.pooled_bars` adds Milestone 11's bars up over schedules
@@ -82,6 +82,7 @@ Search before you write (`CLAUDE.md` → Code quality). Existing helpers, by mod
 - `evaluation.classification_report.scored` / `require_current` / `classifier_champion`
 - `tests/evaluation/conftest.py` (`labeled_incidents`, `labeler_output`)
 - `agent.tools.signature_checks` / `known_nodes` / `parents`
-- `evaluation.metrics.matched_faults` / `graded_fault` (an incident's SYNTHETIC fault)
+- `evaluation.overload_check.check` (M15: do the injected congestion faults reach their cells' capacity, and does any cell carry more than it can) and `producer.injector.OverloadParams.met_by` (what an overload is)
+- `evaluation.metrics.matched_faults` (the SYNTHETIC faults an incident overlaps) / `grade` (the one its label and root are judged against, or unclear; M15)
 - `tests/agent/conftest.py` (`FakeDb`, `FakeWriter`, `ScriptedProvider`, `AGENT_ON`)
 - `tests/console/test_human_gate.py` (`grants`: the schema files' GRANTs; `writes_outside_actions`)

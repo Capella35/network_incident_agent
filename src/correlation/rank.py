@@ -23,8 +23,9 @@ Milestone 11: when a site whose cells lost service in the evidence window (below
 cut has its footprint, the site goes first only if it sent a SYNTHETIC dying gasp
 (`common.power`) as it lost service (at that interval or the one before); if it is silent, the
 links go before every node of that footprint (a site whose uplinks are cut stays powered and
-sends nothing). A site that only degraded (a config push) sends no gasp either way, so its
-silence says nothing.
+sends nothing). Milestone 15: a "running on battery" alarm at most `battery_lookback` intervals
+before it lost service counts as a gasp does. A site that only degraded (a config push) sends
+no gasp either way, so its silence says nothing.
 
 The consistency constraints (`specs/01-domain-model.md` §4) are checked on the top candidate;
 violations are recorded, never hidden. Severity and team are the classifier's (M4). Predicates
@@ -36,7 +37,7 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import cache
@@ -48,7 +49,7 @@ from common.alarms import AlarmMessage
 from common.changes import ChangeEvent
 from common.domain import load_domain
 from common.domain.signatures import Predicate, load_signatures
-from common.power import PowerEvent
+from common.power import PowerEvent, PowerKind
 from common.telemetry import INTERVAL
 from correlation.config import Settings
 from correlation.group import Incident
@@ -240,41 +241,62 @@ def _silent_sites(
     incident: Incident, scored: Sequence[tuple[tuple[str, ...], Candidate]], inputs: Inputs
 ) -> frozenset[str]:
     """The site candidates that lost service in the incident's evidence window and sent no
-    dying gasp for it (`outage_gasps`). A site that only degraded (a config push) sends none
+    power message for it (`outage_power`). A site that only degraded (a config push) sends none
     either way, so it is not silent."""
-    gasps = outage_gasps(incident, inputs)
+    sent = outage_power(incident, inputs)
     sites = {c.node_id for _, c in scored if c.level == inputs.index.site_type}
-    return frozenset(s for s in sites if gasps.get(s) is False)
+    return frozenset(s for s in sites if s in sent and not sent[s])
 
 
-def outage_gasps(incident: Incident, inputs: Inputs) -> dict[str, bool]:
-    """For each site of the incident's evidence window that lost service in the outage the
-    incident reports (`_lost_at`), whether it sent a SYNTHETIC dying gasp as it did: at that
-    interval or the one before (a gasp is sent as the power fails, so an earlier one reports
-    something else). A site that never lost service there (it only degraded, or is fine) is
-    absent (every site, if no fault type loses power)."""
+def outage_power(incident: Incident, inputs: Inputs) -> dict[str, frozenset[PowerKind]]:
+    """`power_sent` for the sites of the incident's evidence window."""
+    window = evidence_window(incident, inputs.index)
+    rows = inputs.evidence.filter(
+        pl.col("cell_id").is_in(window.cells),
+        pl.col("interval_start").is_between(window.start, window.end),
+    )
+    return power_sent(
+        rows,
+        inputs.power,
+        opened_at=incident.opened_at,
+        site_of=inputs.index.cell_sites(),
+        battery_lookback=inputs.settings.battery_lookback,
+    )
+
+
+def power_sent(
+    evidence: pl.DataFrame,
+    power: Iterable[PowerEvent],
+    *,
+    opened_at: datetime,
+    site_of: Mapping[str, str],
+    battery_lookback: int,
+) -> dict[str, frozenset[PowerKind]]:
+    """For each site of `evidence` (`evidence.frame` rows) that lost service in the outage an
+    incident opened at `opened_at` reports (`_lost_at`), which kinds of SYNTHETIC power message
+    it sent for it: a dying gasp at that interval or the one before (it is sent as the power
+    fails, so an earlier one reports something else); a battery alarm at most `battery_lookback`
+    intervals before (0: none counts). A site that never lost service there (it only degraded, or
+    is fine) is absent (every site, if no fault type loses power)."""
     if (floor := power_loss_floor()) is None:
         return {}
-    window = evidence_window(incident, inputs.index)
-    site_of = inputs.index.cell_sites()
     down: dict[str, set[datetime]] = {}
-    for cell, at in (
-        inputs.evidence.filter(
-            pl.col("cell_id").is_in(window.cells),
-            pl.col("interval_start").is_between(window.start, window.end),
-            pl.col("traffic_ratio") < floor,
-        )
-        .select("cell_id", "interval_start")
-        .iter_rows()
-    ):
+    lost_service = evidence.filter(pl.col("traffic_ratio") < floor)
+    for cell, at in lost_service.select("cell_id", "interval_start").iter_rows():
         down.setdefault(site_of[cell], set()).add(at)
-    gasps: dict[str, bool] = {}
+    before = {PowerKind.DYING_GASP: INTERVAL}
+    if battery_lookback:
+        before[PowerKind.ON_BATTERY] = battery_lookback * INTERVAL
+    power = tuple(power)
+    sent: dict[str, frozenset[PowerKind]] = {}
     for site, intervals in down.items():
-        lost = _lost_at(intervals, incident)
-        gasps[site] = any(
-            e.site_id == site and lost - INTERVAL <= e.sent_at <= lost for e in inputs.power
+        lost = _lost_at(intervals, opened_at)
+        sent[site] = frozenset(
+            e.kind
+            for e in power
+            if e.site_id == site and e.kind in before and lost - before[e.kind] <= e.sent_at <= lost
         )
-    return gasps
+    return sent
 
 
 @cache
@@ -293,11 +315,11 @@ def power_loss_floor() -> float | None:
     )
 
 
-def _lost_at(down: set[datetime], incident: Incident) -> datetime:
+def _lost_at(down: set[datetime], opened_at: datetime) -> datetime:
     """When a site lost service in the outage the incident reports, from its `down` intervals in
     the evidence window (offline evidence covers whole days): the start of the run of them
-    nearest the incident's opening (the last one begun by then, else the first after)."""
-    before = [d for d in down if d <= incident.opened_at]
+    nearest the incident's `opened_at` (the last one begun by then, else the first after)."""
+    before = [d for d in down if d <= opened_at]
     at = max(before) if before else min(down)
     while at - INTERVAL in down:
         at -= INTERVAL
@@ -309,8 +331,8 @@ def ranked(
 ) -> list[Candidate]:
     """`scored` (each candidate with its footprint, in `_targets`' order), best first. Twins
     (one footprint) rank as one: by their best score, then those a signature matches (no fault
-    type is rooted at the core, the twin of its uplinks), then, where a `silent` site (no dying
-    gasp) ties with links, the links before every node (its uplinks were cut, not its power),
+    type is rooted at the core, the twin of its uplinks), then, where a `silent` site (no power
+    message) ties with links, the links before every node (its uplinks were cut, not its power),
     then the simplest. Footprints that tie on score keep `_targets`' order (deeper first), as do
     the remaining ties (a stable sort)."""
     link = load_domain().transport_type().name

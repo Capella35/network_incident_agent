@@ -17,6 +17,7 @@ import json
 import logging
 import struct
 import sys
+from collections.abc import Mapping
 from datetime import date
 from importlib.resources import files
 from pathlib import Path
@@ -133,6 +134,11 @@ def _unit_noise(seed: int, salt: str, squares: list[int], times_ms: list[int]) -
     return out
 
 
+def load_ratio(load: str, capacity: Mapping[str, float]) -> pl.Expr:
+    """The MODELED load of a row's `cell_id`: its `load` column as a share of its capacity."""
+    return pl.col(load) / pl.col("cell_id").replace_strict(capacity, return_dtype=pl.Float64)
+
+
 def add_kpis(
     frame: pl.DataFrame,
     cells: dict[int, str],
@@ -153,10 +159,7 @@ def add_kpis(
         pl.Series("_z_lat", _unit_noise(params.seed, "latency", squares, times)),
         pl.Series("_z_drop", _unit_noise(params.seed, "drop", squares, times)),
     )
-    rho = pl.col(params.load_kpi) / pl.col("cell_id").replace_strict(
-        capacity, return_dtype=pl.Float64
-    )
-    out = out.with_columns(rho.alias("load_ratio"))
+    out = out.with_columns(load_ratio(params.load_kpi, capacity).alias("load_ratio"))
     rho_c = pl.col("load_ratio").clip(upper_bound=lat.max_utilisation)
     latency = lat.base / (1.0 - rho_c) * (pl.col("_z_lat") * lat.noise_sigma).exp()
     logistic = 1.0 / (1.0 + (-(pl.col("load_ratio") - drop.midpoint) / drop.width).exp())

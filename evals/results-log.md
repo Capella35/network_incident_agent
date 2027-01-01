@@ -42,6 +42,91 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5 (seed 20131212) | **M12 Step 6 judgment**, code f702be1 (T: latency rule member) | `detector` v2 + `correlation/8-4f645de4`, report run **9dc1cc3f** | isolated 33/34; 41/52 (78.8%); no-impact 6/6 | from full effect: **config_push 0 (baseline 12; T kept)**, congestion not reached, others 0 | 0.29 (4 in 14 days) | 2013-12-02 → 12-15 (14) | isolated 21/24 (87.5%); **degraded 4/7 (57.1%; baseline 7/7)**; compound 3/4 | – |
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5; training 55ff746e; tuned on f76096d0 | **M12 Step 6 judgment** classification report | `classifier` v8, run **89a364d3** | – | – | – | 2013-12-02 → 12-15 (14) | – | **27.9% (12/43; baseline 8/47)**; signature baseline 11/43; pool 12/43 (not met); real as `no_fault` 0/39 |
 
+## Milestone 15 Step 4: battery alarms used by the correlator only; keep rule not met (development schedules, 2026-12-31)
+
+160 SYNTHETIC development schedules (seeds 900001-900160), **the new faults (Milestone 15 Steps 2 and 3)**, `detector` v2. Baseline: `correlation/11-03e46142` (`battery_lookback` 0) + `classifier` v7. **Keep rule: site-power wrong labels fall by at least 5 points and every guard rises or falls by at most 1 point, each with its whole 95% interval.**
+
+| Candidate | site_power wrong (baseline 26.8%) | link_cut wrong (baseline 13.7%) | backhaul wrong (baseline 10.0%) | All wrong (baseline 20.1%) | Keep rule |
+|---|---:|---:|---:|---:|---|
+| **Kept: tie-break only, v7** (`correlation/11-0f18ba89`, run **58ff4ed1**) | 25.2% (-1.6 [-2.2, -1.0]) | 14.2% (+0.5 [+0.2, +1.0]) | 10.0% (0) | 19.9% | **not met** (every guard holds) |
+| + refit with a `battery_seen` feature (102 training incidents, never registered) | 16.1% (-10.7 [-12.6, -8.8]) | 18.1% (+4.4 [+3.3, +5.5]) | 11.1% (+1.1 [-0.7, +2.9]) | 19.2% | not met; config_push +0.3 [-0.5, +1.1] too |
+| + v7, any site's battery alarm read as a gasp | 15.0% (-11.8 [-13.5, -10.1]) | 15.4% (+1.7 [+1.1, +2.3]) | 11.4% (+1.4 [+0.7, +2.1]) | 18.6% | not met; cell_outage +0.7 [+0.3, +1.1] too |
+| + v7, the root site's battery alarm read as a gasp (run bb17c608) | 15.7% (-11.1 [-12.7, -9.5]) | 14.7% (+1.0 [+0.6, +1.6]) | 10.0% (0) | 18.2% | not met (link_cut only) |
+
+A fifth, a refit without the battery feature, was read on 40 schedules only: link_cut 18.1% wrong against v7's 13.6%, so the refit, not the alarm, does most of that damage. The second and third candidates were measured by one-off scripts.
+
+Kept version, root #1: single faults 90.9% -> 92.9% (+2.0 [+1.6, +2.5]), shared 70.5% -> 72.4% (+1.9 [+1.3, +2.5]). **Several versions were tried on these schedules and nothing was confirmed on unseen ones.**
+
+**Can the wrong labels be told apart?** Of the root-site rule's new site_power labels, 180 were right and 24 wrong. Alarm lead time and v7's confidence do not separate them. Field report wording does in part (a link-cut phrase in 8 of the 24, 1 of the 180), but those are the validation split's own templates, so no rule uses it.
+
+**Champions on the new stored schedule** (566156e5, 59 incidents; one schedule, small counts): `classifier` v7 mislabels 14/59 (23.7%), the signature baseline 20/59, the unregistered refit 12/59; correlation report d0ff7975: isolated root #1 25/29, 0.36 false incidents a day, congestion detected 0/7. `make classification-report` and `make validation-report` refuse the champions there: they were fitted or promoted on the earlier schedules, and their tags say so.
+
+**Streaming = offline:** correlate-check MATCH on 2013-12-02 (6 = 6) and 2013-12-06 (21 = 21). The rule changes no incident of the stored schedule, so the streaming `Correlator` was also run in process on seeds 900001-900024: 1,295 = 1,295 incidents, 0 differences, 44 rankings changed by the rule.
+
+## Milestone 15 Step 3: battery alarms sent, and the baseline in the new world (development schedules, 2026-12-31)
+
+`make many-schedules`, run **41c9e7fd**, 160 SYNTHETIC development schedules (seeds 900001-900160) with **the new congestion faults and battery alarms (Milestone 15 Steps 2 and 3)**, `detector` v2, `correlation/10-c13e7ba8`, `classifier` v7. The alarms are sent but nothing reads them yet, so both arms are the same: this is the baseline Step 4 is measured against.
+
+| The messages (SYNTHETIC) | Planned | Measured over 1,346 power losses |
+|---|---:|---:|
+| Power losses at a site with a battery (34 of 48 sites) | 70% | 72.4% |
+| ... whose battery alarm arrives | 90% | 91.7% (893/974), 30 minutes to 4 hours before the site goes down |
+| Dying gasp arrives | 80% | 80.4% |
+| False battery alarms per fault | 1 | 1.0 (8,962) |
+| **Power losses with no message at all** | about 7% | **7.1%** (19.6% without the battery alarms) |
+
+| Baseline | Measured |
+|---|---:|
+| **Site-power incidents labeled wrong (bar 10%)** | **434/1,622 (26.8%)** |
+| Shared faults, root #1 | 70.5% |
+| Single faults, root #1 / matched by 2+ incidents / labeled right | 90.9% / 18.9% / 91.6% |
+| Wrong labels: backhaul / link_cut / config_push / cell_outage | 10.0% / 13.7% / 5.2% / 1.2% |
+| False incidents per day | 0.36 |
+
+**Sent, not used, checked:** the same 160 schedules without the alarms (Step 2's run 1148cf57) give the same fault schedules, the same incident counts per fault type and the same value of every rate.
+
+**Only about 1 power loss in 8 can gain from the alarms** (19.6% without a gasp, 7.1% still silent), while 8,962 false alarms come with 893 real ones.
+
+## Milestone 15 Step 2: congestion that congests (development schedules, new faults, 2026-12-31)
+
+`make many-schedules`, run **1148cf57**, 160 SYNTHETIC development schedules (seeds 900001-900160) with **the new congestion faults (Milestone 15 Step 2)**, `detector` v2, `correlation/10-c13e7ba8`, `classifier` v7. The faults changed, so these rates are not compared with earlier rows as gains or losses.
+
+| Check on the simulation (not a score) | Before (measured for the plan) | Now |
+|---|---:|---:|
+| Congestion faults that reach their cells' capacity as defined | 541 of 1,383 reached it at all | **1,109 of 1,109** |
+| Cell-intervals carrying more than the capacity or the normal traffic | up to 195% of capacity | **0** |
+
+No other fault type's effect changed: on two development schedules, 102 faults of the other types give identical telemetry under the old and the new code.
+
+**Real congestion is still missed: 15 of 1,109 faults detected** (25 of 1,385 on the old faults). The plan expected more to be caught once the faults were real; that did not happen. All 7 incidents graded against congestion are labeled wrong. A congested cell now levels off at its capacity, so it shows less extra traffic than before. That this is why is likely, not tested.
+
+**Fewer congestion faults** (1,109, before 1,383): on a quiet day some cells cannot be overloaded by 3 times their traffic, and the fault is drawn again, of any type.
+
+**Other rates on the new faults:** wrong labels overall 1,726/8,593 (20.1%), site_power 434/1,622 (26.8%), backhaul 129/1,288 (10.0%), link_cut 251/1,837 (13.7%), config_push 69/1,331 (5.2%), cell_outage 21/1,693 (1.2%); 1 unclear; 0.36 false incidents a day.
+
+**New stored schedules:** training seed 20131113 (119 faults, fa844ae0), validation seed 20131213 (57 faults, 566156e5). The champions are not re-scored on them yet, so `make classification-report` refuses until then.
+
+## Milestone 15 Step 1: the label rule, old and new side by side (development schedules, 2026-12-31)
+
+`make many-schedules`, run **59510c15**, 160 SYNTHETIC development schedules (seeds 900001-900160), **the faults of Milestones 12-14** (the injector is unchanged so far), `detector` v2, `classifier` v7. Earlier rule: the matched fault sharing the most cells, then the lower ID. New rule: the fault most of the incident's alarms fall on, then the nearest onset.
+
+| True category | Current correlator (`correlation/10-c13e7ba8`), earlier rule | New rule |
+|---|---:|---:|
+| cell_outage | 19/1,612 (1.2%) | 23/1,615 (1.4%) |
+| site_power | 481/1,626 (29.6%) | 473/1,616 (29.3%) |
+| backhaul | 147/1,297 (11.3%) | 137/1,281 (10.7%) |
+| link_cut | 249/1,802 (13.8%) | 249/1,797 (13.9%) |
+| congestion | 19/19 | 19/19 |
+| config_push | 52/1,281 (4.1%) | 72/1,309 (5.5%) |
+| no_fault | 793/793 | 793/793 |
+| **overall** | 1,760/8,430 (20.9%) | 1,766/8,430 (20.9%) |
+
+**The rule was not hiding a better system:** single labels move, the overall rate does not. Up to 170 wrong labels had been in doubt; about as many became wrong as became right. No incident is unclear. Root #1 does not change.
+
+**Stored schedules:** 3 of 115 training incidents change label (alarms on the new fault: 90 of 114, 43 of 67, 93 of 102); 0 of 49 validation incidents. `make classification-report` still accepts v7, 11/49.
+
+**The rule was corrected during the step (the project owner):** it first skipped faults of impact `none` as unable to raise an alarm. Reading 30 changed labels showed they can: 52 link-cut incidents had become false ones, 10 of them with 4 to 167 alarms. With 1 or 2 alarms, as in the other 42, a mild cut and a coincidence cannot be told apart; they count as link cuts, as before. The entry below calls these faults "no visible effect"; that wording was wrong.
+
 ## Milestone 14 Step 5: what the review found, measured (development schedules, 2026-12-31)
 
 `make many-schedules` on the reviewed code, run **1b2182f9**: every metric identical to Step 2's run a36b0e34, so the clean-up changed no result. Streaming against offline, in process, on 24 development schedules: 1,250 incidents, 0 differences.

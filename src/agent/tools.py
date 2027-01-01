@@ -157,7 +157,7 @@ class ChangeParams(_Window):
 
 
 class PowerParams(_Window):
-    node_ids: list[NodeId] = Field(min_length=1, description="Dying gasps of these nodes' sites")
+    node_ids: list[NodeId] = Field(min_length=1, description="Power messages of these nodes' sites")
 
 
 class SignatureParams(IncidentParams):
@@ -416,18 +416,19 @@ def list_change_events(scope: Scope, p: ChangeParams) -> dict[str, Any]:
 
 
 _POWER = (
-    "SELECT event_id, site_id, sent_at, description FROM power_events "
+    "SELECT event_id, site_id, sent_at, kind, description FROM power_events "
     "WHERE replay_run_id = %s AND site_id = ANY(%s) AND sent_at BETWEEN %s AND %s "
     "ORDER BY sent_at, event_id, site_id"
 )
 
 
 def list_power_events(scope: Scope, p: PowerParams) -> dict[str, Any]:
-    """The SYNTHETIC dying gasps (milestone 11) of the nodes' sites, as `list_change_events`
-    finds them, in the time range: a site sends one as its power fails (some are lost, some are
-    false); a site whose uplinks are cut stays powered and sends none."""
-    rows = dict_rows(scope.conn, _POWER, (scope.run, _sites_of(scope, p), p.start, p.end))
-    return _capped(rows, scope.limits, "power_events")
+    """The SYNTHETIC power messages of the nodes' sites, as `list_change_events` finds them, in the
+    time range. Kind `dying_gasp`: a site sends one as its power fails; `on_battery`: a site with
+    a battery lost its mains, up to hours before it goes down. Some are lost, some are false; a
+    site whose uplinks are cut stays powered and sends none."""
+    asked = (scope.run, _sites_of(scope, p), p.start, p.end)
+    return _capped(dict_rows(scope.conn, _POWER, asked), scope.limits, "power_events")
 
 
 def _sites_of(scope: Scope, p: ChangeParams | PowerParams) -> list[str]:

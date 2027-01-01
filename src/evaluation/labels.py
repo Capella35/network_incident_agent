@@ -9,12 +9,12 @@ M3 correlation report runs it: the registered champion detector scores them
 (`correlation.pipeline`), and each incident gets its feature row (`classification.features`,
 which never sees ground truth).
 Only here is the label joined (Rule 6): the type of the fault the incident is graded against
-(`metrics.graded_fault`, the M2 matching rule), or the "nothing wrong" fault type
-for a false incident. Training uses the training weeks (the detector and baseline stay fitted
-on the clean ones); tuning and the report use the validation weeks. Never the test weeks
-(Rule 7). The CLI prints the class counts, and how often false and real incidents get a field
-report (report presence alone must not tell them apart). `mislabels` scores predicted categories
-against these labels (step 4).
+(`metrics.grade`), or the "nothing wrong" fault type for a false incident. An **unclear** incident
+(faults of different types fit it equally well) has no true label: it is left out and counted.
+Training uses the training weeks (the detector and baseline stay fitted on the clean ones); tuning
+and the report use the validation weeks. Never the test weeks (Rule 7). The CLI prints the class
+counts, and how often false and real incidents get a field report (report presence alone must not
+tell them apart). `mislabels` scores predicted categories against these labels (step 4).
 """
 
 from __future__ import annotations
@@ -34,7 +34,6 @@ from classification import features as incident_features
 from common import alarms, process, splits
 from common.domain import load_domain
 from common.domain.signatures import Predicate, load_signatures
-from correlation.group import Incident
 from correlation.pipeline import Correlated, correlate
 from evaluation import correlation_report, ground_truth, metrics, validation_report
 from evaluation.ground_truth import Fault
@@ -48,26 +47,27 @@ LABEL = "fault_type"
 # The other real fault types whose root could fail with the same footprint as the true fault's
 # (`twins_of`): informational only, never a feature, the gate or a bar.
 TWINS = "twin_fault_types"
+BY_CELLS = "fault_type_by_cells"  # the label before milestone 15 (`metrics.graded_by_cells`)
 SPLITS = (splits.Split.TRAIN, splits.Split.VALIDATION)  # never the test weeks (Rule 7)
 
 
 @dataclass(frozen=True)
 class Labeled:
     split: splits.Split
-    frame: pl.DataFrame  # `classification.features.frame` + `LABEL`, `TWINS`
+    frame: pl.DataFrame  # `incident_frame`, without the unclear incidents
     champion_version: str
     fault_schedule: str
+    unclear: int = 0  # incidents left out: no true label
 
 
-def graded_of(incident: Incident, faults: Sequence[Fault]) -> Fault | None:
-    """The fault `incident` is graded against (the M2 matching rule); None if it matches none."""
-    found = metrics.matched_faults(incident, faults)
-    return metrics.graded_fault(incident, found) if found else None
+def label_of(grade: metrics.Grade) -> str | None:
+    """The graded fault's type, the domain's `no_fault()` for a false incident, None if
+    unclear."""
+    return None if grade.unclear else _type_of(grade.fault)
 
 
-def label_of(graded: Fault | None) -> str:
-    """The graded fault's type (`graded_of`), or the domain's `no_fault()` for none."""
-    return load_domain().no_fault() if graded is None else graded.fault_type
+def _type_of(fault: Fault | None) -> str:
+    return load_domain().no_fault() if fault is None else fault.fault_type
 
 
 # The signatures of a loss of service: a failure with a footprint (twins are only among these).
@@ -147,7 +147,9 @@ def labeled(data_dir: Path, split: splits.Split) -> Labeled:
     scoring = _champion_alarms(data_dir, split, days)
     c = correlated(data_dir, split, days, scoring)
     frame = incident_frame(c.incidents, c.context, c.truth.faults)
-    return Labeled(split, frame, scoring.version, c.truth.fingerprint)
+    known = frame.drop_nulls(LABEL)
+    unclear = frame.height - known.height
+    return Labeled(split, known, scoring.version, c.truth.fingerprint, unclear)
 
 
 @dataclass(frozen=True)
@@ -204,18 +206,20 @@ def incident_frame(
     correlated: Sequence[Correlated], context: correlation_report.Context, faults: Sequence[Fault]
 ) -> pl.DataFrame:
     """The incidents' classifier features (`classification.features.frame`), their true label
-    `LABEL` (`label_of`) and its twins `TWINS` (`twins_of`)."""
+    `LABEL` (`label_of`: null if unclear), its twins `TWINS` (`twins_of`) and the label of the
+    earlier rule `BY_CELLS`."""
     frame = incident_features.frame(correlated, context.inputs, context.field_reports)
-    graded = [graded_of(c.incident, faults) for c in correlated]
+    grades = [metrics.grade(c.incident, faults) for c in correlated]
+    by_cells = [_type_of(metrics.graded_by_cells(c.incident, faults)) for c in correlated]
     return with_truth(
         frame,
-        [label_of(g) for g in graded],
-        [twins_of(g, context.inputs.index) for g in graded],
-    )
+        [label_of(g) for g in grades],
+        [twins_of(g.fault, context.inputs.index) for g in grades],
+    ).with_columns(pl.Series(BY_CELLS, by_cells, pl.String))
 
 
 def with_truth(
-    frame: pl.DataFrame, truth: Sequence[str], twins: Sequence[list[str]]
+    frame: pl.DataFrame, truth: Sequence[str | None], twins: Sequence[list[str]]
 ) -> pl.DataFrame:
     """`frame` with each incident's true label (`LABEL`) and its twins (`TWINS`)."""
     return frame.with_columns(
@@ -235,7 +239,8 @@ def summary(labeled: Labeled) -> str:
         f"## Labeled incidents, {labeled.split} weeks (SYNTHETIC faults and reports)",
         "",
         f"Champion `{tracking.MODEL}` v{labeled.champion_version}; fault schedule "
-        f"`{labeled.fault_schedule}`; {frame.height} incidents.",
+        f"`{labeled.fault_schedule}`; {frame.height} incidents, and {labeled.unclear} unclear "
+        "(no true label, left out).",
         "",
         "| Label | Incidents |",
         "|---|---:|",
@@ -280,6 +285,7 @@ class Rate:
 class Mislabels:
     overall: Rate
     by_category: dict[str, Rate]  # by true category: every fault type, `no_fault` included
+    unclear: int = 0  # incidents without a true label, in no rate
 
     def mlflow_metrics(self) -> dict[str, float]:
         """Counts and rates, overall and per true category (rates only where it has incidents)."""
@@ -318,25 +324,27 @@ def mislabel_table(baseline: Mislabels, classifier: Mislabels) -> list[str]:
     ]
 
 
-def mislabels(labeled: pl.DataFrame, predicted: pl.DataFrame) -> Mislabels:
-    """`predicted`'s categories (`classification.model.OUTPUT`) against `labeled`'s `LABEL`: a
-    mislabel is another fault category. Raises ValueError unless both hold the same incidents."""
+def mislabels(labeled: pl.DataFrame, predicted: pl.DataFrame, *, truth: str = LABEL) -> Mislabels:
+    """`predicted`'s categories (`classification.model.OUTPUT`) against `labeled`'s `truth`
+    (`LABEL`, or `BY_CELLS`): a mislabel is another fault category; a null truth is unclear.
+    Raises ValueError unless both hold the same incidents."""
     key = columns.KEY
     if sorted(labeled[key].to_list()) != sorted(predicted[key].to_list()):
         raise ValueError("the predictions are not for the labeled incidents")
-    joined = labeled.select(key, LABEL, TWINS).join(predicted.select(key, columns.CATEGORY), on=key)
-    wrong = joined.with_columns(wrong=pl.col(LABEL) != pl.col(columns.CATEGORY)).with_columns(
+    known = labeled.select(key, truth, TWINS).drop_nulls(truth)
+    joined = known.join(predicted.select(key, columns.CATEGORY), on=key)
+    wrong = joined.with_columns(wrong=pl.col(truth) != pl.col(columns.CATEGORY)).with_columns(
         twin=pl.col("wrong") & pl.col(TWINS).list.contains(pl.col(columns.CATEGORY))
     )
     counts = {
         label: Rate(int(n_wrong), n, int(n_twin))
-        for label, n_wrong, n_twin, n in wrong.group_by(LABEL)
+        for label, n_wrong, n_twin, n in wrong.group_by(truth)
         .agg(pl.col("wrong").sum(), pl.col("twin").sum(), pl.len())
         .rows()
     }
     by = {c: counts.get(c, Rate(0, 0)) for c in load_domain().faults}
     overall = Rate(int(wrong["wrong"].sum()), wrong.height, int(wrong["twin"].sum()))
-    return Mislabels(overall, by)
+    return Mislabels(overall, by, labeled.height - known.height)
 
 
 def main(argv: list[str] | None = None) -> int:

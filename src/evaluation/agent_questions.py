@@ -9,8 +9,9 @@ days and carry the correlator's stored signature checks. The test-week set (M6 S
 the test days' runs (Rule 7: test days only with `--final-eval`). Per incident, with known
 answers:
 - a matched fault: its root node, its owning team, and whether a change event came before it;
-- a false incident (no fault matched): that it is one (`no_fault` or `unknown`), and whether a
-  change event came before it;
+- a false incident (graded against no fault): that it is one (`no_fault` or `unknown`), and
+  whether a change event came before it;
+- an unclear one (`metrics.grade`) has no known answer: no question;
 - with each change-event question, the change events on the incident's sites after its onset
   (while it was open): citing one of those is not a wrong answer (the test set on, M6; the
   validation set was frozen without them and is graded as recorded);
@@ -30,6 +31,7 @@ import argparse
 import json
 import logging
 import sys
+from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta
@@ -67,6 +69,7 @@ class Stored:
     opened_at: datetime
     updated_at: datetime
     affected_cells: tuple[str, ...]
+    alarm_at: tuple[tuple[str, datetime], ...]  # each alarm's cell and interval
     report: str | None  # its SYNTHETIC field report text
     supported: Mapping[str, bool]  # `check_signature` per real fault type
     changes_before: tuple[str, ...]  # change events on its sites from `max_span` before onset
@@ -131,9 +134,10 @@ def cases_for(
     b = _Builder(source)
     injection: Case | None = None
     for inc in incidents:
-        found = metrics.matched_faults(inc, faults)
-        truth = metrics.graded_fault(inc, found) if found else None
-        i = inc.incident_id
+        grade = metrics.grade(inc, faults)
+        if grade.unclear:  # no known answer
+            continue
+        truth, i = grade.fault, inc.incident_id
         if truth is None:
             b.add(inc, NO_FAULT, f"Is {i} a real fault or a false incident?", {})
         else:
@@ -177,6 +181,10 @@ _CHANGES = (
     "SELECT c.change_id, c.applied_at, n.node_id AS cell_id FROM change_events c "
     "JOIN topology_nodes n ON n.parent_id = c.site_id WHERE c.replay_run_id = %s"
 )
+_ALARMS = (
+    "SELECT ia.incident_id, a.cell_id, a.interval_start FROM incident_alarms ia "
+    "JOIN alarms a USING (alarm_id) WHERE a.replay_run_id = %s ORDER BY a.interval_start, alarm_id"
+)
 _CORE = "SELECT node_id FROM topology_nodes WHERE node_type = %s ORDER BY node_id LIMIT 1"
 
 
@@ -201,7 +209,11 @@ def _on_cells(
 
 
 def _stored(
-    run: str, row: dict[str, Any], changes: Sequence[dict[str, Any]], span: timedelta
+    run: str,
+    row: dict[str, Any],
+    alarm_at: Sequence[tuple[str, datetime]],
+    changes: Sequence[dict[str, Any]],
+    span: timedelta,
 ) -> Stored:
     opened, updated, cells = row["opened_at"], row["updated_at"], row["affected_cells"]
     return Stored(
@@ -210,6 +222,7 @@ def _stored(
         opened,
         updated,
         tuple(cells),
+        tuple(alarm_at),
         row["reported_description"],
         _supported(row["incident_id"], row["root_candidates"]),
         _on_cells(changes, cells, lambda at: opened - span <= at <= opened),
@@ -227,7 +240,10 @@ def _stored_of(conn: Any, run: str, split: splits.Split, span: timedelta) -> lis
     if skipped := len(rows) - len(mine):
         log.info("%s: %d incident(s) on its earlier-split history days skipped", run, skipped)
     changes = dict_rows(conn, _CHANGES, (run,))
-    return [_stored(run, r, changes, span) for r in mine]
+    alarm_at: dict[str, list[tuple[str, datetime]]] = defaultdict(list)
+    for a in dict_rows(conn, _ALARMS, (run,)):
+        alarm_at[a["incident_id"]].append((a["cell_id"], a["interval_start"]))
+    return [_stored(run, r, alarm_at[r["incident_id"]], changes, span) for r in mine]
 
 
 def _day(inc: Stored) -> date:
