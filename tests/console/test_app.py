@@ -191,18 +191,39 @@ def test_no_database_and_no_action_before_a_login(
         assert [b.label for b in at.button] == ["Log in"]
 
 
+BATTERY = {"event_id": "PWR-1", "site_id": "SITE-1", "sent_at": T0, "kind": "on_battery"}
+
+
 def test_the_incident_page_shows_its_sites_power_events(store: Store) -> None:
     at = _logged_in()
     assert "Power events (SYNTHETIC)" in [h.value for h in at.subheader]
     assert any("No power message" in m.value for m in at.markdown)
-    battery = {"event_id": "PWR-1", "site_id": "SITE-1", "sent_at": T0, "kind": "on_battery"}
-    store.power = [battery]
+    store.power = [BATTERY]
     at.run()
     assert any("dying gasp is a site's last message" in c.value for c in at.caption)
-    assert [w.value for w in at.warning if "no dying gasp (SITE-1)" in w.value]
-    store.power = [battery, {**battery, "event_id": "PWR-2", "kind": "dying_gasp"}]
-    at.run()
+    # no topology, no evidence: whether the site went down is unknown, and the page says so
+    assert any("not compared with the outage" in i.value for i in at.info)
     assert not [w.value for w in at.warning if "Battery alarm" in w.value]
+
+
+@pytest.mark.parametrize(
+    ("baseline", "kinds", "warned"),
+    [
+        (10.0, ["on_battery"], True),  # far under its baseline: the site lost service
+        (10.0, ["on_battery", "dying_gasp"], False),
+        (1.0, ["on_battery"], False),  # traffic as usual: a false alarm, no outage
+    ],
+)
+def test_the_page_warns_of_a_battery_alarm_only_before_an_outage(
+    store: Store, monkeypatch: pytest.MonkeyPatch, baseline: float, kinds: list[str], warned: bool
+) -> None:
+    spec = features.Spec(features.load_config(), flat_baseline([CELL], mean=baseline))
+    monkeypatch.setattr(tracking, "detector_spec", lambda *_a, **_k: spec)
+    store.topology = topology_rows(MESH)
+    store.power = [{**BATTERY, "event_id": f"PWR-{n}", "kind": k} for n, k in enumerate(kinds, 1)]
+    at = _logged_in()
+    assert not at.exception
+    assert bool([w for w in at.warning if "no dying gasp (SITE-1)" in w.value]) is warned
 
 
 def test_viewing_an_incident_and_its_draft_slot_writes_nothing(store: Store) -> None:

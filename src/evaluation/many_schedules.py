@@ -452,19 +452,18 @@ class _Loaded:
     normal: pl.DataFrame  # the days' load ratio without faults (`overload_check`)
 
 
-def _load(job: Job) -> _Loaded:
+def _models(job: Job) -> tuple[tracking.Champion, dict[str, Classifier]]:
     client = MlflowClient()
+    return tracking.load_version(client, DETECTOR, cache=job.cache), {
+        v: load_labeler(client, v, cache=job.cache).classifier
+        for v in {job.baseline.classifier, job.candidate.classifier}
+    }
+
+
+def _load(job: Job) -> _Loaded:
     days = list(data_prep.require_processed_days(job.data_dir, splits.Split.VALIDATION))
     normal = replay.telemetry_for(job.data_dir, days).rows
-    return _Loaded(
-        job,
-        tracking.load_version(client, DETECTOR, cache=job.cache),
-        {
-            v: load_labeler(client, v, cache=job.cache).classifier
-            for v in {job.baseline.classifier, job.candidate.classifier}
-        },
-        normal.select("cell_id", "interval_start", "load_ratio"),
-    )
+    return _Loaded(job, *_models(job), normal.select("cell_id", "interval_start", "load_ratio"))
 
 
 _worker: _Loaded  # set once per worker process, by `_start`
@@ -537,7 +536,7 @@ class Scored:
 
 def score_all(job: Job, seeds: Sequence[int], workers: int) -> Scored:
     """Every seed's schedule, in seed order, over `workers` processes."""
-    _load(job)  # downloads each model once, before the workers share the copies
+    _models(job)  # downloads each model once, before the workers share the copies
     # Read by polars when a worker imports it: the workers share the cores.
     os.environ["POLARS_MAX_THREADS"] = str(max(1, (os.cpu_count() or 1) // workers))
     done, peaks = [], []

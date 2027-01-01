@@ -70,10 +70,8 @@ def _cell_utilisation(
     cell = pl.col("square_id").replace_strict(index.cells_by_square(), return_dtype=pl.String)
     return (
         telemetry.add_real_kpis(frame)
-        .select("interval_start", cell.alias("cell_id"), pl.col(load_kpi).alias("load"))
-        .with_columns(
-            pl.col("load") / pl.col("cell_id").replace_strict(capacity, return_dtype=pl.Float64)
-        )
+        .select("interval_start", cell.alias("cell_id"), load_kpi)
+        .with_columns(kpi_model.load_ratio(load_kpi, capacity).alias("load"))
         .pivot(on="cell_id", index="interval_start", values="load")
         .sort("interval_start")
     )

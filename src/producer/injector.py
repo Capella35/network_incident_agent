@@ -619,10 +619,17 @@ def dying_gasps(
             real.append((f.root_node, f.onset))
     sites = index.of_type(index.site_type)
     false = _random_site_slots(rng, sites, split, len(faults) * cfg.false_gasps_per_fault)
+    return _power_events((*real, *false), PowerKind.DYING_GASP, first_id=1)
+
+
+def _power_events(
+    sent: Iterable[tuple[str, datetime]], kind: PowerKind, *, first_id: int
+) -> list[PowerEvent]:
+    """(site, time) pairs as events of `kind`, IDs counting on from `first_id`, in time order."""
     entity = load_domain().entity("PowerEvent")
     events = [
-        PowerEvent(entity.make_id(n=n), site, at)
-        for n, (site, at) in enumerate((*real, *false), start=1)
+        PowerEvent(entity.make_id(n=n), site, at, kind)
+        for n, (site, at) in enumerate(sent, start=first_id)
     ]
     return sorted(events, key=lambda e: (e.sent_at, e.event_id))
 
@@ -657,12 +664,7 @@ def battery_alarms(
                 sent.append((f.root_node, mains_lost))
     if sites:
         sent += _random_site_slots(rng, sites, split, len(faults) * battery.false_alarms_per_fault)
-    entity = domain.entity("PowerEvent")
-    events = [
-        PowerEvent(entity.make_id(n=n), site, at, PowerKind.ON_BATTERY)
-        for n, (site, at) in enumerate(sent, start=first_id)
-    ]
-    return sorted(events, key=lambda e: (e.sent_at, e.event_id))
+    return _power_events(sent, PowerKind.ON_BATTERY, first_id=first_id)
 
 
 @dataclass(frozen=True)
@@ -922,15 +924,24 @@ def write_ground_truth(
 ) -> Path:
     """Write the schedule for src/evaluation/ (Rule 6), with a sidecar of what made it:
     `sources` are the input files' hashes (`made_from`). Never over a test schedule: it is
-    generated once, for the final numbers (Rule 7; InjectorError)."""
+    generated once, for the final numbers (Rule 7). Never another schedule over a hold-out's: it
+    is the record of a judgment (InjectorError for both)."""
     seed = cfg.seeds[split]
     path = ground_truth_path(processed, split, cfg)
     if split is splits.Split.TEST and path.exists():
         raise InjectorError(f"{path.name} exists: the test schedule is written once (Rule 7)")
+    sidecar = path.with_suffix(".meta.json")
+    if holdout_selected() and sidecar.exists():
+        kept = json.loads(sidecar.read_text(encoding="utf-8"))["fingerprint"]
+        if kept != fingerprint(faults):
+            raise InjectorError(
+                f"{path.name} holds another schedule ({kept[:8]}), made by an earlier injector: "
+                "a hold-out is never replaced; give `holdout_seed` a fresh seed"
+            )
     path.parent.mkdir(parents=True, exist_ok=True)
     _ground_truth_frame(faults).write_parquet(path)
     manifest.save(
-        path.with_suffix(".meta.json"),
+        sidecar,
         {
             "synthetic": True,
             "split": str(split),
@@ -1009,10 +1020,10 @@ def _write(data_dir: Path, split: splits.Split, *, final_eval: bool) -> int:
         index = topology.load_index(processed)
         loads = split_loads(data_dir, split, index, cfg, final_eval=final_eval)
         faults = schedule(split, index, cfg, loads=loads, final_eval=final_eval)
+        path = write_ground_truth(faults, split, cfg, processed, sources=made_from(processed))
     except (InjectorError, FileNotFoundError, ValueError) as exc:  # ValueError: bad config
         log.error("%s", exc)
         return 1
-    path = write_ground_truth(faults, split, cfg, processed, sources=made_from(processed))
     counts = dict(sorted(Counter(f.fault_type for f in faults).items()))
     impacts = dict(sorted(Counter(str(f.impact) for f in faults).items()))
     log.info(

@@ -7,6 +7,7 @@ are SYNTHETIC, and the MODELED KPIs (load, latency, drops) are modeled from load
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -14,11 +15,11 @@ import polars as pl
 
 from agent.service import EVAL_OPERATOR
 from common.db import dict_rows
-from common.power import PowerKind
+from common.power import PowerEvent, PowerKind
 from common.telemetry import INTERVAL
 from correlation import evidence
 from correlation.config import load_settings
-from correlation.rank import evidence_lookback
+from correlation.rank import evidence_lookback, power_sent
 from streaming import features
 
 # Shown after an incident's last alarm, so the chart shows whether the cells recovered.
@@ -96,20 +97,24 @@ def power_events(conn: Any, inc: dict[str, Any]) -> list[dict[str, Any]]:
     return dict_rows(conn, _POWER, asked)
 
 
-def battery_only_sites(rows: list[dict[str, Any]], inc: dict[str, Any]) -> list[str]:
-    """The sites of `power_events` rows with a battery alarm at most `battery_lookback` before the
-    incident opened and no dying gasp since: perhaps a power loss, which the label does not say
-    (milestone 15: false alarms before a link cut look the same)."""
-    since = inc["opened_at"] - load_settings().battery_lookback * INTERVAL
-    alarms = {
-        r["site_id"]: r["sent_at"]
-        for r in rows
-        if r["kind"] == PowerKind.ON_BATTERY and since <= r["sent_at"] <= inc["opened_at"]
-    }
-    gasps = [(r["site_id"], r["sent_at"]) for r in rows if r["kind"] == PowerKind.DYING_GASP]
-    return sorted(
-        site for site, at in alarms.items() if not any(s == site and g >= at for s, g in gasps)
+def battery_only_sites(
+    rows: list[dict[str, Any]],
+    inc: dict[str, Any],
+    evidence_rows: pl.DataFrame,
+    site_of: Mapping[str, str],
+) -> list[str]:
+    """The sites that lost service in the incident's outage after a battery alarm and without a
+    dying gasp, by the ranking's own test (`rank.power_sent`): perhaps a power loss, which the
+    label does not say (milestone 15: false alarms before a link cut look the same). `rows`:
+    `power_events`; `evidence_rows`: `evidence_frame`."""
+    sent = power_sent(
+        evidence_rows.filter(pl.col("interval_start") <= inc["updated_at"]),
+        [PowerEvent(r["event_id"], r["site_id"], r["sent_at"], PowerKind(r["kind"])) for r in rows],
+        opened_at=inc["opened_at"],
+        site_of=site_of,
+        battery_lookback=load_settings().battery_lookback,
     )
+    return sorted(site for site, kinds in sent.items() if kinds == {PowerKind.ON_BATTERY})
 
 
 def _evidence_range(inc: dict[str, Any]) -> tuple[datetime, datetime]:

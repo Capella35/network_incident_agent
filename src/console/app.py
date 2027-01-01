@@ -24,7 +24,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
+import polars as pl
 import psycopg
 import streamlit as st
 
@@ -76,17 +76,13 @@ def _spec(detector: str) -> features.Spec | str:
 
 
 @st.cache_data(max_entries=4, ttl=CHARTS_TTL)
-def _charts(
+def _evidence_rows(
     incident_id: str, detector: str, _conn: Any, _inc: dict[str, Any], _spec: features.Spec
-) -> dict[str, pd.DataFrame]:
-    """`queries.EVIDENCE_COLUMNS` charts of an incident, one line per cell. Kept per incident
-    and detector version for `CHARTS_TTL`, so a click elsewhere on the page does not read and
-    recompute them; underscored arguments are not part of the key."""
-    frame = queries.evidence_frame(_conn, _inc, _spec)
-    return {
-        c: queries.wide(frame, c).to_pandas().set_index("interval_start")
-        for c in queries.EVIDENCE_COLUMNS
-    }
+) -> pl.DataFrame:
+    """`queries.evidence_frame` of an incident. Kept per incident and detector version for
+    `CHARTS_TTL`, so a click elsewhere on the page does not read and recompute it; underscored
+    arguments are not part of the key."""
+    return queries.evidence_frame(_conn, _inc, _spec)
 
 
 def _login() -> str | None:
@@ -215,12 +211,13 @@ def _evidence(conn: Any, inc: dict[str, Any]) -> None:
         "traffic_ratio: real traffic / its baseline (1 = as usual, near 0 = no traffic). "
         "load_vs_baseline: MODELED load / its baseline. One line per cell."
     )
-    for column, chart in _charts(inc["incident_id"], detector, conn, inc, spec).items():
+    frame = _evidence_rows(inc["incident_id"], detector, conn, inc, spec)
+    for column in queries.EVIDENCE_COLUMNS:
         st.write(column)
-        st.line_chart(chart)
+        st.line_chart(queries.wide(frame, column).to_pandas().set_index("interval_start"))
 
 
-def _power(conn: Any, inc: dict[str, Any]) -> None:
+def _power(conn: Any, inc: dict[str, Any], index: topology.Index | str) -> None:
     st.subheader("Power events (SYNTHETIC)")
     rows = queries.power_events(conn, inc)
     if not rows:
@@ -231,7 +228,16 @@ def _power(conn: Any, inc: dict[str, Any]) -> None:
         "stays powered and sends none. A site with a battery says it is running on it, up to "
         "hours before it goes down. Some messages are lost, some are false."
     )
-    if sites := queries.battery_only_sites(rows, inc):
+    detector = inc["detector_model_version"]
+    spec = _spec(detector)
+    if isinstance(index, str) or isinstance(spec, str):
+        st.info("Battery alarms not compared with the outage: topology or evidence unavailable.")
+    elif sites := queries.battery_only_sites(
+        rows,
+        inc,
+        _evidence_rows(inc["incident_id"], detector, conn, inc, spec),
+        index.cell_sites(),
+    ):
         st.warning(
             f"Battery alarm before the outage, no dying gasp ({', '.join(sites)}): check for a "
             "power loss. The fault label does not use battery alarms."
@@ -439,7 +445,7 @@ def _detail(conn: Any, incident_id: str, operator: str) -> None:
     _evidence(conn, inc)
     st.subheader("Alarms")
     st.dataframe(queries.alarms(conn, incident_id), hide_index=True)
-    _power(conn, inc)
+    _power(conn, inc, index)
     _report(inc)
     _draft(conn, inc, operator)
     st.subheader("Audit trail")

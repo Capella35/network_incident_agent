@@ -324,17 +324,37 @@ tests/             # unit tests (CI) and integration tests (stack), incl. the hu
 specs/  evals/  docs/   # specs and milestone plans; eval cases and results; commands, write-up
 ```
 
+### Fairer labels and more realistic faults (Milestone 15, development schedules only)
+
+Three changes: each alarm now votes for the "true" fault an incident is graded against; SYNTHETIC congestion really exceeds a cell's capacity; and most sites send a SYNTHETIC "running on battery" alarm before they lose power.
+
+| On 160 development schedules, new faults | Required | Before | After | Met |
+|---|---|---|---|---|
+| Site-power incidents labeled wrong | ≤ 10% | 26.8% | **25.2%** | **no** |
+| Link-cut incidents labeled wrong | rises ≤ 1 point | 13.7% | 14.2% | yes |
+| Single faults, right root ranked #1 | falls ≤ 1 point | 90.9% | 92.9% | yes |
+| Two-fault incidents, right root ranked #1 | falls ≤ 1 point | 70.5% | 72.4% | yes |
+
+**The keep rule (at least 5 points fewer wrong site-power labels) was not met.** Versions that let the classifier use the battery alarm reached 15% to 16%, but called more link cuts power losses, which broke that limit. By the project owner's decision, an exception to the plan, the correlator keeps using the alarm to order roots that fit equally well, and the console tells the operator when to check for a power loss.
+
+- **Not confirmed on unseen schedules:** nothing went to a judgment run, so these numbers are optimistic.
+- **Congestion is still missed:** 15 of 1,109 faults detected, although every one now overloads its cells.
+- **Not comparable with the sections above:** the faults changed.
+
+Run: `58ff4ed1`. Details: `evals/results-log.md`.
+
 ## Known limits
 
 - **Faults, topology, field reports and change events are SYNTHETIC; latency, load and drop rate are MODELED.** Only the traffic is real. Public telecom data with labeled faults is essentially unavailable; every synthetic part is labeled as such.
 - **The same project injects the faults and detects them.** Time-based splits, a separate test seed, new fault locations and unseen report templates limit this circularity but don't remove it. Test fault magnitudes come from the training ranges (`DECISIONS.md` 2026-12-06).
 - **Validation numbers are optimistic:** detectors, correlator settings and the classifier were all tuned on those weeks. Only the test numbers are unbiased, and they are measured on one 17-day window.
-- **Congestion is mostly missed** (3/13 on test; 0/10 on the last hold-out, after three methods, none of which caught it within the false-incident cap), and **false incidents exceed the budget on the holiday weeks** (1.59/day).
+- **Congestion is mostly missed** (3/13 on test; 0/10 on the last hold-out; 15/1,109 on Milestone 15's more realistic faults; three methods tried, none of which caught it within the false-incident cap), and **false incidents exceed the budget on the holiday weeks** (1.59/day).
 - **The classifier never labels "no fault"** as tuned, so every false incident is mislabeled; on real faults it beats the signature baseline on test, but not overall on Milestone 12's hold-out (12/43 against 11/43 mislabels).
 - **An incident with two faults can still point at the wrong root.** Splitting (Milestone 13) raised the right root from 27.3% to 67.3% of such faults, so about a third are still wrong; for config pushes the right root comes first in 225 of 395. Splitting also raised wrong labels on backhaul incidents; after Milestone 14's rule 12.2% are still wrong, over the 10% bar.
 - **"True" labels are a judgment when faults overlap.** Up to Milestone 14, an incident matching several injected faults was graded against the one sharing the most cells, and a tie went to the lower fault ID. Since Milestone 15 each alarm votes for the fault on its cell at that time. The numbers above use the earlier rule; on 160 development schedules the overall wrong-label rate is 20.9% under both.
-- **The meshed topology (Milestones 10-14) is measured on validation weeks only;** its own test numbers would need a fresh test window. The dying-gasp rates are assumptions from domain knowledge, not measured from any network.
+- **The meshed topology (Milestones 10-15) is measured on validation weeks only;** its own test numbers would need a fresh test window. The dying-gasp and battery-alarm rates are assumptions from domain knowledge, not measured from any network.
 - **A site whose outage began before the evidence window is judged silent** (no dying gasp seen), so its uplinks rank first. Left as it was: fixing it changes ranking after the hold-out judgment, so a fix would need a fresh schedule and its own judgment.
+- **Power loss and a cut uplink can look the same** in the traffic. About one site-power incident in four is still labeled wrong (25.2%, development schedules).
 - **Small scale:** 144 grid squares, one aggregation layer, 73 test faults, and 6 test incidents for the agent (25 questions). The confidence intervals are wide.
 - **The data is from 2013–2014** and covers voice, SMS and internet activity, not modern 5G RAN counters.
 - **Kubernetes is a one-node local cluster.** It shows replicas, load balancing and queue-based autoscaling, not failover across machines; the data services stay in Compose.

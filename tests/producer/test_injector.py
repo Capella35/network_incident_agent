@@ -376,6 +376,20 @@ def test_a_test_schedule_is_never_overwritten(tmp_path: Path, cfg: inj.Config) -
     inj.write_ground_truth([], VAL, cfg, tmp_path, sources=SOURCES)  # validation may be redone
 
 
+def test_a_hold_out_record_is_never_replaced_by_another_schedule(
+    tmp_path: Path, index: topology.Index
+) -> None:
+    with inj.holdout():
+        cfg = inj.load_config()
+        faults = inj.schedule(VAL, index, cfg, loads=FLAT)
+        path = inj.write_ground_truth(faults, VAL, cfg, tmp_path, sources=SOURCES)
+        before = path.read_bytes()
+        inj.write_ground_truth(faults, VAL, cfg, tmp_path, sources=SOURCES)  # the same: fine
+        with pytest.raises(inj.InjectorError, match="never replaced"):
+            inj.write_ground_truth(faults[1:], VAL, cfg, tmp_path, sources=SOURCES)
+    assert path.read_bytes() == before
+
+
 def test_replayed_schedule_must_match_its_ground_truth(
     tmp_path: Path, index: topology.Index, cfg: inj.Config, caplog: pytest.LogCaptureFixture
 ) -> None:

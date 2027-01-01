@@ -37,7 +37,7 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import cache
@@ -249,36 +249,51 @@ def _silent_sites(
 
 
 def outage_power(incident: Incident, inputs: Inputs) -> dict[str, frozenset[PowerKind]]:
-    """For each site of the incident's evidence window that lost service in the outage the
-    incident reports (`_lost_at`), which kinds of SYNTHETIC power message it sent for it: a dying
-    gasp at that interval or the one before (it is sent as the power fails, so an earlier one
-    reports something else); a battery alarm at most `Settings.battery_lookback` intervals before
-    (0: none counts). A site that never lost service there (it only degraded, or is fine) is
-    absent (every site, if no fault type loses power)."""
+    """`power_sent` for the sites of the incident's evidence window."""
+    window = evidence_window(incident, inputs.index)
+    rows = inputs.evidence.filter(
+        pl.col("cell_id").is_in(window.cells),
+        pl.col("interval_start").is_between(window.start, window.end),
+    )
+    return power_sent(
+        rows,
+        inputs.power,
+        opened_at=incident.opened_at,
+        site_of=inputs.index.cell_sites(),
+        battery_lookback=inputs.settings.battery_lookback,
+    )
+
+
+def power_sent(
+    evidence: pl.DataFrame,
+    power: Iterable[PowerEvent],
+    *,
+    opened_at: datetime,
+    site_of: Mapping[str, str],
+    battery_lookback: int,
+) -> dict[str, frozenset[PowerKind]]:
+    """For each site of `evidence` (`evidence.frame` rows) that lost service in the outage an
+    incident opened at `opened_at` reports (`_lost_at`), which kinds of SYNTHETIC power message
+    it sent for it: a dying gasp at that interval or the one before (it is sent as the power
+    fails, so an earlier one reports something else); a battery alarm at most `battery_lookback`
+    intervals before (0: none counts). A site that never lost service there (it only degraded, or
+    is fine) is absent (every site, if no fault type loses power)."""
     if (floor := power_loss_floor()) is None:
         return {}
-    window = evidence_window(incident, inputs.index)
-    site_of = inputs.index.cell_sites()
     down: dict[str, set[datetime]] = {}
-    for cell, at in (
-        inputs.evidence.filter(
-            pl.col("cell_id").is_in(window.cells),
-            pl.col("interval_start").is_between(window.start, window.end),
-            pl.col("traffic_ratio") < floor,
-        )
-        .select("cell_id", "interval_start")
-        .iter_rows()
-    ):
+    lost_service = evidence.filter(pl.col("traffic_ratio") < floor)
+    for cell, at in lost_service.select("cell_id", "interval_start").iter_rows():
         down.setdefault(site_of[cell], set()).add(at)
     before = {PowerKind.DYING_GASP: INTERVAL}
-    if inputs.settings.battery_lookback:
-        before[PowerKind.ON_BATTERY] = inputs.settings.battery_lookback * INTERVAL
+    if battery_lookback:
+        before[PowerKind.ON_BATTERY] = battery_lookback * INTERVAL
+    power = tuple(power)
     sent: dict[str, frozenset[PowerKind]] = {}
     for site, intervals in down.items():
-        lost = _lost_at(intervals, incident)
+        lost = _lost_at(intervals, opened_at)
         sent[site] = frozenset(
             e.kind
-            for e in inputs.power
+            for e in power
             if e.site_id == site and e.kind in before and lost - before[e.kind] <= e.sent_at <= lost
         )
     return sent
@@ -300,11 +315,11 @@ def power_loss_floor() -> float | None:
     )
 
 
-def _lost_at(down: set[datetime], incident: Incident) -> datetime:
+def _lost_at(down: set[datetime], opened_at: datetime) -> datetime:
     """When a site lost service in the outage the incident reports, from its `down` intervals in
     the evidence window (offline evidence covers whole days): the start of the run of them
-    nearest the incident's opening (the last one begun by then, else the first after)."""
-    before = [d for d in down if d <= incident.opened_at]
+    nearest the incident's `opened_at` (the last one begun by then, else the first after)."""
+    before = [d for d in down if d <= opened_at]
     at = max(before) if before else min(down)
     while at - INTERVAL in down:
         at -= INTERVAL
