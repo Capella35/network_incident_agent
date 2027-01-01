@@ -50,6 +50,18 @@ def test_every_kind_of_difference_is_named() -> None:
     ]
 
 
+def test_only_what_an_action_touched_is_left_out_of_the_comparison() -> None:
+    offline = {"I": "abc", "K": "k", "M": "m"}  # incident -> its alarms
+    streamed = {"I": "a", "J": "bc", "K": "k", "X": "m"}
+    assert cc.untouched(streamed, offline, ["I"]) == cc.Untouched({"K", "X"}, {"K", "M"}, set())
+    assert cc.untouched(streamed, offline, []) == cc.Untouched(set(streamed), set(offline), set())
+
+
+def test_a_neighbor_that_took_in_later_alarms_is_named_not_compared() -> None:
+    offline, streamed = {"I": "ab", "N": "n", "K": "k"}, {"I": "a", "N": "bn", "K": "k"}
+    assert cc.untouched(streamed, offline, ["I"]) == cc.Untouched({"K"}, {"K"}, {"N"})
+
+
 def test_render_states_the_verdict_and_the_counts() -> None:
     ok = cc.Report(date(2013, 12, 3), "run-1", 757, 6, 6, "classifier/4", [])
     assert "2013-12-03 (validation, SYNTHETIC faults): MATCH" in cc.render(ok)

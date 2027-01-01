@@ -187,6 +187,23 @@ def test_pacer_speed_spaces_intervals() -> None:
     assert clock.sleeps == pytest.approx([1.0, 1.0])  # 10 data minutes = 1 s at speed 10
 
 
+def test_pacer_holds_nothing_back_before_its_start() -> None:
+    clock = FakeClock()
+    at: list[float] = []
+
+    def settle() -> None:  # takes an hour: the paced part starts after it, not late
+        clock.now += 3600
+        at.append(clock.now)
+
+    pacer = replay.Pacer(
+        speed=10.0, paced_from=_at(20), before_pacing=settle, clock=clock, sleep=clock.sleep
+    )
+    for m in (0, 10, 20, 20, 30):
+        pacer.wait(_at(m))
+    assert len(at) == 1
+    assert clock.sleeps == pytest.approx([1.0])  # only from 20 to 30
+
+
 def test_pacer_max_rate_caps_messages() -> None:
     clock = FakeClock()
     pacer = replay.Pacer(speed=0, max_rate=4.0, clock=clock, sleep=clock.sleep)

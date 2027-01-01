@@ -36,7 +36,7 @@ import argparse
 import logging
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -44,13 +44,12 @@ from typing import Any
 
 import polars as pl
 import psycopg
-from confluent_kafka import KafkaException
 from psycopg import sql
 
 from classification.label import Label, Labeler, label
 from common import alarms, splits
 from common.alarms import AlarmMessage
-from common.db import DbConfigError, DbSettings, Role
+from common.db import DbSettings, Role
 from common.telemetry import INTERVAL
 from correlation import evidence
 from correlation.config import correlator_version, load_settings
@@ -58,7 +57,6 @@ from correlation.pipeline import correlate
 from correlation.rank import Inputs, evidence_lookback
 from correlation.service import PgStore, load_labeler
 from evaluation import detect_check
-from models import cli
 from producer import milan, topology
 from streaming import features, job, offline
 
@@ -223,6 +221,74 @@ def offline_incidents(
     }
 
 
+@dataclass(frozen=True)
+class Untouched:
+    """What human actions left alone: IDs of `streamed` and `offline` incidents to compare, and
+    of the offline `neighbors` that took in alarms an acted-on incident could no longer take
+    (a known limit, milestone 17)."""
+
+    streamed: set[str]
+    offline: set[str]
+    neighbors: set[str]
+
+
+def untouched(
+    streamed: Mapping[str, Collection[str]],
+    offline_: Mapping[str, Collection[str]],
+    decided: Iterable[str],
+) -> Untouched:
+    """Both sides (ID -> alarm IDs) without the `decided` incidents, the offline ones sharing an
+    alarm with those, and the streamed ones sharing an alarm with either or with a neighbor."""
+    acted = {a for i in decided if i in streamed for a in streamed[i]}
+    alone = {i for i, ids in offline_.items() if acted.isdisjoint(ids)}
+    touched = acted | {a for i, ids in offline_.items() if i not in alone for a in ids}
+    mixed = {a for ids in streamed.values() if not touched.isdisjoint(ids) for a in ids}
+    neighbors = {i for i in alone if not mixed.isdisjoint(offline_[i])}
+    touched |= {a for i in neighbors for a in offline_[i]}
+    left = {i for i, ids in streamed.items() if touched.isdisjoint(ids)}
+    return Untouched(left, alone - neighbors, neighbors)
+
+
+@dataclass(frozen=True)
+class Sides:
+    """A finished run's incidents, and the offline correlation of its alarms."""
+
+    streamed: dict[str, Incident]
+    offline: dict[str, Incident]
+    alarms: int
+    classifier: str | None
+
+
+def collect(
+    data_dir: Path,
+    day: date,
+    run: str,
+    spec: features.Spec,
+    *,
+    load: Callable[[str], Labeler],
+    timeout_s: float,
+    final_eval: bool = False,
+) -> Sides:
+    """Waits until the correlator has every alarm of `run` in an incident; the rest as
+    `run_check`."""
+    version = correlator_version(load_settings())
+    with DbSettings.from_env(Role.READONLY).connect() as conn:
+        conn.autocommit = True  # each poll sees the correlator's latest writes
+        store = PgStore(conn, None)
+        log.info("waiting for the correlator to finish %s", run)
+        n_alarms = wait_for_correlator(store, run, version, timeout_s)
+        streamed = streamed_incidents(conn, run, version)
+        stored = store.alarms(run)
+    classifier = classifier_of(streamed)
+    labeler = None if classifier is None else load(alarms.parse_model_version(classifier)[1])
+    offline_ = offline_incidents(data_dir, day, stored, spec, labeler, final_eval=final_eval)
+    return Sides(streamed, offline_, n_alarms, classifier)
+
+
+def report(day: date, run: str, s: Sides, differences: list[str]) -> Report:
+    return Report(day, run, s.alarms, len(s.streamed), len(s.offline), s.classifier, differences)
+
+
 def run_check(
     data_dir: Path,
     checkpoint: Path,
@@ -248,18 +314,8 @@ def run_check(
         timeout_s=timeout_s,
         final_eval=final_eval,
     )
-    with DbSettings.from_env(Role.READONLY).connect() as conn:
-        conn.autocommit = True  # each poll sees the correlator's latest writes
-        store = PgStore(conn, None)
-        log.info("waiting for the correlator to finish %s", run)
-        n_alarms = wait_for_correlator(store, run, version, timeout_s)
-        streamed = streamed_incidents(conn, run, version)
-        stored = store.alarms(run)
-    classifier = classifier_of(streamed)
-    labeler = None if classifier is None else load(alarms.parse_model_version(classifier)[1])
-    offline_ = offline_incidents(data_dir, day, stored, spec, labeler, final_eval=final_eval)
-    differences = compare(streamed, offline_)
-    return Report(day, run, n_alarms, len(streamed), len(offline_), classifier, differences)
+    sides = collect(data_dir, day, run, spec, load=load, timeout_s=timeout_s, final_eval=final_eval)
+    return report(day, run, sides, compare(sides.streamed, sides.offline))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -286,14 +342,7 @@ def main(argv: list[str] | None = None) -> int:
             timeout_s=args.timeout,
             final_eval=args.final_eval,
         )
-    except (
-        detect_check.CheckError,
-        DbConfigError,
-        psycopg.Error,
-        KafkaException,
-        OSError,
-        *cli.RUN_ERRORS,
-    ) as exc:
+    except detect_check.CHECK_ERRORS as exc:
         log.error("%s", exc)
         return 1
     print(render(r), flush=True)
