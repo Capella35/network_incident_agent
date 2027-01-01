@@ -5,18 +5,19 @@
 
 Every other measurement replays days as fast as it can. Here the service's own `Correlator` runs
 in memory on a fake clock: an interval's telemetry and alarms arrive when the interval ends, the
-detector beats, and the correlator is asked what is final then and once more after its quiet
-time. Diagnosis only; nothing is stored.
+detector beats, and the correlator is asked what to store then and once more after its quiet
+time. Nothing is stored.
 
 **The harness must be right first:** the same store and class, given every alarm at once as a
 fast replay does, has to give exactly the offline incidents (`correlation.pipeline`), else
 ValueError and no result.
 
-Paths: the service as shipped; without the quiet rule (its lateness margin is a day); and without
-both (an incident is written once settled). A fault's delay runs from its onset to the first
-incident **written** that matches it, in intervals; 0 is the interval of the onset, as for alarms.
-**Single** faults share no offline incident with another impact fault. Validation days (Rule 7),
-SYNTHETIC faults: the stored tuning schedule and development seeds, never judgment ones.
+Reported for the live run: the incidents stored at the end and how many differ from the offline
+ones (missing, extra, or with other alarms, root candidates or violations); how many incidents
+shown were withdrawn; and what an engineer saw **first**: a fault's delay runs from its onset to
+the first incident shown that matches it, in intervals (0 is the interval of the onset, as for
+alarms). **Single** faults share no offline incident with another impact fault. Validation days
+(Rule 7), SYNTHETIC faults: the stored tuning schedule and development seeds, never judgment ones.
 """
 
 from __future__ import annotations
@@ -38,7 +39,6 @@ import mlflow
 import numpy as np
 import polars as pl
 
-from classification.label import Labeled
 from common import splits
 from common.alarms import AlarmMessage
 from common.changes import ChangeEvent
@@ -48,7 +48,13 @@ from common.telemetry import INTERVAL
 from correlation.config import correlator_version, load_settings
 from correlation.pipeline import Correlated, correlate
 from correlation.rank import EvidenceWindow
-from correlation.service import Correlator, Heartbeat, ServiceConfig, load_service_config
+from correlation.service import (
+    Correlator,
+    Heartbeat,
+    Resumed,
+    Update,
+    load_service_config,
+)
 from evaluation import correlation_report, ground_truth, labels, metrics, validation_report
 from evaluation.ground_truth import Fault
 from evaluation.many_schedules import DEVELOPMENT
@@ -58,20 +64,7 @@ from producer import data_prep, injector, replay
 
 log = logging.getLogger("evaluation.live_speed")
 
-NEVER = 1e9  # seconds: a quiet rule that never fires
-OFFLINE, SHIPPED = "offline (fast replay)", "live, as shipped"
-
-
-def live_configs() -> dict[str, ServiceConfig]:
-    shipped = load_service_config()
-    no_quiet = shipped.model_copy(update={"idle_flush_seconds": NEVER})
-    return {
-        SHIPPED: shipped,
-        "live, no quiet rule": no_quiet,
-        "live, no quiet rule, no lateness margin": no_quiet.model_copy(
-            update={"lateness_intervals": 0}
-        ),
-    }
+OFFLINE, LIVE = "offline (fast replay)", "live"
 
 
 @dataclass
@@ -84,12 +77,17 @@ class MemoryStore:
     at: datetime  # the latest interval that has ended
     busy_at: datetime | None = None
     alarms: list[AlarmMessage] = field(default_factory=list)
+    incidents: dict[str, Correlated] = field(default_factory=dict)  # as stored now
+    withdrawn: set[str] = field(default_factory=set)
 
     def open_runs(self, version: str) -> list[str]:
         return sorted({a.replay_run_id for a in self.alarms})
 
-    def unwritten(self, run: str, version: str) -> tuple[list[AlarmMessage], set[str]]:
-        return list(self.alarms), set()
+    def resume(self, run: str, version: str) -> Resumed:
+        return Resumed(list(self.alarms), set(), {})
+
+    def decided(self, incident_ids: Iterable[str]) -> set[str]:
+        return set()  # no operator in the harness (tests/correlation/test_service.py has one)
 
     def stored_ids(self, alarm_ids: Iterable[str]) -> set[str]:
         return set(alarm_ids)
@@ -116,7 +114,14 @@ class MemoryStore:
     def detector_busy_at(self) -> datetime | None:
         return self.busy_at
 
-    def write(self, written: Sequence[Labeled]) -> None: ...
+    def write(self, update: Update) -> bool:
+        for i in update.withdrawn:
+            del self.incidents[i]
+            self.withdrawn.add(i)
+        for w in update.incidents:
+            self.incidents[w.correlated.incident.incident_id] = w.correlated
+        return True
+
     def heartbeat(self, beat: Heartbeat) -> None: ...
 
 
@@ -140,41 +145,42 @@ def fast(messages: Sequence[AlarmMessage], store: MemoryStore, make: Make) -> li
     return [w.correlated for w in service.due(cfg)]
 
 
+@dataclass(frozen=True)
+class Lived:
+    """A live run: every version of an incident shown, those stored at the end, those withdrawn."""
+
+    shown: list[Written]  # in time order
+    final: list[Correlated]
+    withdrawn: set[str]
+
+
 def live(
     messages: Sequence[AlarmMessage],
     store: MemoryStore,
     make: Make,
     *,
-    cfg: ServiceConfig,
     start: datetime,
     end: datetime,
-) -> list[Written]:
-    """One interval at a time from `start` to `end`; what is still pending then is finished."""
+) -> Lived:
+    """One interval at a time from `start` to `end`."""
     arriving: dict[datetime, list[AlarmMessage]] = defaultdict(list)
     for m in messages:
         arriving[m.interval_start].append(m)
-    quiet = timedelta(seconds=load_service_config().idle_flush_seconds)
+    cfg = load_service_config()
     now = [start]
     service = make(store, lambda: now[0])
-    out: list[Written] = []
-
-    def take(at: ServiceConfig) -> None:
-        out.extend(Written(w.correlated, now[0] - INTERVAL) for w in service.due(at))
-
+    shown: list[Written] = []
     store.at = start
     while store.at <= end:
         now[0] = store.busy_at = store.at + INTERVAL
         new = arriving.get(store.at, [])
         store.alarms.extend(new)
         service.add(new)
-        take(cfg)
-        now[0] += quiet
-        take(cfg)
+        for quiet in (0.0, cfg.idle_flush_seconds):
+            now[0] += timedelta(seconds=quiet)
+            shown += [Written(w.correlated, now[0] - INTERVAL) for w in service.due(cfg)]
         store.at += INTERVAL
-    store.at = end
-    now[0] += quiet
-    take(load_service_config())
-    return out
+    return Lived(shown, list(store.incidents.values()), store.withdrawn)
 
 
 @dataclass(frozen=True)
@@ -185,8 +191,11 @@ class Tally:
     false: int = 0
     single: int = 0  # single faults with an incident
     several: int = 0  # of those, with 2 or more
-    root_first: int = 0  # of those, the first incident written ranks the root #1
-    delays: tuple[float, ...] = ()  # detected impact faults, onset to first incident written
+    root_first: int = 0  # of those, the first incident ranks the root #1
+    delays: tuple[float, ...] = ()  # detected impact faults, onset to first incident
+    shown: int = 0  # incidents ever shown
+    withdrawn: int = 0  # of those, gone later
+    differ: int = 0  # incidents not exactly as offline
 
     def __add__(self, other: Tally) -> Tally:
         return Tally(*(a + b for a, b in zip(astuple(self), astuple(other), strict=True)))
@@ -213,6 +222,24 @@ def tally(written: Sequence[Written], faults: Sequence[Fault], single: set[str])
             known[i].rank_in(first[i].correlated.ranking.candidates) == 1 for i in alone
         ),
         delays=tuple((w.delay_from - known[i].onset) / INTERVAL for i, w in first.items()),
+    )
+
+
+def tally_live(
+    lived: Lived, offline: Sequence[Correlated], faults: Sequence[Fault], single: set[str]
+) -> Tally:
+    """The final incidents, with the delay and the root of the first version shown that matches
+    each fault (it may join an incident already open)."""
+    final = tally([Written(c, c.incident.opened_at) for c in lived.final], faults, single)
+    first = tally(lived.shown, faults, single)
+    ours, theirs = by_id(lived.final), by_id(offline)
+    return replace(
+        final,
+        root_first=first.root_first,
+        delays=first.delays,
+        shown=len({w.correlated.incident.incident_id for w in lived.shown}),
+        withdrawn=len(lived.withdrawn),
+        differ=sum(ours.get(i) != theirs.get(i) for i in ours.keys() | theirs.keys()),
     )
 
 
@@ -281,9 +308,8 @@ def score(data_dir: Path, seed: int | None) -> tuple[str, tuple[float, ...], dic
     start = rows["interval_start"].min()
     if not isinstance(start, datetime):
         raise ValueError("no telemetry")
-    for name, cfg in live_configs().items():
-        written = live(messages, store(), make, cfg=cfg, start=start, end=end)
-        paths[name] = tally(written, truth.faults, single)
+    lived = live(messages, store(), make, start=start, end=end)
+    paths[LIVE] = tally_live(lived, offline, truth.faults, single)
     return truth.fingerprint, alarm_delays(messages, truth.faults), paths
 
 
@@ -309,15 +335,17 @@ def render(
         f"offline incidents on every schedule. Code {tracking.code_version()}.",
         "",
         "| Path | Incidents | False per day | Single faults with 2+ incidents "
-        "| First incident ranks the root #1 | Median delay to an incident, intervals (<= 2) |",
-        "|---|---:|---:|---:|---:|---|",
-        f"| *first alarm* | | | | | {_delay(delays)} |",
+        "| First incident ranks the root #1 | Median delay to an incident, intervals (<= 2) "
+        "| Not as offline | Withdrawn |",
+        "|---|---:|---:|---:|---:|---|---:|---:|",
+        f"| *first alarm* | | | | | {_delay(delays)} | | |",
     ]
     for name, t in paths.items():
         lines.append(
             f"| {name} | {t.incidents} | {t.false / days:.2f} | {t.several}/{t.single} "
             f"({t.several / t.single:.1%}) | {t.root_first}/{t.single} "
-            f"({t.root_first / t.single:.1%}) | {_delay(t.delays)} |"
+            f"({t.root_first / t.single:.1%}) | {_delay(t.delays)} | {t.differ} "
+            f"| {f'{t.withdrawn}/{t.shown} ({t.withdrawn / t.shown:.1%})' if t.shown else 'n/a'} |"
         )
     return "\n".join([*lines, ""])
 

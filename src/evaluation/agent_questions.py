@@ -175,7 +175,7 @@ def cases_for(
 _INCIDENTS = (
     "SELECT incident_id, opened_at, updated_at, affected_cells, reported_description, "
     "root_candidates "
-    "FROM incidents WHERE replay_run_id = %s ORDER BY opened_at, incident_id"
+    "FROM incidents WHERE replay_run_id = %s AND NOT withdrawn ORDER BY opened_at, incident_id"
 )
 _CHANGES = (
     "SELECT c.change_id, c.applied_at, n.node_id AS cell_id FROM change_events c "

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import pytest
 
 from console import actions
@@ -12,12 +14,13 @@ PLAIN = next(name for name, a in LIFE.actions.items() if not a.corrects and LIFE
 REAL = next(f for f in DOMAIN.faults.values() if f.is_real and len(f.severities) == 1)
 NONE = next(f for f in DOMAIN.faults.values() if not f.is_real)
 ROOT = NODE[REAL.root_levels[0]]
+SEEN = datetime(2026, 12, 31, 9, 0, tzinfo=UTC)  # the version the operator was shown
 OK = Correction(REAL.name, ROOT, "seen on site")
 
 
 def _act(conn: FakeConn, action: str, correction: Correction | None = None) -> str:
     return actions.act(
-        conn, incident_id="INC-1", action=action, operator="anna", correction=correction
+        conn, incident_id="INC-1", action=action, operator="anna", seen=SEEN, correction=correction
     )
 
 
@@ -49,7 +52,7 @@ def test_an_action_updates_status_and_appends_its_audit_row() -> None:
     conn = FakeConn(LIFE.initial)
     to = _act(conn, PLAIN)
     assert to == LIFE.actions[PLAIN].to
-    assert conn.written[0] == ("UPDATE", (to, "anna", None, "INC-1", LIFE.initial))
+    assert conn.written[0] == ("UPDATE", (to, "anna", None, "INC-1", LIFE.initial, SEEN))
     (audit,) = conn.audit()
     assert audit[:5] == ("INC-1", "anna", PLAIN, LIFE.initial, to)
     assert audit[5].obj == {}
@@ -142,5 +145,5 @@ def test_refusals_write_nothing() -> None:
 def test_no_operator_no_action() -> None:
     conn = FakeConn(LIFE.initial)
     with pytest.raises(Refused, match="no logged-in operator"):
-        actions.act(conn, incident_id="INC-1", action=PLAIN, operator="")
+        actions.act(conn, incident_id="INC-1", action=PLAIN, operator="", seen=SEEN)
     assert conn.written == []

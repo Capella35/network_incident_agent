@@ -32,11 +32,12 @@ log = logging.getLogger("agent.service")
 # console login (`console.auth`: lowercase, no spaces), so no operator's drafts can be hidden.
 EVAL_OPERATOR = "(agent eval)"
 DRAFT_QUESTION = "What is the most likely root cause of this incident, and which fault type?"
-_RUN_OF = "SELECT replay_run_id FROM incidents WHERE incident_id = %s"
+_RUN_OF = "SELECT replay_run_id FROM incidents WHERE incident_id = %s AND NOT withdrawn"
 _REUSABLE = (
     "SELECT r.run_id FROM agent_runs r JOIN incidents i USING (incident_id) "
     "WHERE r.incident_id = %s AND r.question = %s AND r.provider = %s AND r.model = %s "
-    "AND r.operator <> %s AND r.status = %s AND i.settled AND r.started_at >= now() - %s "
+    "AND r.operator <> %s AND r.status = %s AND i.settled "
+    "AND r.started_at > i.stored_at AND r.started_at >= now() - %s "
     "AND r.started_at > coalesce((SELECT max(a.at) FROM incident_audit a "
     "WHERE a.incident_id = r.incident_id), '-infinity') "
     "ORDER BY r.started_at DESC LIMIT 1"
@@ -83,9 +84,9 @@ def run_of(conn: Any, incident_id: str) -> str:
 def reusable(conn: Any, question: Question, env: Mapping[str, str] | None = None) -> Any | None:
     """The ID of the latest verified draft that already answers `question`, or None: same
     incident, question text, provider and model; asked by an operator (never an eval run, which
-    may have seen an injected report); the incident settled and no human action on it since; and
-    younger than `agent.yaml`'s cache age. A hit makes no LLM call; it is logged (C6). Raises
-    `AgentDisabled` as `llm_settings`."""
+    may have seen an injected report); the incident settled, and neither changed
+    nor acted on by a human since; and younger than `agent.yaml`'s cache age. A hit makes no LLM
+    call; it is logged (C6). Raises `AgentDisabled` as `llm_settings`."""
     cfg = load_config()
     settings = llm_settings(cfg, env)
     params = (

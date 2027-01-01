@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from psycopg.types.json import Jsonb
@@ -107,7 +108,7 @@ def target(status: str, action: str, correction: Correction | None) -> str:
 _SET = (
     "UPDATE incidents SET status = %s, human_decision_by = %s, "
     "human_correction = COALESCE(%s, human_correction) "
-    "WHERE incident_id = %s AND status = %s"
+    "WHERE incident_id = %s AND status = %s AND stored_at = %s"
 )
 _AUDIT = insert_into(
     "incident_audit", ("incident_id", "actor", "action", "from_status", "to_status", "details")
@@ -120,20 +121,24 @@ def act(
     incident_id: str,
     action: str,
     operator: str,
+    seen: datetime,
     correction: Correction | None = None,
 ) -> str:
     """Take `action` on `incident_id` as `operator` (the logged-in human) over `conn` (a
-    `console_writer` connection); returns the new status. The update only applies if the status
-    is still the one the transition was checked against, so two operators acting at once
-    cannot both move it. Raises Refused if the incident is unknown, the action is not allowed,
-    a corrected root is outside the incident (`correctable_roots`), or the status changed
-    meanwhile; nothing is written then."""
+    `console_writer` connection); returns the new status. `seen`: the `stored_at` of the version
+    the operator was shown. The update only applies if that is still the stored version (an
+    incident changes while alarms join it, milestone 16) and the status is still the one the
+    transition was checked against, so two operators acting at once cannot both move it.
+    Raises Refused if the incident is unknown, the action is not allowed, a corrected root is
+    outside the incident (`correctable_roots`), or the incident changed meanwhile; nothing is
+    written then."""
     if not operator:
         raise Refused("no logged-in operator")
     stored = None if correction is None else correction.stored()
     with conn.transaction():
         row = conn.execute(
-            "SELECT status, affected_cells, root_candidates FROM incidents WHERE incident_id = %s",
+            "SELECT status, affected_cells, root_candidates FROM incidents "
+            "WHERE incident_id = %s AND NOT withdrawn",
             (incident_id,),
         ).fetchone()
         if row is None:
@@ -144,9 +149,9 @@ def act(
         if root is not None and root not in correctable_roots(conn, cells, candidates):
             raise Refused(f"{root} is not a candidate or in {incident_id}'s own topology")
         json = None if stored is None else Jsonb(stored)
-        updated = conn.execute(_SET, (to, operator, json, incident_id, status)).rowcount
+        updated = conn.execute(_SET, (to, operator, json, incident_id, status, seen)).rowcount
         if updated != 1:
-            raise Refused(f"{incident_id} changed meanwhile; reload it")
+            raise Refused(f"{incident_id} changed meanwhile: check it as it is now, then act")
         details = {} if stored is None else {"correction": stored}
         conn.execute(_AUDIT, (incident_id, operator, action, status, to, Jsonb(details)))
     return to

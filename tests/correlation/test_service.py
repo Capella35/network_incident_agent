@@ -70,7 +70,10 @@ def rows(
 @dataclass
 class FakeStore:
     alarms: list[AlarmMessage] = field(default_factory=list)  # Postgres `alarms`
-    written: list[Labeled] = field(default_factory=list)
+    incidents: dict[str, Labeled] = field(default_factory=dict)  # as stored now
+    final: set[str] = field(default_factory=set)
+    human: set[str] = field(default_factory=set)  # a human acted on these
+    acting: set[str] = field(default_factory=set)  # ... and on these during the next write
     beats: list[svc.Heartbeat] = field(default_factory=list)
     busy_at: datetime | None = None
     last: datetime | None = None
@@ -83,14 +86,23 @@ class FakeStore:
     power_events: list[PowerEvent] = field(default_factory=list)
 
     def _done(self) -> set[str]:
-        return {a for w in self.written for a in w.correlated.incident.alarm_ids}
+        closed = (w for i, w in self.incidents.items() if i in self.final | self.human)
+        return {a for w in closed for a in w.correlated.incident.alarm_ids}
 
     def open_runs(self, version: str) -> list[str]:
         return sorted({a.replay_run_id for a in self.alarms if a.alarm_id not in self._done()})
 
-    def unwritten(self, run: str, version: str) -> tuple[list[AlarmMessage], set[str]]:
+    def resume(self, run: str, version: str) -> svc.Resumed:
         mine = [a for a in self.alarms if a.replay_run_id == run]
-        return [a for a in mine if a.alarm_id not in self._done()], self._done()
+        shown = {
+            i: svc.Shown(frozenset(w.correlated.incident.alarm_ids), w.correlated.incident.settled)
+            for i, w in self.incidents.items()
+            if w.correlated.incident.replay_run_id == run and i not in self.final | self.human
+        }
+        return svc.Resumed([a for a in mine if a.alarm_id not in self._done()], self._done(), shown)
+
+    def decided(self, incident_ids: Iterable[str]) -> set[str]:
+        return set(incident_ids) & self.human
 
     def stored_ids(self, alarm_ids: Iterable[str]) -> set[str]:
         return set(alarm_ids) - self.unstored
@@ -119,9 +131,17 @@ class FakeStore:
     def detector_busy_at(self) -> datetime | None:
         return self.busy_at
 
-    def write(self, written: Sequence[Labeled]) -> None:
+    def write(self, update: svc.Update) -> bool:
+        self.human, self.acting = self.human | self.acting, set()
+        changed = {w.correlated.incident.incident_id: w for w in update.incidents}
+        if self.human & (changed.keys() | update.withdrawn | update.final):
+            return False
         self.events.append("write")
-        self.written += written
+        self.incidents = {
+            i: w for i, w in (self.incidents | changed).items() if i not in update.withdrawn
+        }
+        self.final |= update.final
+        return True
 
     def heartbeat(self, beat: svc.Heartbeat) -> None:
         self.beats.append(beat)
@@ -178,25 +198,86 @@ def test_the_run_s_power_events_reach_the_ranking(monkeypatch: pytest.MonkeyPatc
     assert c.due(CFG) and seen == [tuple(store.power_events)]
 
 
-def test_a_quiet_run_is_finished_and_a_later_alarm_starts_a_new_incident() -> None:
+def _quiet(c: svc.Correlator, store: FakeStore, clock: Clock, *at: AlarmMessage) -> list[Labeled]:
+    """One live step: the alarms, telemetry up to the last of them, then quiet."""
+    c.add(at)
+    store.last = max([a.interval_start for a in at] + ([store.last] if store.last else []))
+    clock.advance(61)
+    return c.due(CFG)
+
+
+def test_a_quiet_run_s_incidents_are_shown_and_stay_open() -> None:
     store, clock = FakeStore(), Clock()
     c = _correlator(store, clock)
     c.add([alarm("CELL-1-1", 0), alarm("CELL-3-1", 9)])
     store.last = t(12)  # telemetry reached t(12): the t(9) incident is not settled there
     clock.advance(61)
-    finished = c.due(CFG)
-    incidents = [w.correlated.incident for w in finished]
+    incidents = [w.correlated.incident for w in c.due(CFG)]
     assert [(i.affected_cells, i.settled) for i in incidents] == [
         (("CELL-1-1",), True),
-        (("CELL-3-1",), False),  # written anyway: the run is finished
+        (("CELL-3-1",), False),
     ]
-    assert c.pending() == 0
+    assert c.pending() == 0 and not store.final
     assert c.due(CFG) == []
-    c.add([alarm("CELL-3-1", 10)])  # resumed: never regroups a written incident
+    (again,) = _quiet(c, store, clock, alarm("CELL-3-1", 10))  # the same record, updated
+    assert again.correlated.incident.incident_id == incidents[1].incident_id
+    assert len(again.correlated.incident.alarm_ids) == 2
+    assert len(store.incidents) == 2
+
+
+def test_an_incident_settled_a_margin_ago_is_final() -> None:
+    store, clock = FakeStore(), Clock()
+    c = _correlator(store, clock)
+    (first,) = _quiet(c, store, clock, alarm("CELL-1-1", 0))
+    store.last, store.busy_at = t(17), clock()  # settle 6 + lateness 10 later, without an alarm
     clock.advance(61)
-    (again,) = c.due(CFG)
-    assert again.correlated.incident.alarm_ids == (alarm("CELL-3-1", 10).alarm_id,)
-    assert again.correlated.incident.incident_id != incidents[1].incident_id
+    assert [w.correlated.incident.settled for w in c.due(CFG)] == [True]
+    assert store.final == {first.correlated.incident.incident_id}
+    (late,) = _quiet(c, store, clock, alarm("CELL-1-1", 1))  # too late: another incident
+    assert late.correlated.incident.incident_id not in store.final
+    assert len(store.incidents) == 2
+
+
+def test_an_incident_merged_into_another_is_withdrawn() -> None:
+    store, clock = FakeStore(), Clock()
+    c = _correlator(store, clock)
+    (shown,) = _quiet(c, store, clock, alarm("CELL-1-1", 1))
+    _quiet(c, store, clock, alarm("CELL-1-1", 0))  # out of order: an earlier first alarm
+    (kept,) = store.incidents.values()
+    assert kept.correlated.incident.incident_id != shown.correlated.incident.incident_id
+    assert len(kept.correlated.incident.alarm_ids) == 2
+
+
+@pytest.mark.parametrize("meanwhile", [False, True])
+def test_an_incident_a_human_acted_on_never_changes(meanwhile: bool) -> None:
+    """Rule 4, also when the human acts while the update is being written."""
+    store, clock = FakeStore(), Clock()
+    c = _correlator(store, clock)
+    (shown,) = _quiet(c, store, clock, alarm("CELL-1-1", 0))
+    i = shown.correlated.incident.incident_id
+    (store.acting if meanwhile else store.human).add(i)
+    later = _quiet(c, store, clock, alarm("CELL-1-1", 1))
+    later = later or c.due(CFG)  # refused at the write: grouped again at the next poll
+    assert [w.correlated.incident.alarm_ids for w in later] == [(alarm("CELL-1-1", 1).alarm_id,)]
+    store.last, store.busy_at = t(40), clock()
+    clock.advance(61)
+    c.due(CFG)
+    assert store.incidents[i] == shown and i not in store.final
+    assert len(store.incidents) == 2
+
+
+def test_a_restart_goes_on_with_the_incidents_still_open() -> None:
+    store, clock = FakeStore(), Clock()
+    a, b = alarm("CELL-1-1", 0), alarm("CELL-1-1", 1)
+    store.alarms = [a]
+    (shown,) = _quiet(_correlator(store, clock), store, clock, a)
+    restarted = _correlator(store, clock)
+    assert restarted.rebuild() == 0  # its one alarm is in a stored incident
+    clock.advance(61)
+    assert restarted.due(CFG) == []  # unchanged: not written (or labeled) again
+    (grown,) = _quiet(restarted, store, clock, b)
+    assert grown.correlated.incident.incident_id == shown.correlated.incident.incident_id
+    assert len(store.incidents) == 1
 
 
 def test_an_incident_waits_for_its_evidence_then_records_the_gap() -> None:
@@ -240,8 +321,8 @@ def test_a_restart_rebuilds_every_open_run_and_drops_written_alarms() -> None:
     c = _correlator(store, clock)
     assert c.rebuild() == 3  # both runs, without waiting for a message
     clock.advance(61)
-    store.written = c.due(CFG)
-    assert len(store.written) == 2
+    assert len(c.due(CFG)) == 2
+    store.final = set(store.incidents)
     restarted = _correlator(store, Clock())
     assert restarted.rebuild() == 0  # nothing open any more
     assert restarted.add([*first, *other]) == 0  # redelivered: all already written
