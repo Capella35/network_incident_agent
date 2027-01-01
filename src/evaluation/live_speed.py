@@ -16,7 +16,11 @@ Reported for the live run: the incidents stored at the end and how many differ f
 ones (missing, extra, or with other alarms, root candidates, violations or report text); how many
 incidents shown were withdrawn; and what an engineer saw **first**: a fault's delay runs from its
 onset to the first incident shown that matches it, in intervals (0 is the interval of the onset,
-as for alarms). **Single** faults share no offline incident with another impact fault. Validation
+as for alarms). **Single** faults share no offline incident with another impact fault.
+
+**A simulated operator** (milestone 17; in memory, never the database) then approves incidents
+after each wait of `OPERATORS`, one per offline incident: a frozen incident's
+later alarms open another, and this counts how often. Validation
 days (Rule 7), SYNTHETIC faults: the stored tuning schedule and development seeds, never judgment
 ones.
 """
@@ -27,7 +31,7 @@ import argparse
 import logging
 import sys
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import astuple, dataclass, field, replace
 from datetime import datetime, timedelta
@@ -63,6 +67,7 @@ from evaluation import (
     report,
     validation_report,
 )
+from evaluation.correlate_check import untouched
 from evaluation.ground_truth import Fault
 from evaluation.mesh_bars import IMPACTS, MAX_DELAY, SEVERAL
 from models import cli, tracking, tune
@@ -71,6 +76,9 @@ from producer import data_prep, injector, replay
 log = logging.getLogger("evaluation.live_speed")
 
 OFFLINE, LIVE = "offline (fast replay)", "live"
+# How long an incident is shown before the simulated operator approves it (minutes), and whether
+# only every second one is: then the others show what an approval does to its neighbours.
+OPERATORS = ((0, False), (30, False), (60, False), (120, False), (60, True))
 
 
 @dataclass
@@ -88,6 +96,7 @@ class MemoryStore:
     alarms: list[AlarmMessage] = field(default_factory=list)
     incidents: dict[str, Labeled] = field(default_factory=dict)  # as stored now
     withdrawn: set[str] = field(default_factory=set)
+    approved: dict[str, Labeled] = field(default_factory=dict)  # as the operator approved them
 
     def open_runs(self, version: str) -> list[str]:
         return sorted({a.replay_run_id for a in self.alarms})
@@ -96,7 +105,7 @@ class MemoryStore:
         return Resumed(list(self.alarms), set(), [], {})
 
     def decided(self, incident_ids: Iterable[str]) -> set[str]:
-        return set()  # no operator in the harness (tests/correlation/test_service.py has one)
+        return self.approved.keys() & set(incident_ids)
 
     def stored_ids(self, alarm_ids: Iterable[str]) -> set[str]:
         return set(alarm_ids)
@@ -134,6 +143,30 @@ class MemoryStore:
     def heartbeat(self, beat: Heartbeat) -> None: ...
 
 
+@dataclass
+class Operator:
+    """Approves an incident once it has been shown for `wait`; at most one per offline incident
+    (`origin`: alarm ID -> offline incident), so what an approval left behind is not approved."""
+
+    wait: timedelta
+    origin: Mapping[str, str]
+    half: bool = False  # only the offline incidents whose ID ends in an even digit
+    since: dict[str, datetime] = field(default_factory=dict)  # incident -> first shown
+    done: set[str] = field(default_factory=set)  # offline incidents acted on
+
+    def act(self, store: MemoryStore) -> None:
+        for i, w in store.incidents.items():
+            shown_for = store.at - self.since.setdefault(i, store.at)
+            if i in store.approved or shown_for < self.wait:
+                continue
+            whole = {self.origin[a] for a in w.correlated.incident.alarm_ids}
+            if self.half and any(int(o[-1], 16) % 2 for o in whole):
+                continue
+            if self.done.isdisjoint(whole):
+                store.approved[i] = w
+                self.done |= whole
+
+
 @dataclass(frozen=True)
 class Written:
     correlated: Correlated
@@ -161,6 +194,7 @@ class Lived:
     shown: list[Written]  # in time order
     final: list[Labeled]
     withdrawn: set[str]
+    approved: dict[str, Labeled]
 
 
 def live(
@@ -170,8 +204,9 @@ def live(
     *,
     start: datetime,
     end: datetime,
+    operator: Operator | None = None,
 ) -> Lived:
-    """One interval at a time from `start` to `end`."""
+    """One interval at a time from `start` to `end`; `operator` looks at the end of each."""
     arriving: dict[datetime, list[AlarmMessage]] = defaultdict(list)
     for m in messages:
         arriving[m.interval_start].append(m)
@@ -188,8 +223,10 @@ def live(
         for quiet in (0.0, cfg.idle_flush_seconds):
             now[0] += timedelta(seconds=quiet)
             shown += [Written(w.correlated, now[0] - INTERVAL) for w in service.due(cfg)]
+        if operator is not None:
+            operator.act(store)
         store.at += INTERVAL
-    return Lived(shown, list(store.incidents.values()), store.withdrawn)
+    return Lived(shown, list(store.incidents.values()), store.withdrawn, store.approved)
 
 
 @dataclass(frozen=True)
@@ -259,6 +296,61 @@ def tally_live(
     )
 
 
+@dataclass(frozen=True)
+class Approvals:
+    """What approving after one wait did. Counts add up over schedules; `alarms` join."""
+
+    alarms: tuple[int, ...] = ()  # of each approved incident, when approved
+    changed: int = 0  # approved incidents not as approved at the end
+    split: int = 0  # approved incidents with a further one from the same offline incident
+    further: int = 0  # those further incidents
+    same_root: int = 0  # of those, with the approved one's root
+    several: int = 0  # single faults with 2 or more incidents
+    compared: int = 0  # offline incidents that share no alarm with an approved one
+    differ: int = 0  # of those, not stored exactly so
+
+    def __add__(self, other: Approvals) -> Approvals:
+        return Approvals(*(a + b for a, b in zip(astuple(self), astuple(other), strict=True)))
+
+
+def _alarm_ids(found: Mapping[str, Labeled]) -> dict[str, tuple[str, ...]]:
+    return {i: w.correlated.incident.alarm_ids for i, w in found.items()}
+
+
+def origins(offline: Mapping[str, Labeled]) -> dict[str, str]:
+    """Alarm ID -> the offline incident that holds it."""
+    return {a: i for i, alarm_ids in _alarm_ids(offline).items() for a in alarm_ids}
+
+
+def approvals(
+    lived: Lived, offline: Sequence[Labeled], faults: Sequence[Fault], single: set[str]
+) -> Approvals:
+    """What `lived`, run with an `Operator`, shows at the end."""
+    ours, theirs = by_id(lived.final), by_id(offline)
+    origin = origins(theirs)
+    from_: dict[str, set[str]] = defaultdict(set)  # offline incident -> final ones
+    for i, alarm_ids in _alarm_ids(ours).items():
+        for a in alarm_ids:
+            from_[origin[a]].add(i)
+    further = {
+        i: set[str]().union(*(from_[origin[a]] for a in w.correlated.incident.alarm_ids)) - {i}
+        for i, w in lived.approved.items()
+    }
+    roots = {i: w.correlated.ranking.candidates[0].node_id for i, w in ours.items()}
+    left = untouched(_alarm_ids(ours), _alarm_ids(theirs), lived.approved)
+    alone = left.offline | left.neighbors
+    return Approvals(
+        alarms=tuple(len(w.correlated.incident.alarm_ids) for w in lived.approved.values()),
+        changed=sum(ours.get(i) != w for i, w in lived.approved.items()),
+        split=sum(bool(x) for x in further.values()),
+        further=sum(len(x) for x in further.values()),
+        same_root=sum(roots[j] == roots[i] for i, x in further.items() for j in x),
+        several=tally([w.correlated for w in lived.final], faults, single).several,
+        compared=len(alone),
+        differ=sum(ours.get(i) != theirs[i] for i in alone),
+    )
+
+
 def single_faults(offline: Sequence[Correlated], faults: Sequence[Fault]) -> set[str]:
     """The impact faults whose every offline incident matches no other impact fault."""
     seen: set[str] = set()
@@ -272,9 +364,19 @@ def single_faults(offline: Sequence[Correlated], faults: Sequence[Fault]) -> set
     return seen - shared
 
 
-def score(data_dir: Path, seed: int | None) -> tuple[str, tuple[float, ...], dict[str, Tally]]:
-    """(schedule fingerprint, alarm delays, path -> tally) of development `seed` (None: the
-    stored tuning schedule). ValueError if a fast replay does not equal the offline run."""
+@dataclass(frozen=True)
+class Scored:
+    """One schedule."""
+
+    fingerprint: str
+    alarm_delays: tuple[float, ...]
+    paths: dict[str, Tally]
+    approved: dict[tuple[int, bool], Approvals]  # by `OPERATORS`
+
+
+def score(data_dir: Path, seed: int | None) -> Scored:
+    """Development `seed` (None: the stored tuning schedule). ValueError if a fast
+    replay does not equal the offline run."""
     split = splits.Split.VALIDATION
     days = list(data_prep.require_processed_days(data_dir, split))
     with (
@@ -316,7 +418,12 @@ def score(data_dir: Path, seed: int | None) -> tuple[str, tuple[float, ...], dic
         OFFLINE: tally(found, truth.faults, single),
         LIVE: tally_live(lived, offline, truth.faults, single),
     }
-    return truth.fingerprint, alarms, paths
+    approved = {}
+    for minutes, half in OPERATORS:
+        operator = Operator(timedelta(minutes=minutes), origins(by_id(offline)), half)
+        acted = live(messages, store(), make, start=start, end=end, operator=operator)
+        approved[minutes, half] = approvals(acted, offline, truth.faults, single)
+    return Scored(truth.fingerprint, alarms, paths, approved)
 
 
 def by_id(found: Iterable[Labeled]) -> dict[str, Labeled]:
@@ -348,12 +455,38 @@ def render(
     ]
     for name, t in paths.items():
         lines.append(
-            f"| {name} | {t.incidents} | {t.false / days:.2f} | {t.several}/{t.single} "
-            f"({t.several / t.single:.1%}) | {t.root_first}/{t.single} "
-            f"({t.root_first / t.single:.1%}) | {_delay(t.delays)} | {t.differ} "
-            f"| {f'{t.withdrawn}/{t.shown} ({t.withdrawn / t.shown:.1%})' if t.shown else 'n/a'} |"
+            f"| {name} | {t.incidents} | {t.false / days:.2f} | {_share(t.several, t.single)} "
+            f"| {_share(t.root_first, t.single)} | {_delay(t.delays)} | {t.differ} "
+            f"| {_share(t.withdrawn, t.shown)} |"
         )
     return "\n".join([*lines, ""])
+
+
+def render_approvals(approved: Mapping[tuple[int, bool], Approvals], offline: Tally) -> str:
+    lines = [
+        "## A simulated operator approves each incident",
+        "",
+        f"One approval per offline incident. Offline, {offline.several}/{offline.single} single "
+        "faults have 2 or more incidents.",
+        "",
+        "| Shown for, minutes | Approved | Alarms at approval, median [quartiles] | Changed after "
+        "| Got a further incident | Further incidents with the same root "
+        "| Single faults with 2+ incidents | Not approved, and not as offline |",
+        "|---:|---:|---|---:|---:|---:|---:|---:|",
+    ]
+    for (minutes, half), a in approved.items():
+        low, mid, high = np.percentile(a.alarms, (25, 50, 75)) if a.alarms else (0, 0, 0)
+        lines.append(
+            f"| {minutes}{' (half of them)' if half else ''} | {len(a.alarms)} "
+            f"| {mid:.0f} [{low:.0f}, {high:.0f}] | {a.changed} "
+            f"| {_share(a.split, len(a.alarms))} | {_share(a.same_root, a.further)} "
+            f"| {_share(a.several, offline.single)} | {_share(a.differ, a.compared)} |"
+        )
+    return "\n".join([*lines, ""])
+
+
+def _share(n: int, of: int) -> str:
+    return f"{n}/{of} ({n / of:.1%})" if of else "n/a"
 
 
 def run(data_dir: Path, schedules: int, workers: int) -> str:
@@ -361,13 +494,15 @@ def run(data_dir: Path, schedules: int, workers: int) -> str:
     seeds = [None, *many_schedules.DEVELOPMENT[:schedules]]
     with many_schedules.pool(workers) as pool:
         scored = list(pool.map(score, [data_dir] * len(seeds), seeds))
-    paths = {name: sum((p[name] for _, _, p in scored), Tally()) for name in scored[0][2]}
+    paths = {name: sum((x.paths[name] for x in scored), Tally()) for name in (OFFLINE, LIVE)}
+    approved = {m: sum((x.approved[m] for x in scored), Approvals()) for m in OPERATORS}
     names = [
-        fingerprint[:8] if seed is None else f"{seed}"
-        for seed, (fingerprint, _, _) in zip(seeds, scored, strict=True)
+        x.fingerprint[:8] if seed is None else f"{seed}"
+        for seed, x in zip(seeds, scored, strict=True)
     ]
     days = len(splits.days(splits.Split.VALIDATION)) * len(seeds)
-    md = render(names, [d for _, delays, _ in scored for d in delays], paths, days)
+    md = render(names, [d for x in scored for d in x.alarm_delays], paths, days)
+    md += "\n" + render_approvals(approved, paths[OFFLINE])
     with tracking.start_run(tune.EXPERIMENT, run_name="live-speed"):
         snapshot = data_prep.snapshot(data_dir, splits.days(splits.Split.VALIDATION))
         mlflow.set_tags({**tracking.validation_tags(snapshot), "role": "live-speed"})

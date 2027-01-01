@@ -172,7 +172,9 @@ def test_a_final_eval_replay_injects_only_the_test_days_with_the_flag(
 ) -> None:
     calls: list[tuple[list[date], bool, bool]] = []
 
-    def fake_replay(*args: object, inject: bool, final_eval: bool) -> int:
+    def fake_replay(
+        *args: object, inject: bool, final_eval: bool = False, pacer: object = None
+    ) -> int:
         days = args[2]
         assert isinstance(days, list)
         calls.append((days, inject, final_eval))
@@ -182,7 +184,7 @@ def test_a_final_eval_replay_injects_only_the_test_days_with_the_flag(
     monkeypatch.setattr(dc.offline, "history_days", lambda *_a: history)
     monkeypatch.setattr(dc.replay, "kafka_config", lambda _s: {})
     monkeypatch.setattr(dc.kafka, "bootstrap_servers", lambda: "")
-    monkeypatch.setattr(dc, "_replay", fake_replay)
+    monkeypatch.setattr(dc, "_send_days", fake_replay)
     monkeypatch.setattr(dc.job, "topic_end_offsets", dict)
     monkeypatch.setattr(dc, "wait_for_stream", lambda *_a: None)
     run = dc.replay_day(Path(), Path(), TEST_DAY, None, prefix="p", timeout_s=0, final_eval=True)  # type: ignore[arg-type]

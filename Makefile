@@ -228,6 +228,9 @@ detect-check: env-check  ## Milestone 2 Definition of done: replay a validation 
 correlate-check: env-check  ## Milestone 3 Definition of done: replay a validation day, streamed incidents == offline correlation (ARGS="--day 2013-12-03"; make detect, correlate, sink first)
 	$(COMPOSE) --profile spark run --rm --build correlate-check $(ARGS)
 
+live-check: env-check  ## Milestone 17: one validation day at a live pace (~4 h), every incident version watched, then == offline (ARGS="--day 2013-12-06"; make detect, correlate, sink first)
+	$(COMPOSE) --profile spark run --rm --build live-check $(ARGS)
+
 detect-reset: env-check  ## Remove the detector job and its checkpoint (needed after a promotion); then make detect
 	$(COMPOSE) --profile spark rm --stop --force detector
 	docker volume rm --force netops_spark-checkpoints

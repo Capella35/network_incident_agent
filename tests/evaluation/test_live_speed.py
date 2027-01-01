@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -75,3 +75,52 @@ def test_a_fault_that_joins_an_open_incident_is_timed_when_it_joins() -> None:
 def test_an_incident_unlike_the_offline_one_is_counted() -> None:
     offline = ls.fast(ALARMS[:3], _store(), _make)
     assert ls.tally_live(_live(), offline, [], set()).differ == 1
+
+
+@pytest.mark.parametrize(("minutes", "alarms", "further"), [(0, 1, 1), (20, 3, 1), (120, 4, 0)])
+def test_an_approved_incident_stays_and_its_later_alarms_open_another(
+    minutes: int, alarms: int, further: int
+) -> None:
+    f = replace(fault("F1", "cell_outage", ("CELL-1-1",), 0, 4), onset=t(0), end=t(4))
+    offline = ls.fast(ALARMS, _store(), _make)
+    operator = ls.Operator(timedelta(minutes=minutes), ls.origins(ls.by_id(offline)))
+    lived = ls.live(ALARMS, _store(), _make, start=t(0), end=END, operator=operator)
+    got = ls.approvals(lived, offline, [f], {"F1"})
+    assert (got.alarms, got.changed) == ((alarms,), 0)
+    assert (got.split, got.further, got.same_root, got.several) == (further,) * 4
+    assert (got.compared, got.differ) == (0, 0)  # the one fault is touched
+
+
+def test_a_change_to_an_approved_incident_is_counted() -> None:
+    offline = ls.fast(ALARMS, _store(), _make)
+    early = ls.fast(ALARMS[:2], _store(), _make)
+    changed = ls.Lived([], offline, set(), ls.by_id(early))
+    assert ls.approvals(changed, offline, [], set()).changed == 1
+
+
+def test_the_approval_table_survives_no_approval() -> None:
+    text = ls.render_approvals(
+        {(0, False): ls.Approvals(), (30, True): ls.Approvals((2, 4), 0, 1, 1, 1)}, ls.Tally()
+    )
+    assert "| 0 | 0 |" in text and "| 30 (half of them) | 2 | 3 [2, 4] | 0 | 1/2 (50.0%) |" in text
+
+
+def test_half_an_operator_leaves_the_odd_incidents_alone() -> None:
+    offline = ls.by_id(ls.fast(ALARMS, _store(), _make))
+    for digit, approved in (("2", 1), ("3", 0)):
+        origin = {a: f"INC-{digit}" for a in ls.origins(offline)}
+        operator = ls.Operator(timedelta(0), origin, half=True)
+        lived = ls.live(ALARMS, _store(), _make, start=t(0), end=END, operator=operator)
+        assert len(lived.approved) == approved
+
+
+def test_an_unapproved_incident_that_took_in_leftovers_is_counted() -> None:
+    def merged(a: list[AlarmMessage]) -> ls.Labeled:
+        (one,) = ls.fast(a, _store(), _make)
+        return one
+
+    acted, neighbour = merged(ALARMS[:1]), merged(ALARMS[2:3])
+    offline = [merged(ALARMS[:2]), neighbour]
+    lived = ls.Lived([], [acted, merged(ALARMS[1:3])], set(), ls.by_id([acted]))
+    got = ls.approvals(lived, offline, [], set())
+    assert (got.compared, got.differ) == (1, 1)

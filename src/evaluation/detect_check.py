@@ -61,6 +61,17 @@ class CheckError(RuntimeError):
     pass
 
 
+# What a check on the running stack reports instead of a traceback.
+CHECK_ERRORS = (
+    CheckError,
+    DbConfigError,
+    psycopg.Error,
+    KafkaException,
+    OSError,
+    *cli.RUN_ERRORS,
+)
+
+
 @dataclass(frozen=True)
 class Plan:
     """How the day's rows are replayed: `clean` days (an earlier split's history), then
@@ -168,9 +179,18 @@ def streamed_alarms(conn: psycopg.Connection[Any], run: str, day: date) -> pl.Da
     return pl.DataFrame(rows, schema=scoring.NO_ALARMS.schema, orient="row")
 
 
-def _replay(
-    data_dir: Path, producer: Any, days: list[date], run: str, *, inject: bool, final_eval: bool
+def _send_days(
+    data_dir: Path,
+    producer: Any,
+    days: list[date],
+    run: str,
+    *,
+    inject: bool,
+    final_eval: bool = False,
+    pacer: replay.Pacer | None = None,
 ) -> int:
+    """Replay `days` as part of `run` (None: as fast as it goes); returns the rows sent.
+    CheckError if any was not delivered."""
     if not days:
         return 0
     summary = replay.run(
@@ -178,7 +198,7 @@ def _replay(
         days[0],
         days[-1],
         producer,
-        replay.Pacer(speed=0),
+        pacer or replay.Pacer(speed=0),
         # The injected days' change events go to Postgres, as `make replay --inject` logs them:
         # the streaming correlator reads them there.
         options=replay.ReplayOptions(
@@ -194,6 +214,27 @@ def _replay(
             f"{summary.delivered}, failed {summary.failed}, dead-lettered {summary.dead_lettered}"
         )
     return summary.sent
+
+
+def run_id(prefix: str, day: date) -> str:
+    return f"{prefix}-{day}-{uuid.uuid4().hex[:8]}"
+
+
+def send_plan(
+    data_dir: Path,
+    producer: Any,
+    steps: Plan,
+    run: str,
+    *,
+    final_eval: bool = False,
+    pacer: replay.Pacer | None = None,
+) -> int:
+    """Replay the plan as `run`, its injected days by `pacer` (None: as fast as it goes);
+    returns the rows sent. CheckError if any was not delivered."""
+    sent = _send_days(data_dir, producer, steps.clean, run, inject=False)
+    return sent + _send_days(
+        data_dir, producer, steps.injected, run, inject=True, final_eval=final_eval, pacer=pacer
+    )
 
 
 def replay_day(
@@ -214,10 +255,9 @@ def replay_day(
 
     splits.require(day, splits.Split.TEST if final_eval else splits.Split.VALIDATION)
     steps = plan(day, offline.history_days(data_dir, day, cfg))
-    run = f"{prefix}-{day}-{uuid.uuid4().hex[:8]}"
+    run = run_id(prefix, day)
     producer = KafkaProducer(replay.kafka_config(kafka.bootstrap_servers()))
-    sent = _replay(data_dir, producer, steps.clean, run, inject=False, final_eval=False)
-    sent += _replay(data_dir, producer, steps.injected, run, inject=True, final_eval=final_eval)
+    sent = send_plan(data_dir, producer, steps, run, final_eval=final_eval)
     log.info("replayed %d rows as %s; waiting for the detector", sent, run)
     wait_for_stream(checkpoint, job.topic_end_offsets(), timeout_s)
     return run
@@ -324,14 +364,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         scorer = job_scorer(MlflowClient(), args.checkpoint, Path(job.DEFAULT_MODEL_CACHE))
         r = run_check(args.data_dir, args.checkpoint, args.day, scorer, timeout_s=args.timeout)
-    except (
-        CheckError,
-        DbConfigError,
-        psycopg.Error,
-        KafkaException,
-        OSError,
-        *cli.RUN_ERRORS,
-    ) as exc:
+    except CHECK_ERRORS as exc:
         log.error("%s", exc)
         return 1
     print(render(r), flush=True)  # the verdict first: a failed store must not hide it

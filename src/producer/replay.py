@@ -161,10 +161,14 @@ def to_messages(rows: pl.DataFrame, replay_run_id: str) -> Iterator[TelemetryMes
 
 @dataclass
 class Pacer:
-    """Holds messages back to `speed` (data minutes per wall second) and `max_rate` (msg/s)."""
+    """Holds messages back to `speed` (data minutes per wall second) and `max_rate` (msg/s);
+    those before `paced_from` (None: none) go as fast as they can, and `before_pacing` runs
+    once after them."""
 
     speed: float
     max_rate: float | None = None
+    paced_from: datetime | None = None
+    before_pacing: Callable[[], None] = lambda: None
     clock: Callable[[], float] = time.monotonic
     sleep: Callable[[float], None] = time.sleep
     _t0: float | None = None
@@ -178,6 +182,10 @@ class Pacer:
             raise ReplayError("--max-rate must be > 0")
 
     def wait(self, interval_start: datetime) -> None:
+        if self.paced_from is not None and interval_start < self.paced_from:
+            return
+        if self._t0 is None:
+            self.before_pacing()
         now = self.clock()
         if self._t0 is None or self._first is None:
             self._t0, self._first = now, interval_start

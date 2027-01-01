@@ -42,6 +42,51 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5 (seed 20131212) | **M12 Step 6 judgment**, code f702be1 (T: latency rule member) | `detector` v2 + `correlation/8-4f645de4`, report run **9dc1cc3f** | isolated 33/34; 41/52 (78.8%); no-impact 6/6 | from full effect: **config_push 0 (baseline 12; T kept)**, congestion not reached, others 0 | 0.29 (4 in 14 days) | 2013-12-02 → 12-15 (14) | isolated 21/24 (87.5%); **degraded 4/7 (57.1%; baseline 7/7)**; compound 3/4 | – |
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5; training 55ff746e; tuned on f76096d0 | **M12 Step 6 judgment** classification report | `classifier` v8, run **89a364d3** | – | – | – | 2013-12-02 → 12-15 (14) | – | **27.9% (12/43; baseline 8/47)**; signature baseline 11/43; pool 12/43 (not met); real as `no_fault` 0/39 |
 
+## Milestone 17 Step 2: live pace on 25 schedules, with a simulated operator; one limit failed (validation schedules, 2027-01-01)
+
+`make live-speed ARGS="--schedules 24"`, run **4c503232**, code 67cc762 plus the uncommitted Milestone 17 harness. 25 SYNTHETIC schedules (566156e5 and development seeds 900001-900024; 350 schedule-days; 9 of them were in Milestone 16), `detector` v2, `correlation/11-0f18ba89`, the service's own `Correlator` in memory on a simulated clock. Limits and schedules fixed before the run.
+
+| Without an operator | Live | Fast replay = offline | Stop if |
+|---|---:|---:|---|
+| Final incidents not exactly as offline | **0 of 1,354** | 0 | > 0 |
+| Shown, then withdrawn | **21/1,374 (1.5%)** | n/a | > 5% |
+| Median delay, onset to an incident, intervals (faults within 2, of those with an incident) | **0.1 (929/1,073)** | first alarm: 0.0 (991/1,073) | > 2 |
+| False incidents per day | 0.37 | 0.37 | - |
+| Single faults with 2+ incidents | 168/929 (18.1%) | 168/929 (18.1%) | - |
+| First version ranks the root #1, single faults | 752/929 (80.9%) | 850/929 (91.5%) | - |
+
+**A simulated operator** (in memory) approves each incident after a fixed wait, at most one per offline incident:
+
+| Shown for, minutes | Approved | Alarms at approval, median [quartiles] | Changed after | Got a further incident | Further ones with the same root | Single faults with 2+ incidents (offline 18.1%) |
+|---:|---:|---|---:|---:|---:|---:|
+| 0 | 1,345 | 2 [1, 3] | **0** | 994 (73.9%) | 791/1,005 (78.7%) | 94.7% |
+| 30 | 1,345 | 5 [2, 10] | **0** | 852 (63.3%) | 755/860 (87.8%) | 90.6% |
+| 60 | 1,339 | 7 [3, 19] | **0** | 730 (54.5%) | 655/738 (88.8%) | 81.6% |
+| 120 | 1,331 | 12 [3, 36] | **0** | 537 (40.3%) | 467/543 (86.0%) | 64.5% |
+| 60, every second incident | 637 | 7 [3, 19] | **0** | 354 (55.6%) | 326/357 (91.3%) | 49.5% |
+
+- **Limit failed: an approval can change an incident nobody approved.** With every second incident approved after 60 minutes, **6 of the 715 (0.8%)** that share no alarm with an approved one did not end as offline (limit: 0). The case traced (566156e5): the approved SITE-15 incident's 7 later alarms joined its neighbour and moved that one's root from LNK-52 to LNK-15. Nothing was tuned. **Accepted by the user as a known limit (2027-01-01):** it is rare, approved incidents never change, and the frozen-decision rule stays; the limit itself is not moved and stays recorded as failed.
+- **Known limit, by design:** approving while a fault is still growing opens a further incident for it, in about half the cases after an hour. About 9 in 10 of those have the same root, but **the console does not link the two**: the operator only sees the same root in the list.
+- **Not measured:** when people really approve (one live approval so far, at 8 alarms); Kafka, Spark and Postgres delays beyond the one real day of Step 1 (4 incidents, 73 s each); labels. Practice schedules, not the final test.
+
+## Milestone 17 Step 1: one day through the real pipeline at a live pace (validation, 2027-01-01)
+
+`make live-check ARGS="--day 2013-12-06"`: replay run `live-check-2013-12-06-00f1e9f4`, schedule 566156e5 (SYNTHETIC faults), `detector` v2, `correlation/11-0f18ba89`, `classifier/7`. The day's history was replayed fast, the day one 10-minute interval per 100 s (about 4 hours) through Kafka, the Spark detector, the correlator and Postgres. Pass conditions fixed before the run.
+
+| Checked | Result |
+|---|---|
+| Incidents at the end, exactly as offline (labels included) | **20 of 20 compared**; the other 2 streamed (1 offline) share alarms with the one a human acted on |
+| The incident a human acted on | approved at 8 alarms, **not changed after**; the later 90 alarms opened a second incident |
+| First alarm's telemetry stored to incident stored | 73 s, 4 incidents (an interval is 100 s; 60 s of it is the correlator's quiet time) |
+| Withdrawn | 0 of 22 |
+| Versions per incident opened on the day | 30, 17, 6 and 3 (the last until the approval) |
+
+- **One day, and only 4 incidents opened on it at the live pace**; the other 18 come from the history, replayed fast. The simulated-clock result over 9 schedules stays the broad evidence (Milestone 16 Step 3).
+- **Cost of the human gate, by design:** acting on an incident that is still growing freezes it, so the rest of the same fault shows as a second incident at the same root (SITE-6: 8 + 90 alarms; 98 in one incident offline).
+- The console refused one click because the incident had changed since the page was loaded, as intended.
+- No goal re-measured; no LLM call.
+- **The check itself was tightened afterwards (code review):** it could miss a change made within seconds of an approval, and started the day before the history was worked off. Neither affects this run: the approved incident was last stored at 01:01:25, before the approval at 01:02:07, and the first incident of the day came about half an hour after the history was done. The new start-up was tried on the real pipeline; the 4 hours were not repeated.
+
 ## Milestone 16 Step 3: at live speed one fault becomes many incidents (validation schedules, 2026-12-31)
 
 `make live-speed`, code 5f67cfd: the service's own `Correlator`, in memory, one interval per 10 minutes on a fake clock. 9 SYNTHETIC validation schedules (566156e5 and seeds 900001-900008; 126 schedule-days), `detector` v2, `correlation/11-0f18ba89`. **Harness check:** given all alarms at once, it gave exactly the offline incidents on all 9. Diagnosis only.

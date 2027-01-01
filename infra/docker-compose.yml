@@ -506,6 +506,11 @@ services:
     <<: *parity-check
     entrypoint: ["python", "-m", "evaluation.correlate_check"]
 
+  # Milestone 17 (make live-check): one day at a live pace, set up as correlate-check.
+  live-check:
+    <<: *parity-check
+    entrypoint: ["python", "-m", "evaluation.live_check"]
+
 volumes:
   spark-checkpoints:
   model-cache:
