@@ -103,7 +103,7 @@ def test_the_run_reports_the_judged_time_and_every_other(
     monkeypatch.setattr(gw.wr, "provenance", lambda *_a: {"Code": "abc"})
     published: list[str] = []
     monkeypatch.setattr(gw.wr, "publish", lambda _d, role, *_a: published.append(role))
-    md = gw.run(Path("data"), schedules=2, workers=1)
+    md = gw.wr.judge(gw.MEASUREMENT, Path("data"), schedules=2, workers=1)
     assert "**No verdict" in md and "**Passes.**" not in md and "appears on 4/40 (10.0%)" in md
     assert published == [f"{gw.ROLE}-partial"]
     assert "**Passes.**" in gw.render(found, {}, whole=True)

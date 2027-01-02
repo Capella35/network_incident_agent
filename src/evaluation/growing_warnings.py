@@ -16,13 +16,10 @@ were tuned on (Rule 7): optimistic.
 
 from __future__ import annotations
 
-import argparse
-import logging
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from pathlib import Path
 
 from classification.label import Labeled
 from evaluation import labels, live_speed, warning_rules
@@ -32,10 +29,7 @@ from evaluation.ground_truth import Fault
 from evaluation.mesh_bars import Bar, bar_table
 from evaluation.warning_report import Incident, Rate
 from evaluation.warning_rules import DISAGREEMENT, TODAY
-from models import cli
 from producer import injector, replay
-
-log = logging.getLogger("evaluation.growing_warnings")
 
 ROLE = "growing-warnings-development"
 WAITS = (0, 30, 60, 120)  # minutes on screen
@@ -49,7 +43,7 @@ MAX_MISSED = 0.02  # share of the wrong incidents C may mark less of than today'
 
 @dataclass
 class Screen:
-    """Keeps each incident's version on screen after each of `WAITS` minutes."""
+    """Keeps each incident's version on screen after each wait in `seen` (minutes)."""
 
     since: dict[str, datetime] = field(default_factory=dict)
     seen: dict[int, dict[str, Labeled]] = field(default_factory=lambda: {w: {} for w in WAITS})
@@ -60,6 +54,11 @@ class Screen:
             for wait, versions in self.seen.items():
                 if i not in versions and shown_for >= timedelta(minutes=wait):
                     versions[i] = version
+
+    def versions(self, final: Mapping[str, Labeled]) -> dict[int, dict[str, Labeled]]:
+        """`seen`, where an incident the days end on before a wait is over counts with its
+        `final` version."""
+        return {wait: {**final, **versions} for wait, versions in self.seen.items()}
 
 
 @dataclass(frozen=True)
@@ -73,7 +72,17 @@ class Grown:
 
 
 def measure(loaded: ms.Loaded, seed: int) -> Grown:
-    """`seed`'s schedule at live pace. ValueError if it does not end as offline."""
+    """`seed`'s schedule at live pace. ValueError as `watched`."""
+    screen = Screen()
+    final, faults = watched(loaded, seed, screen)
+    return grown(screen, final, faults)
+
+
+def watched(
+    loaded: ms.Loaded, seed: int, screen: Screen
+) -> tuple[dict[str, Labeled], Sequence[Fault]]:
+    """Run `seed`'s schedule at live pace under `screen`: the final incidents by ID and the
+    SYNTHETIC faults. ValueError if it does not end as offline."""
     offline = wr.offline(loaded, seed)
     schedule, inputs, end = offline.schedule, offline.inputs, offline.end
     with injector.validation_seed(seed):
@@ -82,17 +91,16 @@ def measure(loaded: ms.Loaded, seed: int) -> Grown:
     store = live_speed.MemoryStore(rows, inputs.changes, inputs.power, reports, end)
     spec = loaded.detector.package.spec
     make = live_speed.correlators(spec, inputs.index, inputs.settings, offline.labeler)
-    start, screen = live_speed.first_interval(rows), Screen()
+    start = live_speed.first_interval(rows)
     lived = live_speed.live(schedule.messages, store, make, start=start, end=end, watcher=screen)
     final = live_speed.by_id(lived.final)
     if final != live_speed.by_id(offline.incidents):
         raise ValueError(f"seed {seed}: the live incidents do not end as the offline ones")
-    return grown(screen, final, schedule.truth.faults)
+    return final, schedule.truth.faults
 
 
 def grown(screen: Screen, final: Mapping[str, Labeled], faults: Sequence[Fault]) -> Grown:
-    """An incident the days end on before a wait is over counts with its final version."""
-    seen = {wait: {**final, **versions} for wait, versions in screen.seen.items()}
+    seen = screen.versions(final)
     first = seen[WAITS[0]]
     marks = [(_marked(first[i]), _marked(w)) for i, w in final.items()]
     stages = {_minutes(wait): wr.graded(v.values(), faults) for wait, v in seen.items()}
@@ -129,19 +137,15 @@ class Versus:
         return [
             Bar("C's marked are wrong", f">= {MIN_RIGHT:.0%}", right.text(),
                 right.low >= MIN_RIGHT),
-            Bar("C marks fewer than today's warnings", "< 0 points", points(marked),
+            Bar("C marks fewer than today's warnings", "< 0 points", marked.points(),
                 marked.high < 0),
             Bar("Wrong ones C marks, against today's", f">= -{MAX_MISSED * 100:.0f} points",
-                points(caught), caught.low >= -MAX_MISSED),
+                caught.points(), caught.low >= -MAX_MISSED),
         ]  # fmt: skip
 
     @property
     def passes(self) -> bool:
         return all(b.met for b in self.bars())
-
-
-def points(r: Rate) -> str:
-    return f"{r.value * 100:+.1f} [{r.low * 100:+.1f}, {r.high * 100:+.1f}]"
 
 
 def versus(schedules: Sequence[Sequence[Incident]]) -> Versus:
@@ -217,7 +221,7 @@ def render(found: Sequence[Grown], source: Mapping[str, str], *, whole: bool) ->
         "| All limits |",
         "|---|---:|---:|---|",
         *(
-            f"| {n} | {points(v.marked)} | {points(v.caught)} "
+            f"| {n} | {v.marked.points()} | {v.caught.points()} "
             f"| {'met' if v.passes else 'not met'} |"
             for n, v in against.items()
         ),
@@ -233,33 +237,11 @@ def render(found: Sequence[Grown], source: Mapping[str, str], *, whole: bool) ->
     return "\n".join(lines) + "\n"
 
 
-def run(data_dir: Path, *, schedules: int, workers: int) -> str:
-    """Measure the first `schedules` development seeds and log one MLflow run; returns the
-    report. ValueError as `warning_report.current_arm` or `measure`; with every seed also as
-    `require_baseline`. All of them before any rule is reported."""
-    arm, seeds = wr.current_arm(), ms.DEVELOPMENT[:schedules]
-    found, peak = wr.over_schedules(data_dir, arm, seeds, workers, measure)
-    whole = len(seeds) == len(ms.DEVELOPMENT)
-    if whole:
-        wr.require_baseline([i for g in found for i in g.stages[FINAL]])
-    md = render(found, wr.provenance(arm, seeds), whole=whole)
-    wr.publish(data_dir, ROLE if whole else f"{ROLE}-partial", arm, md, peak)
-    return md
+MEASUREMENT = wr.Measurement(ROLE, measure, lambda g: g.stages[FINAL], render)
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
-    ap.add_argument("--schedules", type=int, default=len(ms.DEVELOPMENT))
-    ap.add_argument("--data-dir", type=Path, default=Path("data"))
-    ap.add_argument("--workers", type=int, default=ms.WORKERS, help="processes (each ~1 GiB)")
-    args = ap.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    try:
-        sys.stdout.write(run(args.data_dir, schedules=args.schedules, workers=args.workers))
-    except cli.RUN_ERRORS as exc:
-        log.error("%s", exc)
-        return 1
-    return 0
+    return wr.command(MEASUREMENT, __doc__, argv)
 
 
 if __name__ == "__main__":

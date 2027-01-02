@@ -22,7 +22,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import TypeVar
+from typing import Generic, TypeVar
 
 import mlflow
 import numpy as np
@@ -102,17 +102,19 @@ def measure(loaded: ms.Loaded, seed: int) -> list[Incident]:
 
 def graded(found: Iterable[Labeled], faults: Sequence[Fault]) -> list[Incident]:
     """The incidents against the SYNTHETIC `faults`; unclear ones are left out."""
-    out = []
-    for done in found:
-        if done.label is None or done.label.confidence is None:
-            raise ValueError("an incident has no label or no confidence")
-        grade = metrics.grade(done.correlated.incident, faults)
-        stored = warning_rules.record(done.correlated.ranking, done.label)
-        errors, truth = warning_rules.errors(stored, grade), labels.label_of(grade)
-        if errors is not None and truth is not None:  # both None if unclear
-            rules = warning_rules.marked(stored)
-            out.append(Incident(errors, truth, done.label.confidence, rules))
-    return out
+    return [i for done in found if (i := graded_one(done, faults)) is not None]
+
+
+def graded_one(done: Labeled, faults: Sequence[Fault]) -> Incident | None:
+    """One incident as `graded`; None if it is unclear."""
+    if done.label is None or done.label.confidence is None:
+        raise ValueError("an incident has no label or no confidence")
+    grade = metrics.grade(done.correlated.incident, faults)
+    stored = warning_rules.record(done.correlated.ranking, done.label)
+    errors, truth = warning_rules.errors(stored, grade), labels.label_of(grade)
+    if errors is None or truth is None:  # both None if unclear
+        return None
+    return Incident(errors, truth, done.label.confidence, warning_rules.marked(stored))
 
 
 Marks = Callable[[Incident], bool]  # does a rule mark it?
@@ -129,6 +131,10 @@ class Rate:
 
     def text(self) -> str:
         return f"{self.value:.1%} [{self.low:.1%}, {self.high:.1%}]"
+
+    def points(self) -> str:
+        """A change, in percentage points."""
+        return f"{self.value * 100:+.1f} [{self.low * 100:+.1f}, {self.high * 100:+.1f}]"
 
     def times(self) -> str:
         return f"{self.value:.2f} [{self.low:.2f}, {self.high:.2f}]"
@@ -323,6 +329,55 @@ def publish(data_dir: Path, role: str, arm: ms.Arm, md: str, peak: float) -> Non
         log.info("MLflow run %s", logged.info.run_id)
 
 
+@dataclass(frozen=True)
+class Measurement(Generic[T]):
+    """A measurement with limits that only every development schedule can judge."""
+
+    role: str  # its MLflow role
+    measure: Callable[[ms.Loaded, int], T]  # one seed (a module's function)
+    final: Callable[[T], list[Incident]]  # its final incidents, for `require_baseline`
+    render: Callable[..., str]  # (one T per seed, the provenance, whole=every seed measured)
+
+
+def judge(m: Measurement[T], data_dir: Path, *, schedules: int, workers: int) -> str:
+    """Measure the first `schedules` development seeds and log one MLflow run; returns the
+    report. ValueError as `current_arm` or `m.measure`; with every seed also as
+    `require_baseline`. All of them before anything is reported."""
+    arm, seeds = current_arm(), ms.DEVELOPMENT[:schedules]
+    found, peak = over_schedules(data_dir, arm, seeds, workers, m.measure)
+    whole = len(seeds) == len(ms.DEVELOPMENT)
+    if whole:
+        require_baseline([i for one in found for i in m.final(one)])
+    md = m.render(found, provenance(arm, seeds), whole=whole)
+    publish(data_dir, m.role if whole else f"{m.role}-partial", arm, md, peak)
+    return md
+
+
+def command(m: Measurement[T], doc: str | None, argv: list[str] | None) -> int:
+    """`m`'s command line: `judge` it and write the report; 1 if it cannot."""
+    ap = _parser(doc)
+    ap.add_argument("--schedules", type=int, default=len(ms.DEVELOPMENT))
+    args = ap.parse_args(argv)
+    return _written(lambda: judge(m, args.data_dir, schedules=args.schedules, workers=args.workers))
+
+
+def _parser(doc: str | None) -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(description=doc, formatter_class=argparse.RawTextHelpFormatter)
+    ap.add_argument("--data-dir", type=Path, default=Path("data"))
+    ap.add_argument("--workers", type=int, default=ms.WORKERS, help="processes (each ~1 GiB)")
+    return ap
+
+
+def _written(report: Callable[[], str]) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    try:
+        sys.stdout.write(report())
+    except cli.RUN_ERRORS as exc:
+        log.error("%s", exc)
+        return 1
+    return 0
+
+
 def run(data_dir: Path, *, workers: int = ms.WORKERS) -> str:
     """Measure the rules on the development schedules and log one MLflow run; returns the
     report. ValueError as `current_arm` or `require_baseline`, before any rule is reported."""
@@ -336,17 +391,8 @@ def run(data_dir: Path, *, workers: int = ms.WORKERS) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
-    ap.add_argument("--data-dir", type=Path, default=Path("data"))
-    ap.add_argument("--workers", type=int, default=ms.WORKERS, help="processes (each ~1 GiB)")
-    args = ap.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    try:
-        sys.stdout.write(run(args.data_dir, workers=args.workers))
-    except cli.RUN_ERRORS as exc:
-        log.error("%s", exc)
-        return 1
-    return 0
+    args = _parser(__doc__).parse_args(argv)
+    return _written(lambda: run(args.data_dir, workers=args.workers))
 
 
 if __name__ == "__main__":
