@@ -38,10 +38,12 @@ def disagreement(inc: Record) -> bool:
 
 
 NO_SIGNATURE = "A, no signature"
+TODAY = "B, today's warnings"
+DISAGREEMENT = "C, disagreement"
 RULES: dict[str, Callable[[Record], bool]] = {
     NO_SIGNATURE: no_signature,
-    "B, today's warnings": warned,
-    "C, disagreement": disagreement,
+    TODAY: warned,
+    DISAGREEMENT: disagreement,
 }
 
 

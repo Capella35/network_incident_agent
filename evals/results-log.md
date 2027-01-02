@@ -42,6 +42,33 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5 (seed 20131212) | **M12 Step 6 judgment**, code f702be1 (T: latency rule member) | `detector` v2 + `correlation/8-4f645de4`, report run **9dc1cc3f** | isolated 33/34; 41/52 (78.8%); no-impact 6/6 | from full effect: **config_push 0 (baseline 12; T kept)**, congestion not reached, others 0 | 0.29 (4 in 14 days) | 2013-12-02 → 12-15 (14) | isolated 21/24 (87.5%); **degraded 4/7 (57.1%; baseline 7/7)**; compound 3/4 | – |
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5; training 55ff746e; tuned on f76096d0 | **M12 Step 6 judgment** classification report | `classifier` v8, run **89a364d3** | – | – | – | 2013-12-02 → 12-15 (14) | – | **27.9% (12/43; baseline 8/47)**; signature baseline 11/43; pool 12/43 (not met); real as `no_fault` 0/39 |
 
+## Milestone 20 Step 1: rule C beats today's warnings but misses a limit on growing incidents (development schedules, 2027-01-01)
+
+`make growing-warnings`, no LLM call, run **d337db3e**, code 20c83be plus Step 1 (uncommitted): 160 SYNTHETIC development schedules (seeds 900001-900160), one interval per 10 minutes on a simulated clock, `detector` v2, `correlation/11-0f18ba89`, `classifier` v7. The version of each incident on screen after a wait is graded by its own alarms, root and label. Every live run ended as offline, labels included, and the final incidents reproduce the baseline (1,878/8,593 wrong). Rule C: the label is not the #1 root's best signature, or that root has none. **Limits fixed before the run, each at the cautious end of the 95% interval, judged 60 minutes after an incident first appeared:**
+
+| Limit | Measured at 60 minutes | Met |
+|---|---:|---|
+| At least 50% of the incidents C marks are wrong | 51.7% [49.8, 53.6] | **no** |
+| C marks fewer incidents than today's warnings | -4.2 points [-4.7, -3.7] | yes |
+| C marks at most 2 points fewer of the wrong ones | +1.8 points [+0.4, +3.2] | yes |
+
+**Verdict: fails.** By the plan the unseen schedules (940001-940160) are not read and no mark is built. No limit was moved.
+
+| On screen | Wrong | Marked: today / C | Marked, wrong: today / C | Wrong, marked: today / C | Wrong real faults, marked: today / C |
+|---|---:|---:|---:|---:|---:|
+| 0 min | 28.6% | 40.6% / 37.8% | 48.6% / 52.3% [50.8, 53.9] | 68.9% / 69.1% | 62.3% / 53.1% |
+| 30 min | 22.3% | 34.2% / 30.5% | 43.7% / 50.9% [49.0, 52.8] | 67.2% / 69.6% | 56.7% / 46.8% |
+| **60 min** | 21.9% | 34.2% / 30.0% [29.3, 30.7] | 44.2% / 51.7% [49.8, 53.6] | 68.9% / 70.7% | 60.0% / 48.7% |
+| 120 min | 21.8% | 34.5% / 30.0% | 44.7% / 52.4% [50.5, 54.3] | 70.7% / 72.1% | 63.2% / 50.9% |
+| Final | 21.9% | 34.7% / 29.8% | 44.6% / 53.0% [51.2, 54.9] | 70.8% / 72.4% | 63.4% / 51.5% |
+
+- **C's marks are right more often than today's warnings at every time** (by 4 to 8 points), with fewer marks. But about half of its marks are still on correct incidents.
+- **Milestone 19's 30% line** is missed at 60 minutes too: 30.0% [29.3, 30.7].
+- **C is worse on wrong real faults at every time** (9 to 12 points); its strength is false incidents (99.6% or more marked).
+- **An incident is most often wrong when it first appears:** 28.6%, 22.3% after 30 minutes, then level. New information for the operator, whatever the rule.
+- Between first shown and final, C's mark disappears from 8.9% of incidents and appears on 0.5%.
+- Development numbers: C was chosen on these schedules, so they flatter it.
+
 ## Milestone 19 Step 2: no fixed rule meets the limits (development schedules, 2027-01-01)
 
 `make warning-rules`, no LLM call, run **1ada2b65**, code fdeb317 plus Step 2 (uncommitted): 160 SYNTHETIC development schedules (seeds 900001-900160), `detector` v2, `correlation/11-0f18ba89`, `classifier` v7. **Wrong** = root or label wrong, or both; a false incident is wrong. The baseline was measured before any rule and reproduced exactly: **1,878/8,593 (21.9%) wrong**. Definition, rules and limits were fixed first; each limit is held at the cautious end of the 95% interval. **Development numbers, used to compare four rules: no unseen schedule was read, so none of them is a confirmed result.**

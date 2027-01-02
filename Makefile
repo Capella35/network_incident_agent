@@ -1,4 +1,4 @@
-.PHONY: help setup lint format typecheck test check data topology calibrate calibrate-transport baseline features candidates member evaluate validation-report correlation-report labels classify classification-report final-eval many-schedules left-out live-speed warning-rules agent-questions agent-eval agent-baseline demo tune-correlation train union diagnose separation promote rollback inject clean clean-stack clean-plan \
+.PHONY: help setup lint format typecheck test check data topology calibrate calibrate-transport baseline features candidates member evaluate validation-report correlation-report labels classify classification-report final-eval many-schedules left-out live-speed warning-rules growing-warnings agent-questions agent-eval agent-baseline demo tune-correlation train union diagnose separation promote rollback inject clean clean-stack clean-plan \
 	env-check up down ps logs spark-smoke detect detect-stop correlate correlate-stop correlate-check console console-stop console-user k8s-up k8s-down k8s-status corrections detect-check detect-reset db-migrate db-topology replay sink replay-check dashboards \
 	test-integration
 
@@ -99,6 +99,9 @@ left-out: env-check  ## Milestone 16: false incidents on training weeks, each sc
 
 warning-rules: env-check  ## Milestone 19: fixed rules that warn when the pipeline is wrong, on the 160 development schedules (no LLM call; logged to many-schedules)
 	$(LOAD_ENV) MLFLOW_DISABLE_AGENT_HINT=1 uv run python -m evaluation.warning_report $(ARGS)
+
+growing-warnings: env-check  ## Milestone 20: the "Check first" rule against today's console warnings on incidents still growing, 160 development schedules (no LLM call; logged to many-schedules)
+	$(LOAD_ENV) MLFLOW_DISABLE_AGENT_HINT=1 uv run python -m evaluation.growing_warnings $(ARGS)
 
 live-speed: env-check  ## Milestone 16: the correlator with one interval per 10 minutes against the offline incidents, in memory (logged to MLflow; ARGS="--schedules 8")
 	$(LOAD_ENV) MLFLOW_DISABLE_AGENT_HINT=1 uv run python -m evaluation.live_speed $(ARGS)

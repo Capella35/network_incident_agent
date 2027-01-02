@@ -37,6 +37,7 @@ from contextlib import nullcontext
 from dataclasses import astuple, dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Protocol
 
 import mlflow
 import numpy as np
@@ -144,6 +145,12 @@ class MemoryStore:
     def heartbeat(self, beat: Heartbeat) -> None: ...
 
 
+class Watcher(Protocol):
+    """Looks at what the store shows at the end of each interval."""
+
+    def act(self, store: MemoryStore) -> None: ...
+
+
 @dataclass
 class Operator:
     """Approves an incident once it has been shown for `wait`; at most one per offline incident
@@ -205,9 +212,9 @@ def live(
     *,
     start: datetime,
     end: datetime,
-    operator: Operator | None = None,
+    watcher: Watcher | None = None,
 ) -> Lived:
-    """One interval at a time from `start` to `end`; `operator` looks at the end of each."""
+    """One interval at a time from `start` to `end`; `watcher` looks at the end of each."""
     arriving: dict[datetime, list[AlarmMessage]] = defaultdict(list)
     for m in messages:
         arriving[m.interval_start].append(m)
@@ -224,8 +231,8 @@ def live(
         for quiet in (0.0, cfg.idle_flush_seconds):
             now[0] += timedelta(seconds=quiet)
             shown += [Written(w.correlated, now[0] - INTERVAL) for w in service.due(cfg)]
-        if operator is not None:
-            operator.act(store)
+        if watcher is not None:
+            watcher.act(store)
         store.at += INTERVAL
     return Lived(shown, list(store.incidents.values()), store.withdrawn, store.approved)
 
@@ -429,7 +436,7 @@ def score(data_dir: Path, seed: int | None) -> Scored:
     approved = {}
     for minutes, half in OPERATORS:
         operator = Operator(timedelta(minutes=minutes), origins(by_id(offline)), half)
-        acted = live(messages, store(), make, start=start, end=end, operator=operator)
+        acted = live(messages, store(), make, start=start, end=end, watcher=operator)
         approved[minutes, half] = approvals(acted, offline, truth.faults, single)
     return Scored(truth.fingerprint, alarms, paths, approved)
 

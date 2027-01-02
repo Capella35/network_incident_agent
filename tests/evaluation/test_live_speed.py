@@ -84,7 +84,7 @@ def test_an_approved_incident_stays_and_its_later_alarms_open_another(
     f = replace(fault("F1", "cell_outage", ("CELL-1-1",), 0, 4), onset=t(0), end=t(4))
     offline = ls.fast(ALARMS, _store(), _make)
     operator = ls.Operator(timedelta(minutes=minutes), ls.origins(ls.by_id(offline)))
-    lived = ls.live(ALARMS, _store(), _make, start=t(0), end=END, operator=operator)
+    lived = ls.live(ALARMS, _store(), _make, start=t(0), end=END, watcher=operator)
     got = ls.approvals(lived, offline, [f], {"F1"})
     assert (got.alarms, got.changed) == ((alarms,), 0)
     assert (got.split, got.further, got.same_root, got.several) == (further,) * 4
@@ -120,7 +120,7 @@ def test_half_an_operator_leaves_the_odd_incidents_alone() -> None:
     for digit, approved in (("2", 1), ("3", 0)):
         origin = {a: f"INC-{digit}" for a in ls.origins(offline)}
         operator = ls.Operator(timedelta(0), origin, half=True)
-        lived = ls.live(ALARMS, _store(), _make, start=t(0), end=END, operator=operator)
+        lived = ls.live(ALARMS, _store(), _make, start=t(0), end=END, watcher=operator)
         assert len(lived.approved) == approved
 
 
