@@ -86,6 +86,7 @@ Search before you write (`CLAUDE.md` → Code quality). Existing helpers, by mod
 - `agent.tools.signature_checks` / `known_nodes` / `parents`
 - `evaluation.overload_check.check` (M15: do the injected congestion faults reach their cells' capacity, and does any cell carry more than it can) and `producer.injector.OverloadParams.met_by` (what an overload is)
 - `evaluation.many_schedules.over_seeds` (any measurement of each seed's schedule over worker processes that hold the models), `prepare` (one seed's schedule, scored and ready to correlate) and `resampled` (the bootstrap over schedules)
+- `evaluation.live_speed.live(watcher=...)` (M20: anything that looks at the store after each interval, e.g. `growing_warnings.Screen`, the version on screen after each wait) and `evaluation.warning_report.graded` / `over_schedules` / `publish` (grade labeled incidents; measure seeds with the current pipeline; log the report)
 - `evaluation.warning_rules` (M19: the fixed rules that warn about a stored incident, `RULES`, and the one definition of a wrong incident, `errors`) and `evaluation.ground_truth.recorded` (an earlier validation schedule by its fingerprint, to grade incidents recorded on it)
 - `evaluation.metrics.matched_faults` (the SYNTHETIC faults an incident overlaps) / `grade` (the one its label and root are judged against, or unclear; M15)
 - `tests/agent/conftest.py` (`FakeDb`, `FakeWriter`, `ScriptedProvider`, `AGENT_ON`)

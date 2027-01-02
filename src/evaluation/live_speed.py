@@ -37,19 +37,20 @@ from contextlib import nullcontext
 from dataclasses import astuple, dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Protocol
 
 import mlflow
 import numpy as np
 import polars as pl
 
-from classification.label import Labeled, label
+from classification.label import Labeled, Labeler, label
 from common import splits
 from common.alarms import AlarmMessage
 from common.changes import ChangeEvent
 from common.power import PowerEvent
 from common.reports import FieldReport
 from common.telemetry import INTERVAL
-from correlation.config import correlator_version, load_settings
+from correlation.config import Settings, correlator_version, load_settings
 from correlation.pipeline import Correlated, correlate
 from correlation.rank import EvidenceWindow
 from correlation.service import (
@@ -73,6 +74,8 @@ from evaluation.ground_truth import Fault
 from evaluation.mesh_bars import IMPACTS, MAX_DELAY, SEVERAL
 from models import cli, tracking, tune
 from producer import data_prep, injector, replay
+from producer.topology import Index
+from streaming import features
 
 log = logging.getLogger("evaluation.live_speed")
 
@@ -144,6 +147,12 @@ class MemoryStore:
     def heartbeat(self, beat: Heartbeat) -> None: ...
 
 
+class Watcher(Protocol):
+    """Looks at what the store shows at the end of each interval."""
+
+    def act(self, store: MemoryStore) -> None: ...
+
+
 @dataclass
 class Operator:
     """Approves an incident once it has been shown for `wait`; at most one per offline incident
@@ -177,6 +186,23 @@ class Written:
 Make = Callable[[MemoryStore, Callable[[], datetime]], Correlator]
 
 
+def correlators(
+    spec: features.Spec, index: Index, settings: Settings, labeler: Labeler | None = None
+) -> Make:
+    """The service's own class over a store, for a detector packaged with `spec`."""
+    return lambda store, clock: Correlator(
+        store, index, lambda _version: spec, settings=settings, labeler=labeler, clock=clock
+    )
+
+
+def first_interval(rows: pl.DataFrame) -> datetime:
+    """Where a live run over the telemetry `rows` starts. ValueError without any."""
+    start = rows["interval_start"].min()
+    if not isinstance(start, datetime):
+        raise ValueError("no telemetry")
+    return start
+
+
 def fast(messages: Sequence[AlarmMessage], store: MemoryStore, make: Make) -> list[Labeled]:
     """Every alarm at once, then quiet: a fast replay."""
     now = [store.at + INTERVAL]
@@ -205,9 +231,9 @@ def live(
     *,
     start: datetime,
     end: datetime,
-    operator: Operator | None = None,
+    watcher: Watcher | None = None,
 ) -> Lived:
-    """One interval at a time from `start` to `end`; `operator` looks at the end of each."""
+    """One interval at a time from `start` to `end`; `watcher` looks at the end of each."""
     arriving: dict[datetime, list[AlarmMessage]] = defaultdict(list)
     for m in messages:
         arriving[m.interval_start].append(m)
@@ -224,8 +250,8 @@ def live(
         for quiet in (0.0, cfg.idle_flush_seconds):
             now[0] += timedelta(seconds=quiet)
             shown += [Written(w.correlated, now[0] - INTERVAL) for w in service.due(cfg)]
-        if operator is not None:
-            operator.act(store)
+        if watcher is not None:
+            watcher.act(store)
         store.at += INTERVAL
     return Lived(shown, list(store.incidents.values()), store.withdrawn, store.approved)
 
@@ -402,18 +428,13 @@ def score(data_dir: Path, seed: int | None) -> Scored:
     def store() -> MemoryStore:
         return MemoryStore(rows, inputs.changes, inputs.power, context.field_reports, end)
 
-    def make(s: MemoryStore, clock: Callable[[], datetime]) -> Correlator:
-        spec = champion.package.spec
-        return Correlator(s, inputs.index, lambda _v: spec, settings=inputs.settings, clock=clock)
-
+    make = correlators(champion.package.spec, inputs.index, inputs.settings)
     found = correlate(messages, inputs, until=end)
     offline = label([(c, inputs) for c in found], context.field_reports, None)
     if by_id(fast(messages, store(), make)) != by_id(offline):
         raise ValueError(f"{truth.fingerprint[:8]}: a fast replay does not equal the offline run")
     single = single_faults(found, truth.faults)
-    start = rows["interval_start"].min()
-    if not isinstance(start, datetime):
-        raise ValueError("no telemetry")
+    start = first_interval(rows)
     lived = live(messages, store(), make, start=start, end=end)
     summary = metrics.evaluate(
         scoring.alarms, truth.faults, days=days, index=inputs.index, gaps=gaps
@@ -429,7 +450,7 @@ def score(data_dir: Path, seed: int | None) -> Scored:
     approved = {}
     for minutes, half in OPERATORS:
         operator = Operator(timedelta(minutes=minutes), origins(by_id(offline)), half)
-        acted = live(messages, store(), make, start=start, end=end, operator=operator)
+        acted = live(messages, store(), make, start=start, end=end, watcher=operator)
         approved[minutes, half] = approvals(acted, offline, truth.faults, single)
     return Scored(truth.fingerprint, alarms, paths, approved)
 

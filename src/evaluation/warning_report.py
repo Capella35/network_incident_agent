@@ -18,18 +18,21 @@ import argparse
 import logging
 import sys
 import tempfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
+from typing import TypeVar
 
 import mlflow
 import numpy as np
 from mlflow import MlflowClient
 
-from classification.label import Labeler, label
+from classification.label import Labeled, Labeler, label
 from common import alarms, splits
 from correlation.config import load_settings
 from correlation.pipeline import correlate
+from correlation.rank import Inputs
 from evaluation import (
     classification_report,
     correlation_report,
@@ -38,12 +41,15 @@ from evaluation import (
     warning_rules,
 )
 from evaluation import many_schedules as ms
+from evaluation.ground_truth import Fault
 from evaluation.mesh_bars import Bar, bar_table
 from evaluation.warning_rules import NO_SIGNATURE
 from models import cli, tracking
 from producer import data_prep
 
 log = logging.getLogger("evaluation.warning_report")
+
+T = TypeVar("T")
 
 ROLE = "warning-rules-development"
 LOW_CONFIDENCE = "D, low confidence"
@@ -67,19 +73,40 @@ class Incident:
     rules: tuple[str, ...]  # those of `warning_rules.RULES` that mark it
 
 
-def measure(loaded: ms.Loaded, seed: int) -> list[Incident]:
-    """`seed`'s incidents, correlated and labeled as the job's candidate arm; unclear ones are
-    left out."""
+@dataclass(frozen=True)
+class Offline:
+    """One schedule correlated and labeled as the job's candidate arm."""
+
+    schedule: ms.Prepared
+    inputs: Inputs
+    labeler: Labeler
+    end: datetime  # the days' last interval
+    incidents: list[Labeled]
+
+
+def offline(loaded: ms.Loaded, seed: int) -> Offline:
     arm, schedule = loaded.job.candidate, ms.prepare(loaded, seed)
     inputs = replace(schedule.context.inputs, settings=arm.settings)
-    until = correlation_report.last_interval(schedule.days)
-    found = correlate(schedule.messages, inputs, until=until)
+    end = correlation_report.last_interval(schedule.days)
     labeler = Labeler(loaded.classifiers[arm.classifier], arm.classifier)
+    found = correlate(schedule.messages, inputs, until=end)
+    incidents = label([(c, inputs) for c in found], schedule.context.field_reports, labeler)
+    return Offline(schedule, inputs, labeler, end, incidents)
+
+
+def measure(loaded: ms.Loaded, seed: int) -> list[Incident]:
+    """`seed`'s graded incidents."""
+    done = offline(loaded, seed)
+    return graded(done.incidents, done.schedule.truth.faults)
+
+
+def graded(found: Iterable[Labeled], faults: Sequence[Fault]) -> list[Incident]:
+    """The incidents against the SYNTHETIC `faults`; unclear ones are left out."""
     out = []
-    for done in label([(c, inputs) for c in found], schedule.context.field_reports, labeler):
+    for done in found:
         if done.label is None or done.label.confidence is None:
-            raise ValueError(f"{arm.version} gives no label or no confidence")
-        grade = metrics.grade(done.correlated.incident, schedule.truth.faults)
+            raise ValueError("an incident has no label or no confidence")
+        grade = metrics.grade(done.correlated.incident, faults)
         stored = warning_rules.record(done.correlated.ranking, done.label)
         errors, truth = warning_rules.errors(stored, grade), labels.label_of(grade)
         if errors is not None and truth is not None:  # both None if unclear
@@ -199,9 +226,7 @@ _KINDS: dict[str, Callable[[warning_rules.Errors], bool]] = {
 }
 
 
-def render(
-    schedules: Sequence[Sequence[Incident]], cut: float, provenance: Mapping[str, str]
-) -> str:
+def render(schedules: Sequence[Sequence[Incident]], cut: float, source: Mapping[str, str]) -> str:
     everything = [i for s in schedules for i in s]
     marks = rules(cut)
     results = {n: result(schedules, rule) for n, rule in marks.items()}
@@ -216,7 +241,7 @@ def render(
     lines = [
         "# Which fixed rule knows when the pipeline is wrong? (development, used to choose)",
         "",
-        *(f"- {k}: {v}" for k, v in provenance.items()),
+        *(f"- {k}: {v}" for k, v in source.items()),
         f"- D's confidence cut: {cut!r}",
         "",
         f"Baseline: {wrong.text()} incidents wrong (root, label or both). "
@@ -254,38 +279,59 @@ def require_baseline(incidents: Sequence[Incident]) -> None:
         raise ValueError(f"baseline {now} wrong, graded; the limits stand beside {BASELINE}")
 
 
-def run(data_dir: Path, *, workers: int = ms.WORKERS) -> str:
-    """Measure the rules on the development schedules and log one MLflow run; returns the
-    report. ValueError for another pipeline than `PIPELINE`, or as `require_baseline`, before any
-    rule is reported."""
+def current_arm() -> ms.Arm:
+    """The current correlator and `classifier@champion`. ValueError unless they are `PIPELINE`,
+    which the limits stand beside."""
     champion = classification_report.classifier_champion(MlflowClient())
     arm = ms.Arm(load_settings(), str(champion.version))
     if arm.version != PIPELINE:
         raise ValueError(f"the limits stand beside {PIPELINE}, not {arm.version}")
+    return arm
+
+
+def over_schedules(
+    data_dir: Path,
+    arm: ms.Arm,
+    seeds: Sequence[int],
+    workers: int,
+    measurement: Callable[[ms.Loaded, int], T],
+) -> tuple[list[T], float]:
+    """`many_schedules.over_seeds` for one arm."""
     with tempfile.TemporaryDirectory() as cache:
         job = ms.Job(data_dir, Path(cache), baseline=arm, candidate=arm)
-        schedules, peak = ms.over_seeds(job, ms.DEVELOPMENT, workers, measure)
-    everything = [i for s in schedules for i in s]
-    require_baseline(everything)
-    cut, code = confidence_cut(everything), tracking.code_version()
-    seeds = f"{ms.DEVELOPMENT[0]}-{ms.DEVELOPMENT[-1]}"
-    provenance = {
-        "Schedules": f"development, {len(schedules)} (seeds {seeds})",
+        return ms.over_seeds(job, seeds, workers, measurement)
+
+
+def provenance(arm: ms.Arm, seeds: Sequence[int]) -> dict[str, str]:
+    return {
+        "Schedules": f"development, {len(seeds)} (seeds {seeds[0]}-{seeds[-1]})",
         "Detector": alarms.model_version(tracking.MODEL, ms.DETECTOR),
         "Correlator and classifier": arm.version,
-        "Code": code,
+        "Code": tracking.code_version(),
     }
-    md = render(schedules, cut, provenance)
-    with tracking.start_run(ms.EXPERIMENT, run_name=ROLE) as logged:
-        days = data_prep.require_processed_days(data_dir, splits.Split.VALIDATION)
-        snapshot = data_prep.snapshot(data_dir, days)
-        mlflow.set_tags(
-            {**tracking.validation_tags(snapshot), "role": ROLE, "pipeline": arm.version}
-        )
-        mlflow.log_param("confidence_cut", cut)
+
+
+def publish(data_dir: Path, role: str, arm: ms.Arm, md: str, peak: float) -> None:
+    """One MLflow run with the report."""
+    days = data_prep.require_processed_days(data_dir, splits.Split.VALIDATION)
+    snapshot = data_prep.snapshot(data_dir, days)
+    with tracking.start_run(ms.EXPERIMENT, run_name=role) as logged:
+        tags = {**tracking.validation_tags(snapshot), "role": role, "pipeline": arm.version}
+        mlflow.set_tags(tags)
         mlflow.log_metric("peak_rss_mib", peak)
         mlflow.log_text(md, "report.md")
         log.info("MLflow run %s", logged.info.run_id)
+
+
+def run(data_dir: Path, *, workers: int = ms.WORKERS) -> str:
+    """Measure the rules on the development schedules and log one MLflow run; returns the
+    report. ValueError as `current_arm` or `require_baseline`, before any rule is reported."""
+    arm = current_arm()
+    schedules, peak = over_schedules(data_dir, arm, ms.DEVELOPMENT, workers, measure)
+    everything = [i for s in schedules for i in s]
+    require_baseline(everything)
+    md = render(schedules, confidence_cut(everything), provenance(arm, ms.DEVELOPMENT))
+    publish(data_dir, ROLE, arm, md, peak)
     return md
 
 
