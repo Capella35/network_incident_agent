@@ -196,7 +196,7 @@ def test_a_test_week_set_needs_a_clean_commit_before_any_question(
     monkeypatch.setattr(ev, "llm_settings", lambda _cfg: None)
     monkeypatch.setattr(ev, "provider_for", lambda _s: None)
     monkeypatch.setattr(ev.DbSettings, "from_env", lambda _r: FakeDbSettings(SimpleNamespace()))
-    monkeypatch.setattr(ev, "_require_run", lambda *_a: None)
+    monkeypatch.setattr(ev, "require_run", lambda *_a: None)
     monkeypatch.setattr(ev.fe.tracking, "code_version", lambda: "abc+dirty")
     monkeypatch.setattr(ev, "run_all", pytest.fail)  # refused before any LLM call
     assert ev.main(["--cases", str(path), "--final-eval"]) == ev.cli.REFUSED
@@ -209,12 +209,12 @@ def test_main_reports_a_missing_case_set_as_one_line(tmp_path: Path) -> None:
 def test_every_incident_must_be_in_its_cases_run_before_any_call() -> None:
     todo = ev.investigations([case(aq.TEAM)])
     _, db = scope({"SELECT replay_run_id": [{"replay_run_id": "r"}]})
-    ev._require_run(db, todo)
+    ev.require_run(db, todo)
     other = ev.investigations([replace(case(aq.TEAM), source=SOURCE | {"replay_run": "s"})])
     with pytest.raises(LookupError, match="INC-a is in replay run r, not the set's s"):
-        ev._require_run(db, other)
+        ev.require_run(db, other)
     with pytest.raises(LookupError, match="no incident INC-a"):
-        ev._require_run(scope({})[1], todo)
+        ev.require_run(scope({})[1], todo)
 
 
 def test_existing_ids_are_asked_in_each_investigations_own_run() -> None:
