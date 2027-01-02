@@ -42,6 +42,10 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5 (seed 20131212) | **M12 Step 6 judgment**, code f702be1 (T: latency rule member) | `detector` v2 + `correlation/8-4f645de4`, report run **9dc1cc3f** | isolated 33/34; 41/52 (78.8%); no-impact 6/6 | from full effect: **config_push 0 (baseline 12; T kept)**, congestion not reached, others 0 | 0.29 (4 in 14 days) | 2013-12-02 → 12-15 (14) | isolated 21/24 (87.5%); **degraded 4/7 (57.1%; baseline 7/7)**; compound 3/4 | – |
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5; training 55ff746e; tuned on f76096d0 | **M12 Step 6 judgment** classification report | `classifier` v8, run **89a364d3** | – | – | – | 2013-12-02 → 12-15 (14) | – | **27.9% (12/43; baseline 8/47)**; signature baseline 11/43; pool 12/43 (not met); real as `no_fault` 0/39 |
 
+## Milestone 18 Step 5: the limits rechecked after the review's cleanups (validation schedules, 2027-01-01)
+
+`make live-speed ARGS="--schedules 3"`, code 4eaaf34 plus the cleanups (uncommitted), run **b2d3ed64**: 4 of Step 1's schedules, SYNTHETIC faults, simulated clock. The cleanups were meant to change no result, and every limit holds: 0 approved incidents changed, 0/107 neighbours, 0/220 not as offline without an operator, withdrawn 4/224 (1.8%), median delay 0.1 interval, every further incident linked, wrong links at most 1/156. `make correlate-check` was not repeated after the cleanups.
+
 ## Milestone 18 Step 3: the agent against reading the pipeline out (validation sets, 2027-01-01)
 
 `make agent-baseline`, no LLM call, code 28cf8f3 plus Step 3 (uncommitted). The **baseline** answers each recorded question from the stored incident alone: top root candidate, the classifier's label, change events before onset, fault types whose stored signature check fails. The **agent** is its recorded answers (`gpt-6-luna`), graded again by the same code; the totals equal the recorded ones. SYNTHETIC incidents and faults. No pass limit was set.

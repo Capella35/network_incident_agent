@@ -95,18 +95,17 @@ class FakeStore:
     def resume(self, run: str, version: str) -> svc.Resumed:
         mine = [a for a in self.alarms if a.replay_run_id == run]
         held = {i: w.correlated.incident for i, w in self.incidents.items()}
-        frozen = {a for i in self.human - self.final for a in held[i].alarm_ids}
-        closed = frozen | {a for i in self.final for a in held[i].alarm_ids}
+        frozen = {a: i for i in self.human - self.final for a in held[i].alarm_ids}
+        closed = frozen.keys() | {a for i in self.final for a in held[i].alarm_ids}
         return svc.Resumed(
             pending=[a for a in mine if a.alarm_id not in closed],
             closed=closed,
-            frozen=[a for a in mine if a.alarm_id in frozen],
+            frozen=[(a, frozen[a.alarm_id]) for a in mine if a.alarm_id in frozen],
             shown={
                 i: svc.Shown(frozenset(inc.alarm_ids), inc.settled)
                 for i, inc in held.items()
                 if inc.replay_run_id == run and i not in self.final | self.human
             },
-            holder={a: i for i in self.human - self.final for a in held[i].alarm_ids},
         )
 
     def decided(self, incident_ids: Iterable[str]) -> set[str]:

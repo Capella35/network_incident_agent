@@ -71,10 +71,10 @@ from common.reports import FieldReport
 from common.telemetry import INTERVAL
 from correlation import evidence
 from correlation.config import Settings, correlator_version, load_settings
-from correlation.group import Incident, group, is_settled, part
+from correlation.group import Incident, group, is_settled
 from correlation.pipeline import Correlated
-from correlation.rank import EvidenceWindow, Inputs, evidence_window, rank
-from correlation.split import split
+from correlation.rank import EvidenceWindow, Inputs, evidence_window
+from correlation.split import ranked_part, split
 from producer.topology import Index, index_from_db
 from streaming import features
 
@@ -122,9 +122,9 @@ class Resumed:
 
     pending: list[AlarmMessage]  # in no closed incident
     closed: set[str]  # the IDs of those that are
-    frozen: list[AlarmMessage]  # of the closed: in an incident a human acted on before it was final
+    # of the closed: those in an incident a human acted on before it was final, and its ID
+    frozen: list[tuple[AlarmMessage, str]]
     shown: dict[str, Shown]  # the incidents still open to change
-    holder: dict[str, str]  # alarm ID of `frozen` -> the incident a human acted on
 
 
 @dataclass(frozen=True)
@@ -186,8 +186,8 @@ class RunState:
     last_alarm_at: datetime  # wall clock of the last new alarm
     pending: dict[str, AlarmMessage] = field(default_factory=dict)
     closed: set[str] = field(default_factory=set)  # alarm IDs in closed incidents
-    frozen: dict[str, AlarmMessage] = field(default_factory=dict)  # as `Resumed.frozen`
-    holder: dict[str, str] = field(default_factory=dict)  # as `Resumed.holder`
+    # as `Resumed.frozen`, by alarm ID
+    frozen: dict[str, tuple[AlarmMessage, str]] = field(default_factory=dict)
     shown: dict[str, Shown] = field(default_factory=dict)  # stored, not closed
     waiting_since: datetime | None = None  # an incident has waited for evidence since then
     polled: tuple[object, ...] | None = None  # what the last look was based on
@@ -210,14 +210,12 @@ class RunState:
         for a in alarm_ids:
             self.pending.pop(a, None)
             self.frozen.pop(a, None)
-            self.holder.pop(a, None)
             self.closed.add(a)
 
     def freeze(self, incident_id: str) -> None:
         """Rule 4: a human acted on this incident. Its alarms still link others in time."""
         for a in self.shown.pop(incident_id).alarm_ids:
-            self.frozen[a] = self.pending.pop(a)
-            self.holder[a] = incident_id
+            self.frozen[a] = (self.pending.pop(a), incident_id)
             self.closed.add(a)
 
     def shown_in(self, group: Incident) -> list[str]:
@@ -293,8 +291,7 @@ class Correlator:
             latest,
             self.clock(),
             closed=stored.closed,
-            frozen={a.alarm_id: a for a in stored.frozen},
-            holder=stored.holder,
+            frozen={a.alarm_id: (a, by) for a, by in stored.frozen},
             shown=stored.shown,
         )
         for a in stored.pending:
@@ -348,7 +345,7 @@ class Correlator:
         return self._store(dataclasses.replace(groups, incidents=final), run, state, cfg)
 
     def _grouped(self, state: RunState, until: datetime, *, final_at: datetime) -> Groups:
-        every = (*state.pending.values(), *state.frozen.values())
+        every = (*state.pending.values(), *(a for a, _ in state.frozen.values()))
         known = [a for a in every if a.interval_start <= until]
         groups = group(known, self.index, settings=self.settings, until=until) if known else []
         incidents: list[Incident] = []
@@ -434,7 +431,7 @@ class Correlator:
         """`inc` split by cause, each part ranked; a `gap` in its evidence is noted on each. Of a
         part that holds alarms of a human's incident, only the others are kept, ranked alone; they
         continue the incident that holds the latest of the taken ones."""
-        members = [state.pending.get(a) or state.frozen[a] for a in inc.alarm_ids]
+        members = [state.pending.get(a) or state.frozen[a][0] for a in inc.alarm_ids]
         note = f"evidence incomplete: {gap} telemetry rows of the incident's span missing"
         notes = (note,) if gap else ()
         out = []
@@ -442,10 +439,9 @@ class Correlator:
             mine = [state.pending[a] for a in i.alarm_ids if a in state.pending]
             if not mine:
                 continue
-            held = [state.holder[a] for a in i.alarm_ids if a in state.holder]
+            held = [state.frozen[a][1] for a in i.alarm_ids if a in state.frozen]
             if held:
-                i = part(i, mine, self.index)
-                r = rank(i, mine, inputs)
+                i, r = ranked_part(i, mine, inputs)
             noted = dataclasses.replace(r, violations=(*r.violations, *notes))
             out.append(Correlated(i, noted, held[-1] if held else None))
         return out
@@ -630,9 +626,8 @@ class PgStore:
         return Resumed(
             pending=[a for a in alarms_ if a.alarm_id not in closed],
             closed=closed,
-            frozen=[a for a in alarms_ if a.alarm_id in human],
+            frozen=[(a, human[a.alarm_id]) for a in alarms_ if a.alarm_id in human],
             shown=shown,
-            holder=human,
         )
 
     def decided(self, incident_ids: Iterable[str]) -> set[str]:

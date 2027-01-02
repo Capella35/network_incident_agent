@@ -103,7 +103,7 @@ class MemoryStore:
         return sorted({a.replay_run_id for a in self.alarms})
 
     def resume(self, run: str, version: str) -> Resumed:
-        return Resumed(list(self.alarms), set(), [], {}, {})
+        return Resumed(list(self.alarms), set(), [], {})
 
     def decided(self, incident_ids: Iterable[str]) -> set[str]:
         return self.approved.keys() & set(incident_ids)

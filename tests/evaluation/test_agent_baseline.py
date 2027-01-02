@@ -8,7 +8,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.answer import Answer
 from agent.prompt import UNKNOWN
 from evaluation import agent_baseline as ab
 from evaluation import agent_eval as ev
@@ -37,8 +36,9 @@ def test_an_incident_without_a_label_or_a_candidate_is_answered_unknown() -> Non
     assert (a.root_node, a.fault_type) == (None, UNKNOWN)
 
 
-def _recorded() -> tuple[list[aq.Case], dict[str, Answer | None]]:
-    """Two questions on one incident the agent got right, and one run that failed."""
+def _recorded() -> tuple[list[aq.Case], str]:
+    """Two questions on one incident the agent got right and one run that failed, and the eval
+    run's `cases.csv`."""
     cases = [
         case(aq.ROOT_NODE, root_node="CELL-1-1"),
         case(aq.CHANGE_BEFORE, change_ids=[]),
@@ -46,11 +46,12 @@ def _recorded() -> tuple[list[aq.Case], dict[str, Answer | None]]:
     ]
     records = {"INC-a": record(a=answer()), "INC-a+2": record("failed")}
     s = ev.score(cases, records, {k: set() for k in records})
-    return cases, ab.recorded(ev.cases_csv(s))
+    return cases, ev.cases_csv(s)
 
 
 def test_the_recorded_answers_are_read_back_and_compared_question_by_question() -> None:
-    cases, agent = _recorded()
+    cases, cases_csv = _recorded()
+    agent = ab.recorded(cases_csv)
     assert list(agent.values()) == [answer(), answer(), None]
     found = ab.pairs(cases, {"INC-a": answer(UNKNOWN, "SITE-1")}, agent)
     assert [p.right for p in found] == [(False, True), (True, True), (True, False)]
@@ -62,9 +63,9 @@ def test_the_recorded_answers_are_read_back_and_compared_question_by_question() 
 
 
 def test_an_agent_run_on_other_questions_is_an_error() -> None:
-    cases, agent = _recorded()
+    cases, cases_csv = _recorded()
     with pytest.raises(ValueError, match="not this case set's"):
-        ab.pairs(cases[:1], {"INC-a": answer()}, agent)
+        ab.pairs(cases[:1], {"INC-a": answer()}, ab.recorded(cases_csv))
 
 
 def test_a_test_week_set_is_refused(tmp_path: Path) -> None:
@@ -76,17 +77,14 @@ def test_a_test_week_set_is_refused(tmp_path: Path) -> None:
 def test_a_set_is_compared_with_the_run_that_answered_it(
     tmp_path: Path, local_mlflow: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    cases, _ = _recorded()
+    cases, cases_csv = _recorded()
     path = tmp_path / "validation.jsonl"
     aq.write(cases, path)
-    records = {"INC-a": record(a=answer()), "INC-a+2": record("failed")}
-    scored = ev.score(cases, records, {k: set() for k in records})
-    digest = ab.hashlib.sha256(path.read_bytes()).hexdigest()[:8]
     runs = []
-    for case_set in (digest, "other"):
+    for case_set in (ev.case_set_id(path), "other"):
         with ab.tracking.start_run("t", run_name="agent") as run:
             ab.mlflow.set_tags({"case_set": case_set, "model": "m", "code_version": "c"})
-            ab.mlflow.log_text(ev.cases_csv(scored), "cases.csv")
+            ab.mlflow.log_text(cases_csv, "cases.csv")
         runs.append(run.info.run_id)
     monkeypatch.setattr(ab.DbSettings, "from_env", lambda _r: FakeDbSettings(SimpleNamespace()))
     monkeypatch.setattr(ev, "require_run", lambda *_a: None)

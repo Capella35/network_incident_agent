@@ -19,7 +19,6 @@ from __future__ import annotations
 import argparse
 import ast
 import csv
-import hashlib
 import io
 import logging
 import sys
@@ -100,13 +99,18 @@ def pairs(
     return [Pair(c, baseline[c.incident_id], agent[c.case_id]) for c in cases]
 
 
-def metrics(found: Sequence[Pair]) -> dict[str, float]:
-    """Right answers of each side, and of one side only: overall, `judged`, and per kind."""
+def _groups(found: Sequence[Pair]) -> dict[str, list[Pair]]:
+    """All the questions, the `judged` ones, and each kind's."""
     groups = {"all": list(found), "judged": [p for p in found if p.case.kind in JUDGED]}
     for kind in dict.fromkeys(p.case.kind for p in found):
         groups[kind] = [p for p in found if p.case.kind == kind]
+    return groups
+
+
+def metrics(found: Sequence[Pair]) -> dict[str, float]:
+    """Right answers of each side, and of one side only, per group (`_groups`)."""
     out: dict[str, float] = {}
-    for name, mine in groups.items():
+    for name, mine in _groups(found).items():
         right = [p.right for p in mine]
         out[f"{name}.questions"] = len(right)
         out[f"{name}.baseline"] = sum(b for b, _ in right)
@@ -122,7 +126,6 @@ def _said(a: Answer | None) -> str:
 
 def render(found: Sequence[Pair], provenance: Mapping[str, str]) -> str:
     m = metrics(found)
-    groups = [k.removesuffix(".questions") for k in m if k.endswith(".questions")]
     lines = [
         "# The agent against reading the pipeline out (validation, SYNTHETIC incidents and faults)",
         "",
@@ -135,7 +138,7 @@ def render(found: Sequence[Pair], provenance: Mapping[str, str]) -> str:
         *(
             f"| {g} | {m[f'{g}.questions']:.0f} | {m[f'{g}.baseline']:.0f} | {m[f'{g}.agent']:.0f} "
             f"| {m[f'{g}.baseline_only']:.0f} | {m[f'{g}.agent_only']:.0f} |"
-            for g in groups
+            for g in _groups(found)
         ),
         "",
         "| Case | Expected | Baseline | Right | Agent | Right |",
@@ -169,7 +172,7 @@ def evaluate(cases_path: Path, agent_run: str) -> str:
     cases = aq.read(cases_path)
     if ev.split_of(ev.source_of(cases)) is not splits.Split.VALIDATION:
         raise cli.RefusedError("only validation sets are compared (Rule 7)")
-    digest = hashlib.sha256(cases_path.read_bytes()).hexdigest()[:8]
+    digest = ev.case_set_id(cases_path)
     tags = mlflow.get_run(agent_run).data.tags
     if tags.get("case_set") != digest:
         raise ValueError(f"{agent_run} answered case set {tags.get('case_set')}, not {digest}")

@@ -50,12 +50,12 @@ def split(
     first, *others = _parts(*whole, alarms, inputs)
     if not others:
         return [whole]
-    main = _ranked(incident, first, inputs)
+    main = ranked_part(incident, first, inputs)
     rerouting = inputs.settings.keep_overload and _matches(main[1], Predicate.SITES_UNREACHABLE)
     staying: list[AlarmMessage] = []
     leaving = []
     for own in others:
-        inc, ranking = _ranked(incident, own, inputs)
+        inc, ranking = ranked_part(incident, own, inputs)
         effect = rerouting and _matches(ranking, Predicate.OVERLOAD)
         if inc.opened_at != main[0].opened_at and _explained(ranking) and not effect:
             leaving.append((inc, ranking))
@@ -64,11 +64,11 @@ def split(
     if not leaving:
         return [whole]
     if staying:
-        main = _ranked(incident, [*first, *staying], inputs)
+        main = ranked_part(incident, [*first, *staying], inputs)
     return [main, *leaving]
 
 
-def _ranked(
+def ranked_part(
     incident: Incident, alarms: Sequence[AlarmMessage], inputs: Inputs
 ) -> tuple[Incident, Ranking]:
     """The part of `incident` that `alarms` form, ranked."""
@@ -89,7 +89,7 @@ def _parts(
             break
         parts.append(own)
         rest = [a for a in rest if a.cell_id not in footprint]
-        incident, ranking = _ranked(incident, rest, inputs)
+        incident, ranking = ranked_part(incident, rest, inputs)
     return [*parts, rest]
 
 
@@ -122,7 +122,7 @@ def _best_footprint(
     cells = frozenset(incident.affected_cells)
     found = [(c.score, c) for c in ranking.candidates if c.signature is not None]
     for own in by_site.values():
-        root = _ranked(incident, own, inputs)[1].root
+        root = ranked_part(incident, own, inputs)[1].root
         if root.signature is not None:
             purity = len(cells & _footprint(root, inputs.index)) / len(cells)
             found.append(
