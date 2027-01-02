@@ -46,7 +46,7 @@ def incidents(conn: Any, run: str, correlator: str) -> list[dict[str, Any]]:
         conn,
         "SELECT incident_id, status, opened_at, cardinality(affected_cells) AS cells, "
         "fault_category, severity, owning_team, classifier_confidence, label_violations, "
-        "root_node_id, root_node_level, human_decision_by FROM incidents "
+        "root_node_id, root_node_level, human_decision_by, continues_incident_id FROM incidents "
         "WHERE replay_run_id = %s AND correlator_version = %s AND NOT withdrawn "
         "ORDER BY opened_at, incident_id",
         (run, correlator),
@@ -60,6 +60,18 @@ def incident(conn: Any, incident_id: str) -> dict[str, Any] | None:
         conn, "SELECT * FROM incidents WHERE incident_id = %s AND NOT withdrawn", (incident_id,)
     )
     return rows[0] if rows else None
+
+
+def continued_by(conn: Any, incident_id: str) -> list[dict[str, Any]]:
+    """The incidents that took the later alarms of this one's cause after a human acted on it, in
+    opening order."""
+    return dict_rows(
+        conn,
+        "SELECT incident_id, status, root_node_id, updated_at, (SELECT count(*) FROM "
+        "incident_alarms ia WHERE ia.incident_id = i.incident_id) AS alarms FROM incidents i "
+        "WHERE continues_incident_id = %s AND NOT withdrawn ORDER BY opened_at, incident_id",
+        (incident_id,),
+    )
 
 
 def alarms(conn: Any, incident_id: str) -> list[dict[str, Any]]:

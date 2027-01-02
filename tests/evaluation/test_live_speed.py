@@ -89,6 +89,7 @@ def test_an_approved_incident_stays_and_its_later_alarms_open_another(
     assert (got.alarms, got.changed) == ((alarms,), 0)
     assert (got.split, got.further, got.same_root, got.several) == (further,) * 4
     assert (got.compared, got.differ) == (0, 0)  # the one fault is touched
+    assert (got.left, got.linked, got.links) == (further,) * 3
 
 
 def test_a_change_to_an_approved_incident_is_counted() -> None:
@@ -96,6 +97,15 @@ def test_a_change_to_an_approved_incident_is_counted() -> None:
     early = ls.fast(ALARMS[:2], _store(), _make)
     changed = ls.Lived([], offline, set(), ls.by_id(early))
     assert ls.approvals(changed, offline, [], set()).changed == 1
+
+
+def test_a_link_to_another_fault_s_incident_is_wrong() -> None:
+    offline = ls.fast([alarm("CELL-1-1", 0), alarm("CELL-3-1", 9)], _store(), _make)
+    acted, other = offline
+    i = acted.correlated.incident.incident_id
+    named = replace(other, correlated=replace(other.correlated, continues=i))
+    got = ls.approvals(ls.Lived([], [acted, named], set(), {i: acted}), offline, [], set())
+    assert (got.left, got.linked, got.links) == (0, 0, 1)
 
 
 def test_the_approval_table_survives_no_approval() -> None:

@@ -62,6 +62,7 @@ def _incident() -> dict[str, Any]:
         "human_correction": None,
         "human_decision_by": None,
         "final": True,
+        "continues_incident_id": None,
         "stored_at": datetime(2026, 12, 6, 8, 0),
     }
 
@@ -77,6 +78,7 @@ class Store(FakeConn):
     roles: list[Role] = field(default_factory=list)  # each connection's role, in order
     drafts: list[dict[str, Any]] = field(default_factory=list)  # `agent_runs` rows, newest first
     steps: list[dict[str, Any]] = field(default_factory=list)  # `agent_steps` rows
+    later: list[dict[str, Any]] = field(default_factory=list)  # `queries.continued_by`'s
     power: list[dict[str, Any]] = field(default_factory=list)  # `power_events` rows
     # `topology_nodes` / `topology_links` rows by table (`tests.fakes.topology_rows`); none: the
     # topology is not loaded
@@ -111,6 +113,7 @@ class Store(FakeConn):
             "FROM agent_runs": self.drafts,
             "FROM agent_steps": self.steps,
             "FROM power_events": self.power,
+            "WHERE continues_incident_id": self.later,
         }
         if found := [rows for table, rows in stored.items() if table in query]:
             self.rows = found[0]
@@ -245,6 +248,21 @@ def test_an_incident_still_open_to_change_says_so(store: Store) -> None:
     store.incident["final"] = False
     at.run()
     assert any("Still open to change" in i.value for i in at.info)
+
+
+def test_an_incident_and_the_one_that_continues_it_name_each_other(store: Store) -> None:
+    at = _logged_in()
+    assert not any("Continues" in i.value for i in at.info)
+    assert not any("New evidence" in w.value for w in at.warning)
+    store.incident["continues_incident_id"] = "INC-0"
+    store.later = [
+        {"incident_id": "INC-2", "status": "open", "root_node_id": ROOT, "updated_at": T0,
+         "alarms": 90}
+    ]  # fmt: skip
+    at.run()
+    assert any("Continues INC-0" in i.value for i in at.info)
+    assert any("INC-2 (open), 90 alarms" in w.value for w in at.warning)
+    assert store.written == []
 
 
 def test_viewing_an_incident_and_its_draft_slot_writes_nothing(store: Store) -> None:

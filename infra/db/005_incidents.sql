@@ -51,6 +51,10 @@ CREATE TABLE IF NOT EXISTS incident_alarms (
 -- then merged into another incident by a later alarm; kept for the record, without alarms.
 ALTER TABLE incidents ADD COLUMN IF NOT EXISTS final boolean NOT NULL DEFAULT true;
 ALTER TABLE incidents ADD COLUMN IF NOT EXISTS withdrawn boolean NOT NULL DEFAULT false;
+-- Milestone 18: the incident a human had already acted on whose cause this one's alarms go on with
+-- (that one takes no more alarms). A hint for the operator: nothing is merged or decided by it.
+ALTER TABLE incidents ADD COLUMN IF NOT EXISTS continues_incident_id text
+    REFERENCES incidents (incident_id) CHECK (continues_incident_id <> incident_id);
 
 COMMENT ON TABLE incidents IS
     'Correlator incidents from detector alarms; topology SYNTHETIC, faults on injected replays SYNTHETIC.';

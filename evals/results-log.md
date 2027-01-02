@@ -42,6 +42,23 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5 (seed 20131212) | **M12 Step 6 judgment**, code f702be1 (T: latency rule member) | `detector` v2 + `correlation/8-4f645de4`, report run **9dc1cc3f** | isolated 33/34; 41/52 (78.8%); no-impact 6/6 | from full effect: **config_push 0 (baseline 12; T kept)**, congestion not reached, others 0 | 0.29 (4 in 14 days) | 2013-12-02 → 12-15 (14) | isolated 21/24 (87.5%); **degraded 4/7 (57.1%; baseline 7/7)**; compound 3/4 | – |
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5; training 55ff746e; tuned on f76096d0 | **M12 Step 6 judgment** classification report | `classifier` v8, run **89a364d3** | – | – | – | 2013-12-02 → 12-15 (14) | – | **27.9% (12/43; baseline 8/47)**; signature baseline 11/43; pool 12/43 (not met); real as `no_fault` 0/39 |
 
+## Milestone 18 Step 2: the further incident names the approved one (validation schedules, 2027-01-01)
+
+An incident whose part of the split also holds alarms of an incident a human acted on stores that one's ID (`continues_incident_id`), and the console shows it on both. `make live-speed`, code b20b8c4 plus Step 2 (uncommitted), the same two sets as Step 1, SYNTHETIC faults, simulated clock. **A** run **98c0c6c6**, **B** run **4484140d**. A link is right if both incidents come from the same offline incident. Limits fixed before the runs: at least 95% linked, at most 5% of links wrong.
+
+| Shown for, minutes, before approval | A: linked | A: wrong links | B: linked | B: wrong links |
+|---:|---:|---:|---:|---:|
+| 0 | 1,001/1,001 | 3/1,004 (0.3%) | 983/983 | 3/986 (0.3%) |
+| 30 | 858/858 | 3/861 (0.3%) | 863/863 | 2/865 (0.2%) |
+| 60 | 742/742 | 0/742 | 753/753 | 0/753 |
+| 120 | 554/554 | 0/554 | 551/551 | 0/551 |
+| 60, every second incident | 356/356 | 0/356 | 358/358 | 0/358 |
+
+- **Both limits hold, and all of Step 1's too** (the same counts: 0/715 and 0/733 neighbours, 0 approved incidents changed, 0/1,354 and 0/1,357 not as offline).
+- **What 100% means:** the link and its check both follow the correlator's own split, so this shows that no link is lost while a fault grows, not that the correlator is right that two alarms share a cause. The real faults (ground truth) were not used.
+- **Real pipeline, two runs of `make correlate-check ARGS="--day 2013-12-06"` on the same code.** The first (`...-ae9097d3`) was a **MISMATCH**: 22 streamed, 21 offline. The computer slept for 13 minutes in the middle of a fast replay; on waking, the correlator took the silence for the end of the run and closed an incident with 127 of its alarms, 2 seconds before the detector sent the other 274. The second (`...-ee721fa4`), kept awake: **MATCH**, 21 = 21, 3,218 alarms. Nobody acted on an incident in either, and no link was involved.
+- **Known limit this showed, older than this milestone, not fixed:** if the detector stalls for more than the quiet time (60 s) while telemetry it has not scored is already stored, an incident can be made final too early and its later alarms open another.
+
 ## Milestone 18 Step 1: an approval no longer changes a neighbour (validation schedules, 2027-01-01)
 
 **The fix:** an approved incident's alarms were taken out of their group before the group was split by cause, so its later alarms could be credited to a neighbour. The whole group is now split, as offline, and the approved alarms are taken out after. Offline incidents do not change, so the version stays `correlation/11-0f18ba89`.

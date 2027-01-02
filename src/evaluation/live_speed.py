@@ -20,7 +20,8 @@ as for alarms). **Single** faults share no offline incident with another impact 
 
 **A simulated operator** (milestone 17; in memory, never the database) then approves incidents
 after each wait of `OPERATORS`, one per offline incident: a frozen incident's
-later alarms open another, and this counts how often. Validation
+later alarms open another, and this counts how often, and how many of those name it
+(`Correlated.continues`; wrong if the two share no offline incident). Validation
 days (Rule 7), SYNTHETIC faults: the stored tuning schedule and development seeds, never judgment
 ones.
 """
@@ -102,7 +103,7 @@ class MemoryStore:
         return sorted({a.replay_run_id for a in self.alarms})
 
     def resume(self, run: str, version: str) -> Resumed:
-        return Resumed(list(self.alarms), set(), [], {})
+        return Resumed(list(self.alarms), set(), [], {}, {})
 
     def decided(self, incident_ids: Iterable[str]) -> set[str]:
         return self.approved.keys() & set(incident_ids)
@@ -308,6 +309,9 @@ class Approvals:
     several: int = 0  # single faults with 2 or more incidents
     compared: int = 0  # offline incidents that share no alarm with an approved one
     differ: int = 0  # of those, not stored exactly so
+    left: int = 0  # incidents that are some approved one's further incident
+    linked: int = 0  # of those, naming that one
+    links: int = 0  # incidents that name an approved one, rightly or not
 
     def __add__(self, other: Approvals) -> Approvals:
         return Approvals(*(a + b for a, b in zip(astuple(self), astuple(other), strict=True)))
@@ -339,6 +343,7 @@ def approvals(
     roots = {i: w.correlated.ranking.candidates[0].node_id for i, w in ours.items()}
     left = untouched(_alarm_ids(ours), _alarm_ids(theirs), lived.approved)
     alone = left.offline | left.neighbors
+    named = {i: c for i, w in ours.items() if (c := w.correlated.continues) is not None}
     return Approvals(
         alarms=tuple(len(w.correlated.incident.alarm_ids) for w in lived.approved.values()),
         changed=sum(ours.get(i) != w for i, w in lived.approved.items()),
@@ -348,6 +353,9 @@ def approvals(
         several=tally([w.correlated for w in lived.final], faults, single).several,
         compared=len(alone),
         differ=sum(ours.get(i) != theirs[i] for i in alone),
+        left=len(set[str]().union(*further.values())),
+        linked=sum(i in further.get(c, ()) for i, c in named.items()),
+        links=len(named),
     )
 
 
@@ -471,8 +479,9 @@ def render_approvals(approved: Mapping[tuple[int, bool], Approvals], offline: Ta
         "",
         "| Shown for, minutes | Approved | Alarms at approval, median [quartiles] | Changed after "
         "| Got a further incident | Further incidents with the same root "
-        "| Single faults with 2+ incidents | Not approved, and not as offline |",
-        "|---:|---:|---|---:|---:|---:|---:|---:|",
+        "| Single faults with 2+ incidents | Not approved, and not as offline "
+        "| Further incidents that name it | Wrong links |",
+        "|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for (minutes, half), a in approved.items():
         low, mid, high = np.percentile(a.alarms, (25, 50, 75)) if a.alarms else (0, 0, 0)
@@ -480,7 +489,8 @@ def render_approvals(approved: Mapping[tuple[int, bool], Approvals], offline: Ta
             f"| {minutes}{' (half of them)' if half else ''} | {len(a.alarms)} "
             f"| {mid:.0f} [{low:.0f}, {high:.0f}] | {a.changed} "
             f"| {_share(a.split, len(a.alarms))} | {_share(a.same_root, a.further)} "
-            f"| {_share(a.several, offline.single)} | {_share(a.differ, a.compared)} |"
+            f"| {_share(a.several, offline.single)} | {_share(a.differ, a.compared)} "
+            f"| {_share(a.linked, a.left)} | {_share(a.links - a.linked, a.links)} |"
         )
     return "\n".join([*lines, ""])
 

@@ -106,6 +106,7 @@ class FakeStore:
                 for i, inc in held.items()
                 if inc.replay_run_id == run and i not in self.final | self.human
             },
+            holder={a: i for i in self.human - self.final for a in held[i].alarm_ids},
         )
 
     def decided(self, incident_ids: Iterable[str]) -> set[str]:
@@ -312,13 +313,29 @@ def test_what_an_acted_on_incident_still_gets_never_joins_its_neighbour() -> Non
     offline = correlate(batch, Inputs(INDEX, everything, (), SETTINGS, ()), until=t(1))
     (neighbour,) = [o for o in offline if o.incident.affected_cells == ("CELL-2-1",)]
     (rest,) = [x for x in later if x.incident.affected_cells != ("CELL-2-1",)]
-    assert neighbour in later
+    assert neighbour in later  # and it continues nothing
     assert rest.incident.alarm_ids == (batch[1].alarm_id,)
+    assert rest.continues == acted.correlated.incident.incident_id
     store.last, store.busy_at = t(30), clock()
     clock.advance(61)
     c.due(CFG)
     assert len(store.incidents) == 3 and len(store.final) == 2  # all but the one acted on
     assert c.pending() == 0
+
+
+def test_the_link_survives_a_restart_and_names_the_latest_incident_acted_on() -> None:
+    store, clock = FakeStore(), Clock()
+    service = _correlator(store, clock)
+    acted: list[str] = []
+    for n in range(3):
+        a = alarm("CELL-1-1", n)
+        (w,) = _quiet(service, store, clock, a)
+        assert w.correlated.continues == (acted[-1] if acted else None)
+        acted.append(w.correlated.incident.incident_id)
+        store.alarms.append(a)
+        store.human.add(acted[-1])
+        service = _correlator(store, clock)
+        service.rebuild()
 
 
 def test_an_open_incident_gets_a_report_when_it_is_made_and_not_before() -> None:
