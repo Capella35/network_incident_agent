@@ -68,6 +68,7 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 
 - **C's strength is false incidents** (812/815). Of the 1,063 wrong incidents that are real faults it marks 547 (51.5%), B 674 (63.4%).
 - The hardest for A and C are wrong backhaul incidents: 13.9% and 18.1% marked.
+- **Repeated after the review's cleanups (Step 5), nothing changed:** the rules' report (run aa36e615), the 26 recorded incidents, and every metric of `make many-schedules` against run 58ff4ed1 (run effb4602), whose scoring code is now shared.
 
 ## Milestone 19 Step 1: do fixed rules warn where the agent held back? (validation sets, 2027-01-01)
 

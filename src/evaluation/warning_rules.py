@@ -12,7 +12,9 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from classification.label import Label
 from correlation import explain
+from correlation.rank import Ranking
 from evaluation import labels, metrics
 
 Record = Mapping[str, Any]  # the `incidents` columns the rules read
@@ -35,11 +37,25 @@ def disagreement(inc: Record) -> bool:
     return signature is None or signature != inc["fault_category"]
 
 
+NO_SIGNATURE = "A, no signature"
 RULES: dict[str, Callable[[Record], bool]] = {
-    "A, no signature": no_signature,
+    NO_SIGNATURE: no_signature,
     "B, today's warnings": warned,
     "C, disagreement": disagreement,
 }
+
+
+def marked(inc: Record) -> tuple[str, ...]:
+    """The `RULES` that warn about `inc`, in order."""
+    return tuple(name for name, rule in RULES.items() if rule(inc))
+
+
+def record(ranking: Ranking, label: Label) -> Record:
+    """What the rules read of an incident not stored in Postgres, as its row would hold it."""
+    return {
+        "root_candidates": [c.as_json() for c in ranking.candidates],
+        "constraint_violations": ranking.violations,
+    } | dict(zip(Label.STORED, label.row(), strict=True))
 
 
 @dataclass(frozen=True)

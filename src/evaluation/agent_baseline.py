@@ -190,16 +190,15 @@ def warnings(
                 read[i.incident_id].record, scoring.grade(read[i.incident_id].stored, faults)
             ),
             held_back(agent[i.key]),
-            tuple(n for n, rule in warning_rules.RULES.items() if rule(read[i.incident_id].record)),
+            warning_rules.marked(read[i.incident_id].record),
         )
         for i in todo
         if i.report is None
     ]
 
 
-def _signals(found: Sequence[Warned]) -> dict[str, list[Warned]]:
-    """The agent's holding back and each rule -> the graded incidents it marks."""
-    graded = [w for w in found if w.errors is not None]
+def _signals(graded: Sequence[Warned]) -> dict[str, list[Warned]]:
+    """The agent's holding back and each rule -> the incidents it marks."""
     out = {"agent held back": [w for w in graded if w.held_back]}
     return out | {n: [w for w in graded if n in w.rules] for n in warning_rules.RULES}
 
@@ -221,7 +220,7 @@ def render_warnings(found: Sequence[Warned]) -> str:
         "|---|---:|---:|---:|",
         *(
             f"| {n} | {len(ws)} | {_wrong(ws)} | {sum(w.held_back for w in ws)} |"
-            for n, ws in _signals(found).items()
+            for n, ws in _signals(graded).items()
         ),
         "",
         "| Incident | Root wrong | Label wrong | False | Agent held back | Rules |",

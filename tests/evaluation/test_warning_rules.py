@@ -7,6 +7,8 @@ from typing import Any
 
 import pytest
 
+from classification.label import Label
+from correlation.rank import Candidate, Ranking
 from evaluation import warning_rules as wr
 from evaluation.metrics import Grade
 from evaluation.warning_rules import Errors
@@ -63,3 +65,11 @@ def test_a_compound_cut_is_right_only_if_both_links_are_named() -> None:
     pair = wr.errors(_inc(_root("LNK-2") | {"also": "LNK-1"}), both)
     assert one is not None and one.root
     assert pair is not None and not pair.root
+
+
+def test_an_incident_in_memory_reads_as_its_stored_row() -> None:
+    ranking = Ranking((Candidate("SITE-1", "Site", 1.0, None, (), 1.0, 1.0),), ("no signature",))
+    label = Label(FAULT.fault_type, None, None, 0.4, (), "classifier/7")
+    inc = wr.record(ranking, label)
+    assert inc["fault_category"] == FAULT.fault_type and inc["root_candidates"][0]["matches"] == {}
+    assert [n[0] for n in wr.marked(inc)] == ["A", "B", "C"]

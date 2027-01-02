@@ -19,34 +19,33 @@ import logging
 import sys
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import mlflow
 import numpy as np
 from mlflow import MlflowClient
 
-from classification import columns
+from classification.label import Labeler, label
 from common import alarms, splits
 from correlation.config import load_settings
 from correlation.pipeline import correlate
 from evaluation import (
     classification_report,
     correlation_report,
-    ground_truth,
     labels,
     metrics,
     warning_rules,
 )
 from evaluation import many_schedules as ms
 from evaluation.mesh_bars import Bar, bar_table
+from evaluation.warning_rules import NO_SIGNATURE
 from models import cli, tracking
-from producer import data_prep, injector
+from producer import data_prep
 
 log = logging.getLogger("evaluation.warning_report")
 
 ROLE = "warning-rules-development"
-NO_SIGNATURE, *_ = warning_rules.RULES
 LOW_CONFIDENCE = "D, low confidence"
 
 # The limits, fixed 2027-01-01 before any rule was measured, and the baseline they stand beside
@@ -54,9 +53,8 @@ LOW_CONFIDENCE = "D, low confidence"
 # measures another pipeline, so it reports no rule.
 MAX_MARKED, MIN_RIGHT, MIN_CAUGHT = 0.30, 0.50, 0.50
 BASELINE = (1878, 8593)
+PIPELINE = "correlation/11-0f18ba89, classifier/7"
 TIE = 0.01  # rules that catch this close to the most: the earlier letter goes on
-
-_DRAWS = 10_000
 
 
 @dataclass(frozen=True)
@@ -66,36 +64,27 @@ class Incident:
     errors: warning_rules.Errors
     truth: str  # its SYNTHETIC fault's type, or `no_fault`
     confidence: float
-    rules: frozenset[str]  # those of `warning_rules.RULES` that mark it
+    rules: tuple[str, ...]  # those of `warning_rules.RULES` that mark it
 
 
 def measure(loaded: ms.Loaded, seed: int) -> list[Incident]:
     """`seed`'s incidents, correlated and labeled as the job's candidate arm; unclear ones are
     left out."""
-    job, split = loaded.job, splits.Split.VALIDATION
-    days = list(data_prep.require_processed_days(job.data_dir, split))
-    with injector.validation_seed(seed):
-        truth = ground_truth.built(job.data_dir, split)
-        scoring, _ = labels.scoring_of(loaded.detector, job.data_dir, days)
-        messages, context = labels.alarms_in_context(job.data_dir, split, days, scoring, truth)
-    found = correlate(messages, context.inputs, until=correlation_report.last_interval(days))
-    features = labels.incident_frame(found, context, truth.faults)
-    predicted = loaded.classifiers[job.candidate.classifier].predict(features)
-    label = {r[columns.KEY]: r for r in predicted.iter_rows(named=True)}
+    arm, schedule = loaded.job.candidate, ms.prepare(loaded, seed)
+    inputs = replace(schedule.context.inputs, settings=arm.settings)
+    until = correlation_report.last_interval(schedule.days)
+    found = correlate(schedule.messages, inputs, until=until)
+    labeler = Labeler(loaded.classifiers[arm.classifier], arm.classifier)
     out = []
-    for c in found:
-        mine = label[c.incident.incident_id]
-        stored = {  # as the correlator stores it
-            "root_candidates": [r.as_json() for r in c.ranking.candidates],
-            "constraint_violations": c.ranking.violations,
-            "fault_category": mine[columns.CATEGORY],
-            "label_violations": mine[columns.VIOLATIONS],
-        }
-        grade = metrics.grade(c.incident, truth.faults)
-        errors, true_label = warning_rules.errors(stored, grade), labels.label_of(grade)
-        if errors is not None and true_label is not None:
-            rules = frozenset(n for n, rule in warning_rules.RULES.items() if rule(stored))
-            out.append(Incident(errors, true_label, mine[columns.CONFIDENCE], rules))
+    for done in label([(c, inputs) for c in found], schedule.context.field_reports, labeler):
+        if done.label is None or done.label.confidence is None:
+            raise ValueError(f"{arm.version} gives no label or no confidence")
+        grade = metrics.grade(done.correlated.incident, schedule.truth.faults)
+        stored = warning_rules.record(done.correlated.ranking, done.label)
+        errors, truth = warning_rules.errors(stored, grade), labels.label_of(grade)
+        if errors is not None and truth is not None:  # both None if unclear
+            rules = warning_rules.marked(stored)
+            out.append(Incident(errors, truth, done.label.confidence, rules))
     return out
 
 
@@ -159,8 +148,7 @@ def result(
         ],
         dtype=float,
     )
-    draws = np.random.default_rng(0).integers(len(table), size=(_DRAWS, len(table)))
-    resampled = table[draws].sum(axis=1).T
+    resampled = ms.resampled(table)
 
     def rate(of: Callable[[np.ndarray], np.ndarray]) -> Rate:
         return Rate(float(of(table.sum(axis=0))), *ms.interval(of(resampled)))
@@ -184,10 +172,10 @@ def confidence_cut(incidents: Sequence[Incident]) -> float:
     return sorted(i.confidence for i in incidents)[marked - 1]
 
 
-def rules(cut: float) -> dict[str, Callable[[Incident], bool]]:
+def rules(cut: float) -> dict[str, Marks]:
     """Every rule by name, `LOW_CONFIDENCE` with its `cut`."""
 
-    def stored(name: str) -> Callable[[Incident], bool]:
+    def stored(name: str) -> Marks:
         return lambda i: name in i.rules
 
     return {n: stored(n) for n in warning_rules.RULES} | {
@@ -211,22 +199,18 @@ _KINDS: dict[str, Callable[[warning_rules.Errors], bool]] = {
 }
 
 
-def _share(n: int, of: int) -> str:
-    return f"{n}/{of} ({n / of:.1%})" if of else "0/0"
-
-
 def render(
     schedules: Sequence[Sequence[Incident]], cut: float, provenance: Mapping[str, str]
 ) -> str:
     everything = [i for s in schedules for i in s]
     marks = rules(cut)
     results = {n: result(schedules, rule) for n, rule in marks.items()}
-    wrong = sum(i.errors.wrong for i in everything)
+    wrong = labels.Rate(sum(i.errors.wrong for i in everything), len(everything))
     header = f"| | Incidents | {' | '.join(marks)} |"
     line = "|---|---:|" + "---:|" * len(marks)
 
     def row(name: str, some: Sequence[Incident]) -> str:
-        cells = (_share(sum(map(rule, some)), len(some)) for rule in marks.values())
+        cells = (labels.Rate(sum(map(rule, some)), len(some)).text() for rule in marks.values())
         return f"| {name} | {len(some)} | {' | '.join(cells)} |"
 
     lines = [
@@ -235,7 +219,7 @@ def render(
         *(f"- {k}: {v}" for k, v in provenance.items()),
         f"- D's confidence cut: {cut!r}",
         "",
-        f"Baseline: {_share(wrong, len(everything))} incidents wrong (root, label or both). "
+        f"Baseline: {wrong.text()} incidents wrong (root, label or both). "
         "SYNTHETIC faults. The best of several rules on these schedules looks better than it is: "
         "only the confirmation on unseen schedules is quoted.",
         "",
@@ -272,9 +256,12 @@ def require_baseline(incidents: Sequence[Incident]) -> None:
 
 def run(data_dir: Path, *, workers: int = ms.WORKERS) -> str:
     """Measure the rules on the development schedules and log one MLflow run; returns the
-    report. ValueError as `require_baseline`, before any rule is reported."""
+    report. ValueError for another pipeline than `PIPELINE`, or as `require_baseline`, before any
+    rule is reported."""
     champion = classification_report.classifier_champion(MlflowClient())
     arm = ms.Arm(load_settings(), str(champion.version))
+    if arm.version != PIPELINE:
+        raise ValueError(f"the limits stand beside {PIPELINE}, not {arm.version}")
     with tempfile.TemporaryDirectory() as cache:
         job = ms.Job(data_dir, Path(cache), baseline=arm, candidate=arm)
         schedules, peak = ms.over_seeds(job, ms.DEVELOPMENT, workers, measure)

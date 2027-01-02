@@ -61,6 +61,10 @@ def test_a_recorded_schedule_is_found_by_its_fingerprint_after_the_config_moved_
     path = injector.ground_truth_path(tmp_path / "processed", VAL, cfg)
     old = path.with_name(f"{VAL}-1.parquet")  # as before milestone 10: two columns fewer
     pl.read_parquet(path).drop("impact", "second_root").write_parquet(old)
+    old.replace(path)  # under the configured seed it is an error, never "no impact"
+    with pytest.raises(pl.exceptions.ColumnNotFoundError):
+        ground_truth.read(tmp_path, VAL)
+    path.rename(old)
     _write_meta(tmp_path, "newer-fp")
     old.with_suffix(".meta.json").write_text(json.dumps({"fingerprint": now.fingerprint}))
     found = ground_truth.recorded(tmp_path, now.fingerprint)

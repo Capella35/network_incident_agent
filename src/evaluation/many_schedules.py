@@ -40,7 +40,7 @@ from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, astuple, dataclass, replace
-from datetime import datetime
+from datetime import date, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any, TypeVar
@@ -257,8 +257,7 @@ def estimate(rows: Sequence[tuple[float, float, float, float]]) -> Estimate:
     base, base_total, cand, cand_total = table.sum(axis=0)
     if not (base_total and cand_total):
         raise ValueError("nothing to rate: no schedule has any")
-    draws = np.random.default_rng(0).integers(len(table), size=(_DRAWS, len(table)))
-    b, bn, c, cn = np.moveaxis(table[draws].sum(axis=1), -1, 0)
+    b, bn, c, cn = resampled(table)
     some = (bn > 0) & (cn > 0)
     b, bn, c, cn = b[some], bn[some], c[some], cn[some]
     return Estimate(
@@ -269,6 +268,13 @@ def estimate(rows: Sequence[tuple[float, float, float, float]]) -> Estimate:
         (cand * base_total - base * cand_total) / (base_total * cand_total),
         interval((c * bn - b * cn) / (bn * cn)),
     )
+
+
+def resampled(table: np.ndarray) -> np.ndarray:
+    """One row per column of `table` (a row per schedule): its sums over schedules drawn with
+    replacement, always the same draws."""
+    draws = np.random.default_rng(0).integers(len(table), size=(_DRAWS, len(table)))
+    return np.moveaxis(table[draws].sum(axis=1), -1, 0)
 
 
 def interval(values: np.ndarray) -> tuple[float, float]:
@@ -492,21 +498,39 @@ def _on_worker(measure: Callable[[Loaded, int], T], seed: int) -> tuple[T, float
     return out, process.check_budget(EXPERIMENT, detectors.load_config().memory_budget_mib)
 
 
+@dataclass(frozen=True)
+class Prepared:
+    """One schedule, scored by the detector and ready to correlate."""
+
+    days: list[date]
+    truth: ground_truth.GroundTruth
+    alarm_rows: pl.DataFrame  # the detector's, as `metrics.evaluate` reads them
+    gaps: pl.DataFrame
+    messages: list[alarms.AlarmMessage]
+    context: correlation_report.Context
+
+
+def prepare(loaded: Loaded, seed: int) -> Prepared:
+    """`seed`'s schedule. ValueError if the detector was packaged with other features."""
+    data_dir, split = loaded.job.data_dir, splits.Split.VALIDATION
+    days = list(data_prep.require_processed_days(data_dir, split))
+    with injector.validation_seed(seed):
+        truth = ground_truth.built(data_dir, split)
+        scoring, frame = labels.scoring_of(loaded.detector, data_dir, days)
+        gaps = report.gaps(frame)
+        del frame  # the days' features: not held beside the evidence
+        messages, context = labels.alarms_in_context(data_dir, split, days, scoring, truth)
+    return Prepared(days, truth, scoring.alarms, gaps, messages, context)
+
+
 def score(loaded: Loaded, seed: int) -> SeedScore:
     """`seed`'s schedule scored by the detector, correlated and labeled by both arms, graded.
     ValueError if the detector was packaged with other features."""
-    job, split = loaded.job, splits.Split.VALIDATION
-    days = list(data_prep.require_processed_days(job.data_dir, split))
-    with injector.validation_seed(seed):
-        truth = ground_truth.built(job.data_dir, split)
-        scoring, frame = labels.scoring_of(loaded.detector, job.data_dir, days)
-        gaps = report.gaps(frame)
-        del frame  # the days' features: not held beside the evidence
-        messages, context = labels.alarms_in_context(job.data_dir, split, days, scoring, truth)
-
+    job, p = loaded.job, prepare(loaded, seed)
+    days, truth, messages, context = p.days, p.truth, p.messages, p.context
     index = context.inputs.index
     outcomes = metrics.evaluate(
-        scoring.alarms, truth.faults, days=days, index=index, gaps=gaps
+        p.alarm_rows, truth.faults, days=days, index=index, gaps=p.gaps
     ).outcomes
 
     until = correlation_report.last_interval(days)

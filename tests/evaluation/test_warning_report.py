@@ -17,7 +17,7 @@ BAD = replace(OK, root=True)
 
 
 def _inc(errors: Errors = OK, confidence: float = 0.9, *rules: str) -> wp.Incident:
-    return wp.Incident(errors, "backhaul", confidence, frozenset(rules))
+    return wp.Incident(errors, "backhaul", confidence, rules)
 
 
 # 10 incidents, 2 wrong: A marks one wrong and one right, C both wrong ones and nothing else.
@@ -71,6 +71,10 @@ def test_a_run_reports_every_rule_only_if_it_reproduces_the_baseline(
     monkeypatch.setattr(wp.data_prep, "snapshot", lambda *_a: "snap")
     assert wp.main([]) == 1 and not capsys.readouterr().out
     monkeypatch.setattr(wp, "BASELINE", (6, 30))
+    champion.version = "8"  # refused before any schedule is scored
+    with pytest.raises(ValueError, match="the limits stand beside"):
+        wp.run(Path("data"))
+    champion.version = "7"
     md = wp.run(Path("data"))
     assert "6/30 (20.0%) incidents wrong" in md
     assert all(f"| {name} |" in md for name in (*RULES, wp.LOW_CONFIDENCE))
