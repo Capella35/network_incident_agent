@@ -15,12 +15,9 @@ from __future__ import annotations
 
 import sys
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
-from pathlib import Path
-
-import numpy as np
 
 from classification.label import Labeled
 from correlation import explain
@@ -66,14 +63,13 @@ class Seen:
 
 
 def version(w: Labeled, faults: Sequence[Fault]) -> Version:
-    graded = wr.graded_one(w, faults)
     if w.label is None:
         raise ValueError("an incident has no label")
     return Version(
         frozenset(explain.failed(w.correlated.ranking.root.as_json())),
         w.label.category,
         len(w.correlated.incident.alarm_ids),
-        graded,
+        wr.graded_one(w, faults),
     )
 
 
@@ -85,12 +81,11 @@ def measure(loaded: ms.Loaded, seed: int) -> Seen:
 
 
 def seen(screen: gw.Screen, final: Mapping[str, Labeled], faults: Sequence[Fault]) -> Seen:
-    """An incident the days end on before a wait is over counts with its final version."""
     first = screen.seen[WAITS[0]]
     return Seen(
         {
-            wait: {i: version(w, faults) for i, w in {**final, **versions}.items()}
-            for wait, versions in screen.seen.items()
+            wait: {i: version(w, faults) for i, w in versions.items()}
+            for wait, versions in screen.versions(final).items()
         },
         {i: version(w, faults) for i, w in final.items()},
         [screen.since[i] - w.correlated.incident.opened_at for i, w in first.items()],
@@ -120,14 +115,13 @@ def changes(s: Seen, wait: int) -> Counter[str | None]:
 
 def changed(schedules: Sequence[Seen], wait: int) -> Rate:
     """The share of the incidents on screen after `wait` minutes that still change."""
-    table = []
+    rows = []
     for s in schedules:
         found = changes(s, wait)
-        table.append([found.total() - found[None], found.total()])
-    counts = np.array(table, dtype=float)
-    some, of = ms.resampled(counts)
-    total = counts.sum(axis=0)
-    return Rate(float(total[0] / total[1]), *ms.interval(some / of))
+        n, of = found.total() - found[None], found.total()
+        rows.append((n, of, n, of))
+    share = ms.estimate(rows)
+    return Rate(share.candidate, *share.candidate_ci)
 
 
 Pair = tuple[Incident, Incident]
@@ -157,7 +151,7 @@ def bars(schedules: Sequence[Seen]) -> list[Bar]:
         Bar("Change after first shown", f">= {MIN_CHANGED:.0%}", first.text(),
             first.low >= MIN_CHANGED),
         Bar(f"Wrong share of the same incidents, {EARLY} min against first",
-            f"<= -{MIN_BETTER * 100:.0f} points", gw.points(drop), drop.high <= -MIN_BETTER),
+            f"<= -{MIN_BETTER * 100:.0f} points", drop.points(), drop.high <= -MIN_BETTER),
         Bar(f"Change after {EARLY} min", f"<= {MAX_LATE:.0%}", late.text(),
             late.high <= MAX_LATE),
     ]  # fmt: skip
@@ -165,11 +159,11 @@ def bars(schedules: Sequence[Seen]) -> list[Bar]:
 
 # --- Report and run --------------------------------------------------------------------------
 
-_MOVES: dict[str, Callable[[bool, bool], bool]] = {
-    "wrong to right": lambda early, late: early and not late,
-    "right to wrong": lambda early, late: late and not early,
-    "wrong at both": lambda early, late: early and late,
-    "right at both": lambda early, late: not (early or late),
+_MOVES = {  # (wrong first, wrong later)
+    (True, False): "wrong to right",
+    (False, True): "right to wrong",
+    (True, True): "wrong at both",
+    (False, False): "right at both",
 }
 
 
@@ -195,11 +189,12 @@ def _moves(schedules: Sequence[Seen]) -> list[str]:
     ):
         pairs = [p for some in later for p in some]
         for kind, false in (("real faults", False), ("false incidents", True)):
-            mine = [(a, b) for a, b in pairs if a.errors.false_incident is false]
-            cells = " | ".join(
-                Share(sum(of(a.errors.wrong, b.errors.wrong) for a, b in mine), len(mine)).text()
-                for of in _MOVES.values()
+            moves = Counter(
+                (a.errors.wrong, b.errors.wrong)
+                for a, b in pairs
+                if a.errors.false_incident is false
             )
+            cells = " | ".join(Share(moves[m], moves.total()).text() for m in _MOVES)
             lines.append(f"| {name} | {kind} | {cells} |")
     return lines
 
@@ -238,7 +233,7 @@ def render(schedules: Sequence[Seen], source: Mapping[str, str], *, whole: bool)
         f"Of those still there and graded at both times ({withdrawn} are withdrawn by the end). "
         "Real or false as first shown.",
         "",
-        f"| Later | As first shown | {' | '.join(_MOVES)} |",
+        f"| Later | As first shown | {' | '.join(_MOVES.values())} |",
         "|---|---|---:|---:|---:|---:|",
         *_moves(schedules),
         "",
@@ -251,22 +246,13 @@ def render(schedules: Sequence[Seen], source: Mapping[str, str], *, whole: bool)
     return "\n".join(lines) + "\n"
 
 
-def run(data_dir: Path, *, schedules: int, workers: int) -> str:
-    """Measure the first `schedules` development seeds and log one MLflow run; returns the
-    report. ValueError as `warning_report.current_arm` or `measure`; with every seed also as
-    `require_baseline`. All of them before any limit is reported."""
-    arm, seeds = wr.current_arm(), ms.DEVELOPMENT[:schedules]
-    found, peak = wr.over_schedules(data_dir, arm, seeds, workers, measure)
-    whole = len(seeds) == len(ms.DEVELOPMENT)
-    if whole:
-        wr.require_baseline([v.graded for s in found for v in s.final.values() if v.graded])
-    md = render(found, wr.provenance(arm, seeds), whole=whole)
-    wr.publish(data_dir, ROLE if whole else f"{ROLE}-partial", arm, md, peak)
-    return md
+MEASUREMENT = wr.Measurement(
+    ROLE, measure, lambda s: [v.graded for v in s.final.values() if v.graded], render
+)
 
 
 def main(argv: list[str] | None = None) -> int:
-    return gw.command(run, __doc__, argv)
+    return wr.command(MEASUREMENT, __doc__, argv)
 
 
 if __name__ == "__main__":

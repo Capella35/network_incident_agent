@@ -66,8 +66,10 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 - **Changes go on after the wrong rate levels off.** Milestone 20's flat rate after 30 minutes hid them, because later changes go both ways: among real faults, 58 incidents had gone from right to wrong by 30 minutes and 171 by the end; wrong to right went from 550 to 645.
 - **60 minutes would have met the 5% limit. It was not the time fixed in advance,** and choosing it now, on the same schedules, would be picking the answer after seeing it.
 - **Looking again helps with real faults, not with false incidents:** by the end 645 of 7,734 real faults (8.3%) went from wrong to right, but 836 of 857 false incidents (97.5%) stay wrong.
-- **Most incidents never change** their root or category (86.2%), and most wrong ones stay wrong.
+- **Most incidents end with the root and category they were first shown with** (86.2%), and most wrong ones stay wrong.
+- **These shares are lower bounds of what an operator sees move:** each version is compared with the final one only, as defined before the run, so an incident that changes and changes back counts as unchanged.
 - **An incident's age can be told from its first alarm:** 98.3% are first shown within 10 minutes of it (at least 95% asked for); the longest took 8 h 40 min.
+- **After the review's cleanups (Step 4):** the code before and after gives the same report on the first 4 schedules, and `make growing-warnings` the same numbers on the first 12. The 160 schedules were not run again.
 
 ## Milestone 20 Step 1: rule C beats today's warnings but misses a limit on growing incidents (development schedules, 2027-01-01)
 

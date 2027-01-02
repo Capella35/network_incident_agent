@@ -11,18 +11,16 @@ import pytest
 from evaluation import early_changes as ec
 from evaluation import growing_warnings as gw
 from evaluation import live_speed as ls
-from evaluation.warning_report import Incident
 from evaluation.warning_rules import Errors
 from tests.correlation.conftest import t
-from tests.evaluation.test_growing_warnings import _label
+from tests.evaluation.test_growing_warnings import BAD, OK, _inc, _label
 from tests.evaluation.test_live_speed import ALARMS, END, _make, _store
 
-GOOD = Incident(Errors(root=False, label=False, false_incident=False), "backhaul", 0.9, ())
-BAD = replace(GOOD, errors=Errors(root=True, label=False, false_incident=False))
-FALSE = replace(GOOD, errors=Errors(root=True, label=True, false_incident=True))
+GOOD, WRONG = _inc(OK), _inc(BAD)
+FALSE = _inc(Errors(root=True, label=True, false_incident=True))
 
 RIGHT = ec.Version(frozenset({"SITE-1"}), "backhaul", 4, GOOD)
-OTHER_ROOT = replace(RIGHT, root=frozenset({"SITE-2"}), graded=BAD)
+OTHER_ROOT = replace(RIGHT, root=frozenset({"SITE-2"}), graded=WRONG)
 MINUTES = timedelta(minutes=1)
 
 
@@ -109,7 +107,7 @@ def test_the_report_and_a_partial_run(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ec.wr, "provenance", lambda *_a: {"Code": "abc"})
     published: list[str] = []
     monkeypatch.setattr(ec.wr, "publish", lambda _d, role, *_a: published.append(role))
-    md = ec.run(Path("data"), schedules=3, workers=1)
+    md = ec.wr.judge(ec.MEASUREMENT, Path("data"), schedules=3, workers=1)
     assert "**No verdict" in md and published == [f"{ec.ROLE}-partial"]
     assert "(2 are withdrawn by the end)" in md
     assert "| final | real faults | 6/38 (15.8%) | 0/38 (0.0%) | 0/38 (0.0%) | 32/38" in md
