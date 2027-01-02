@@ -112,6 +112,22 @@ def read(data_dir: Path, split: splits.Split) -> GroundTruth:
     return GroundTruth(_faults(frame.iter_rows(named=True)), meta["fingerprint"])
 
 
+def recorded(data_dir: Path, fp: str) -> GroundTruth:
+    """The validation schedule with fingerprint `fp`, also one that the injector config has since
+    replaced: what incidents recorded on it are graded against (`metrics.grade`). A schedule from
+    before milestone 10 recorded no impact: it reads as `none`, so never score by impact here.
+    LookupError if no file has it."""
+    folder = data_dir / "processed" / injector.GROUND_TRUTH_DIR
+    for meta in sorted(folder.glob(f"{splits.Split.VALIDATION}-*.meta.json")):
+        if json.loads(meta.read_text(encoding="utf-8"))["fingerprint"] == fp:
+            frame = pl.read_parquet(meta.with_name(meta.name.replace(".meta.json", ".parquet")))
+            before_m10 = {"impact": str(injector.Impact.NONE), "second_root": None}
+            names = [f.name for f in fields(Fault)]
+            rows = ({n: (before_m10 | r)[n] for n in names} for r in frame.iter_rows(named=True))
+            return GroundTruth(_faults(rows), fp)
+    raise LookupError(f"no validation schedule {fp} under {folder}")
+
+
 def _faults(rows: Iterable[Mapping[str, Any]]) -> tuple[Fault, ...]:
     """Rows named by `Fault`'s fields, as `make inject` writes them, sorted by onset."""
     faults = (
