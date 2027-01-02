@@ -102,17 +102,19 @@ def measure(loaded: ms.Loaded, seed: int) -> list[Incident]:
 
 def graded(found: Iterable[Labeled], faults: Sequence[Fault]) -> list[Incident]:
     """The incidents against the SYNTHETIC `faults`; unclear ones are left out."""
-    out = []
-    for done in found:
-        if done.label is None or done.label.confidence is None:
-            raise ValueError("an incident has no label or no confidence")
-        grade = metrics.grade(done.correlated.incident, faults)
-        stored = warning_rules.record(done.correlated.ranking, done.label)
-        errors, truth = warning_rules.errors(stored, grade), labels.label_of(grade)
-        if errors is not None and truth is not None:  # both None if unclear
-            rules = warning_rules.marked(stored)
-            out.append(Incident(errors, truth, done.label.confidence, rules))
-    return out
+    return [i for done in found if (i := graded_one(done, faults)) is not None]
+
+
+def graded_one(done: Labeled, faults: Sequence[Fault]) -> Incident | None:
+    """One incident as `graded`; None if it is unclear."""
+    if done.label is None or done.label.confidence is None:
+        raise ValueError("an incident has no label or no confidence")
+    grade = metrics.grade(done.correlated.incident, faults)
+    stored = warning_rules.record(done.correlated.ranking, done.label)
+    errors, truth = warning_rules.errors(stored, grade), labels.label_of(grade)
+    if errors is None or truth is None:  # both None if unclear
+        return None
+    return Incident(errors, truth, done.label.confidence, warning_rules.marked(stored))
 
 
 Marks = Callable[[Incident], bool]  # does a rule mark it?

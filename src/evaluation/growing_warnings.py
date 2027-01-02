@@ -19,7 +19,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -49,7 +49,7 @@ MAX_MISSED = 0.02  # share of the wrong incidents C may mark less of than today'
 
 @dataclass
 class Screen:
-    """Keeps each incident's version on screen after each of `WAITS` minutes."""
+    """Keeps each incident's version on screen after each wait in `seen` (minutes)."""
 
     since: dict[str, datetime] = field(default_factory=dict)
     seen: dict[int, dict[str, Labeled]] = field(default_factory=lambda: {w: {} for w in WAITS})
@@ -73,7 +73,17 @@ class Grown:
 
 
 def measure(loaded: ms.Loaded, seed: int) -> Grown:
-    """`seed`'s schedule at live pace. ValueError if it does not end as offline."""
+    """`seed`'s schedule at live pace. ValueError as `watched`."""
+    screen = Screen()
+    final, faults = watched(loaded, seed, screen)
+    return grown(screen, final, faults)
+
+
+def watched(
+    loaded: ms.Loaded, seed: int, screen: Screen
+) -> tuple[dict[str, Labeled], Sequence[Fault]]:
+    """Run `seed`'s schedule at live pace under `screen`: the final incidents by ID and the
+    SYNTHETIC faults. ValueError if it does not end as offline."""
     offline = wr.offline(loaded, seed)
     schedule, inputs, end = offline.schedule, offline.inputs, offline.end
     with injector.validation_seed(seed):
@@ -82,12 +92,12 @@ def measure(loaded: ms.Loaded, seed: int) -> Grown:
     store = live_speed.MemoryStore(rows, inputs.changes, inputs.power, reports, end)
     spec = loaded.detector.package.spec
     make = live_speed.correlators(spec, inputs.index, inputs.settings, offline.labeler)
-    start, screen = live_speed.first_interval(rows), Screen()
+    start = live_speed.first_interval(rows)
     lived = live_speed.live(schedule.messages, store, make, start=start, end=end, watcher=screen)
     final = live_speed.by_id(lived.final)
     if final != live_speed.by_id(offline.incidents):
         raise ValueError(f"seed {seed}: the live incidents do not end as the offline ones")
-    return grown(screen, final, schedule.truth.faults)
+    return final, schedule.truth.faults
 
 
 def grown(screen: Screen, final: Mapping[str, Labeled], faults: Sequence[Fault]) -> Grown:
@@ -247,8 +257,9 @@ def run(data_dir: Path, *, schedules: int, workers: int) -> str:
     return md
 
 
-def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+def command(run: Callable[..., str], doc: str | None, argv: list[str] | None) -> int:
+    """The command line of a live measurement: `run` it and write its report; 1 if it cannot."""
+    ap = argparse.ArgumentParser(description=doc, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("--schedules", type=int, default=len(ms.DEVELOPMENT))
     ap.add_argument("--data-dir", type=Path, default=Path("data"))
     ap.add_argument("--workers", type=int, default=ms.WORKERS, help="processes (each ~1 GiB)")
@@ -260,6 +271,10 @@ def main(argv: list[str] | None = None) -> int:
         log.error("%s", exc)
         return 1
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    return command(run, __doc__, argv)
 
 
 if __name__ == "__main__":

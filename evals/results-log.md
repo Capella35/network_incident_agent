@@ -42,6 +42,33 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5 (seed 20131212) | **M12 Step 6 judgment**, code f702be1 (T: latency rule member) | `detector` v2 + `correlation/8-4f645de4`, report run **9dc1cc3f** | isolated 33/34; 41/52 (78.8%); no-impact 6/6 | from full effect: **config_push 0 (baseline 12; T kept)**, congestion not reached, others 0 | 0.29 (4 in 14 days) | 2013-12-02 → 12-15 (14) | isolated 21/24 (87.5%); **degraded 4/7 (57.1%; baseline 7/7)**; compound 3/4 | – |
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5; training 55ff746e; tuned on f76096d0 | **M12 Step 6 judgment** classification report | `classifier` v8, run **89a364d3** | – | – | – | 2013-12-02 → 12-15 (14) | – | **27.9% (12/43; baseline 8/47)**; signature baseline 11/43; pool 12/43 (not met); real as `no_fault` 0/39 |
 
+## Milestone 21 Step 1: new incidents often improve, but "the first 30 minutes" ends too early (development schedules, 2027-01-02)
+
+`make early-changes`, no LLM call, run **6a50e9a5**, code 0291ed1 plus Step 1 (uncommitted): 160 SYNTHETIC development schedules (seeds 900001-900160), simulated clock, no operator, `detector` v2, `correlation/11-0f18ba89`, `classifier` v7. An incident **changes** if its root or fault category on screen is not the final one, or if it is withdrawn (merged into another). Every live run ended as offline, and the wrong counts repeat Milestone 20's at 0, 30, 60 and 120 minutes and at the end (1,878/8,593). **Limits fixed before the run, each at the cautious end of the 95% interval:**
+
+| Limit | Measured | Met |
+|---|---:|---|
+| At least 10% of incidents change after they are first shown | 13.8% [13.0, 14.6] | yes |
+| The same incidents: wrong share falls by at least 3 points in 30 minutes | -5.8 points [-6.3, -5.2] | yes |
+| At most 5% of incidents change after 30 minutes | 5.8% [5.2, 6.4] | **no** |
+
+**Verdict: fails.** By the plan no unseen schedule is read and no note is built. No limit was moved.
+
+| On screen | Wrong | Still change | of which withdrawn | Alarms still to come |
+|---|---:|---:|---:|---:|
+| 0 min | 28.6% | 13.8% [13.0, 14.6] | 1.7% | 71.6% |
+| 10 min | 24.1% | 9.0% [8.3, 9.7] | 1.3% | 69.9% |
+| 20 min | 22.6% | 6.8% [6.2, 7.4] | 1.0% | 66.0% |
+| **30 min** | 22.3% | **5.8% [5.2, 6.4]** | 0.8% | 62.7% |
+| 60 min | 21.9% | 3.7% [3.2, 4.3] | 0.5% | 54.4% |
+| 120 min | 21.8% | 2.3% [1.9, 2.6] | 0.2% | 39.4% |
+
+- **Changes go on after the wrong rate levels off.** Milestone 20's flat rate after 30 minutes hid them, because later changes go both ways: among real faults, 58 incidents had gone from right to wrong by 30 minutes and 171 by the end; wrong to right went from 550 to 645.
+- **60 minutes would have met the 5% limit. It was not the time fixed in advance,** and choosing it now, on the same schedules, would be picking the answer after seeing it.
+- **Looking again helps with real faults, not with false incidents:** by the end 645 of 7,734 real faults (8.3%) went from wrong to right, but 836 of 857 false incidents (97.5%) stay wrong.
+- **Most incidents never change** their root or category (86.2%), and most wrong ones stay wrong.
+- **An incident's age can be told from its first alarm:** 98.3% are first shown within 10 minutes of it (at least 95% asked for); the longest took 8 h 40 min.
+
 ## Milestone 20 Step 1: rule C beats today's warnings but misses a limit on growing incidents (development schedules, 2027-01-01)
 
 `make growing-warnings`, no LLM call, run **d337db3e**, code 20c83be plus Step 1 (uncommitted): 160 SYNTHETIC development schedules (seeds 900001-900160), one interval per 10 minutes on a simulated clock, `detector` v2, `correlation/11-0f18ba89`, `classifier` v7. The version of each incident on screen after a wait is graded by its own alarms, root and label. Every live run ended as offline, labels included, and the final incidents reproduce the baseline (1,878/8,593 wrong). Rule C: the label is not the #1 root's best signature, or that root has none. **Limits fixed before the run, each at the cautious end of the 95% interval, judged 60 minutes after an incident first appeared:**
