@@ -26,6 +26,9 @@ from producer import injector, topology
 SCHEDULE_TAG = "validation_schedule"  # MLflow: which validation schedule a report read
 
 
+# The columns a schedule from before milestone 10 lacks: no link could fail, no impact was kept.
+_BEFORE_M10 = {"impact": str(injector.Impact.NONE), "second_root": None}
+
 HOLDOUT_HELP = "the hold-out validation schedule (read twice only: baseline and judgment)"
 
 
@@ -106,10 +109,30 @@ def made_from(data_dir: Path, split: splits.Split) -> dict[str, str]:
 
 def read(data_dir: Path, split: splits.Split) -> GroundTruth:
     """The split's faults, sorted by onset. FileNotFoundError if `make inject` has not run."""
-    path = _path(data_dir, split)
+    return _load(_path(data_dir, split))
+
+
+def _load(path: Path, *, defaults: Mapping[str, str | None] | None = None) -> GroundTruth:
+    """A schedule file. A column it lacks is an error, unless `defaults` has a value for it."""
     meta = json.loads(path.with_suffix(".meta.json").read_text(encoding="utf-8"))
-    frame = pl.read_parquet(path, columns=[f.name for f in fields(Fault)])
-    return GroundTruth(_faults(frame.iter_rows(named=True)), meta["fingerprint"])
+    frame = pl.read_parquet(path)
+    missing = {n: v for n, v in (defaults or {}).items() if n not in frame.columns}
+    frame = frame.with_columns(pl.lit(v, pl.String).alias(n) for n, v in missing.items())
+    rows = frame.select(f.name for f in fields(Fault)).iter_rows(named=True)
+    return GroundTruth(_faults(rows), meta["fingerprint"])
+
+
+def recorded(data_dir: Path, fp: str) -> GroundTruth:
+    """The validation schedule with fingerprint `fp`, also one that the injector config has since
+    replaced: what incidents recorded on it are graded against (`metrics.grade`). A schedule from
+    before milestone 10 recorded no impact: it reads as `none`, so never score by impact here.
+    LookupError if no file has it."""
+    folder = data_dir / "processed" / injector.GROUND_TRUTH_DIR
+    for path in sorted(folder.glob(f"{splits.Split.VALIDATION}-*.parquet")):
+        meta = json.loads(path.with_suffix(".meta.json").read_text(encoding="utf-8"))
+        if meta["fingerprint"] == fp:
+            return _load(path, defaults=_BEFORE_M10)
+    raise LookupError(f"no validation schedule {fp} under {folder}")
 
 
 def _faults(rows: Iterable[Mapping[str, Any]]) -> tuple[Fault, ...]:

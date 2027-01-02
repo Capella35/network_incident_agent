@@ -42,6 +42,52 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5 (seed 20131212) | **M12 Step 6 judgment**, code f702be1 (T: latency rule member) | `detector` v2 + `correlation/8-4f645de4`, report run **9dc1cc3f** | isolated 33/34; 41/52 (78.8%); no-impact 6/6 | from full effect: **config_push 0 (baseline 12; T kept)**, congestion not reached, others 0 | 0.29 (4 in 14 days) | 2013-12-02 → 12-15 (14) | isolated 21/24 (87.5%); **degraded 4/7 (57.1%; baseline 7/7)**; compound 3/4 | – |
 | 2026-12-30 | validation (**M12 hold-out**, read 2 of 2) | hold-out schedule 1b9391e5; training 55ff746e; tuned on f76096d0 | **M12 Step 6 judgment** classification report | `classifier` v8, run **89a364d3** | – | – | – | 2013-12-02 → 12-15 (14) | – | **27.9% (12/43; baseline 8/47)**; signature baseline 11/43; pool 12/43 (not met); real as `no_fault` 0/39 |
 
+## Milestone 19 Step 2: no fixed rule meets the limits (development schedules, 2027-01-01)
+
+`make warning-rules`, no LLM call, run **1ada2b65**, code fdeb317 plus Step 2 (uncommitted): 160 SYNTHETIC development schedules (seeds 900001-900160), `detector` v2, `correlation/11-0f18ba89`, `classifier` v7. **Wrong** = root or label wrong, or both; a false incident is wrong. The baseline was measured before any rule and reproduced exactly: **1,878/8,593 (21.9%) wrong**. Definition, rules and limits were fixed first; each limit is held at the cautious end of the 95% interval. **Development numbers, used to compare four rules: no unseen schedule was read, so none of them is a confirmed result.**
+
+| Rule | Marked (limit: at most 30%) | Marked, wrong (at least 50%) | Wrong, marked (at least 50%) | Not marked, wrong | Lift over the baseline | Marked / not marked | Verdict |
+|---|---:|---:|---:|---:|---:|---:|---|
+| A: no signature matches | 25.5% [24.8, 26.3] | **45.4% [43.7, 47.2]** | 53.0% [51.0, 55.1] | 13.8% | 2.08 | 3.3 | fails |
+| B: today's console warnings | **34.7% [33.8, 35.6]** | **44.6% [43.0, 46.2]** | 70.8% [69.2, 72.5] | 9.8% | 2.04 | 4.6 | fails |
+| C: label is not the root's signature, or it has none | **29.8% [29.1, 30.6]** | 53.0% [51.2, 54.9] | 72.4% [70.2, 74.5] | 8.6% | 2.43 | 6.2 | fails |
+| D: confidence at most 0.854 | 25.5% [24.7, 26.4] | **47.0% [45.0, 49.1]** | 54.9% [52.9, 56.9] | 13.2% | 2.15 | 3.6 | fails |
+
+- **No rule passes, so none is confirmed or shown in the console** (the plan's stop rule). The limits were not moved.
+- **C is the nearest miss:** it marks 29.8%, but its interval reaches 30.6%. It meets the other two limits.
+- **Every rule carries information:** a marked incident is 3.3 to 6.2 times as likely to be wrong as an unmarked one.
+- **Today's console warnings (B), measured for the first time:** they appear on about a third of incidents, and more than half of those (55.4%) are right.
+
+**By kind of error (reported, no limit), share marked:**
+
+| | Incidents | A | B | C | D |
+|---|---:|---:|---:|---:|---:|
+| Root wrong | 1,713 | 56.9% | 68.6% | 69.8% | 50.7% |
+| Label wrong | 1,710 | 52.7% | 68.9% | 71.8% | 53.3% |
+| False incident | 815 | 79.9% | 80.5% | 99.6% | 52.5% |
+
+- **C's strength is false incidents** (812/815). Of the 1,063 wrong incidents that are real faults it marks 547 (51.5%), B 674 (63.4%).
+- The hardest for A and C are wrong backhaul incidents: 13.9% and 18.1% marked.
+- **Repeated after the review's cleanups (Step 5), nothing changed:** the rules' report (run aa36e615), the 26 recorded incidents, and every metric of `make many-schedules` against run 58ff4ed1 (run effb4602), whose scoring code is now shared.
+
+## Milestone 19 Step 1: do fixed rules warn where the agent held back? (validation sets, 2027-01-01)
+
+`make agent-baseline`, no LLM call, code 33f88c5 plus Step 1 (uncommitted), the two recorded sets of Milestone 18 Step 3: runs **395d1c51** (7 incidents, tree topology) and **04b22349** (19 incidents, mesh). SYNTHETIC incidents and faults. An incident is **wrong** if its root or its label is wrong, or both; a false incident is wrong. Definition and rules were fixed before the runs. No pass limit: 26 incidents decide nothing, and the question came from looking at them.
+
+| Signal | Marked | Marked and wrong | Of the 8 wrong, marked | Of the agent's 6, marked |
+|---|---:|---:|---:|---:|
+| The agent held back (no root, no fault) | 6/26 | 5 | 5/8 | - |
+| A: no root candidate matches a signature | 6/26 | 5 | 5/8 | **6/6** |
+| B: today's console warnings | 6/26 | 5 | 5/8 | **6/6** |
+| C: the label is not the root's signature, or it has none | 7/26 | 6 | 6/8 | **6/6** |
+
+- **On these incidents the agent held back exactly where no signature matched**, and the console already warned on all 6. The agent reads the same stored checks, so this was likely.
+- C also marks one false incident the agent did not (INC-4d23c7b8).
+- **Nothing marks 2 of the 8:** INC-e287abaa and INC-93832dc1, real faults with both root and label wrong.
+- The one right incident marked is the same for all: INC-0e6a399c.
+- 8 of 26 are wrong under this definition too, as in Milestone 18; none is unclear. The Milestone 18 scores came out the same (25/28 and 66/75 against 24/28 and 62/75).
+- Rule D (low confidence) is not here: its cut is set on the development schedules (Step 2).
+
 ## Milestone 18 Step 5: the limits rechecked after the review's cleanups (validation schedules, 2027-01-01)
 
 `make live-speed ARGS="--schedules 3"`, code 4eaaf34 plus the cleanups (uncommitted), run **b2d3ed64**: 4 of Step 1's schedules, SYNTHETIC faults, simulated clock. The cleanups were meant to change no result, and every limit holds: 0 approved incidents changed, 0/107 neighbours, 0/220 not as offline without an operator, withdrawn 4/224 (1.8%), median delay 0.1 interval, every further incident linked, wrong links at most 1/156. `make correlate-check` was not repeated after the cleanups.

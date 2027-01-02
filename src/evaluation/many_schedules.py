@@ -40,9 +40,10 @@ from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, astuple, dataclass, replace
-from datetime import datetime
+from datetime import date, datetime
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import mlflow
 import numpy as np
@@ -256,8 +257,7 @@ def estimate(rows: Sequence[tuple[float, float, float, float]]) -> Estimate:
     base, base_total, cand, cand_total = table.sum(axis=0)
     if not (base_total and cand_total):
         raise ValueError("nothing to rate: no schedule has any")
-    draws = np.random.default_rng(0).integers(len(table), size=(_DRAWS, len(table)))
-    b, bn, c, cn = np.moveaxis(table[draws].sum(axis=1), -1, 0)
+    b, bn, c, cn = resampled(table)
     some = (bn > 0) & (cn > 0)
     b, bn, c, cn = b[some], bn[some], c[some], cn[some]
     return Estimate(
@@ -268,6 +268,13 @@ def estimate(rows: Sequence[tuple[float, float, float, float]]) -> Estimate:
         (cand * base_total - base * cand_total) / (base_total * cand_total),
         interval((c * bn - b * cn) / (bn * cn)),
     )
+
+
+def resampled(table: np.ndarray) -> np.ndarray:
+    """One row per column of `table` (a row per schedule): its sums over schedules drawn with
+    replacement, always the same draws."""
+    draws = np.random.default_rng(0).integers(len(table), size=(_DRAWS, len(table)))
+    return np.moveaxis(table[draws].sum(axis=1), -1, 0)
 
 
 def interval(values: np.ndarray) -> tuple[float, float]:
@@ -447,7 +454,7 @@ class Job:
 
 
 @dataclass(frozen=True)
-class _Loaded:
+class Loaded:
     job: Job
     detector: tracking.Champion
     classifiers: dict[str, Classifier]
@@ -462,13 +469,15 @@ def _models(job: Job) -> tuple[tracking.Champion, dict[str, Classifier]]:
     }
 
 
-def _load(job: Job) -> _Loaded:
+def _load(job: Job) -> Loaded:
     days = list(data_prep.require_processed_days(job.data_dir, splits.Split.VALIDATION))
     normal = replay.telemetry_for(job.data_dir, days).rows
-    return _Loaded(job, *_models(job), normal.select("cell_id", "interval_start", "load_ratio"))
+    return Loaded(job, *_models(job), normal.select("cell_id", "interval_start", "load_ratio"))
 
 
-_worker: _Loaded  # set once per worker process, by `_start`
+T = TypeVar("T")
+
+_worker: Loaded  # set once per worker process, by `_start`
 
 
 def _start(job: Job) -> None:
@@ -484,26 +493,44 @@ class SeedScore:
     fingerprint: str  # the schedule's
 
 
-def _score_seed(seed: int) -> tuple[SeedScore, float]:
-    scored = score(_worker, seed)
-    return scored, process.check_budget(EXPERIMENT, detectors.load_config().memory_budget_mib)
+def _on_worker(measure: Callable[[Loaded, int], T], seed: int) -> tuple[T, float]:
+    out = measure(_worker, seed)
+    return out, process.check_budget(EXPERIMENT, detectors.load_config().memory_budget_mib)
 
 
-def score(loaded: _Loaded, seed: int) -> SeedScore:
-    """`seed`'s schedule scored by the detector, correlated and labeled by both arms, graded.
-    ValueError if the detector was packaged with other features."""
-    job, split = loaded.job, splits.Split.VALIDATION
-    days = list(data_prep.require_processed_days(job.data_dir, split))
+@dataclass(frozen=True)
+class Prepared:
+    """One schedule, scored by the detector and ready to correlate."""
+
+    days: list[date]
+    truth: ground_truth.GroundTruth
+    alarm_rows: pl.DataFrame  # the detector's, as `metrics.evaluate` reads them
+    gaps: pl.DataFrame
+    messages: list[alarms.AlarmMessage]
+    context: correlation_report.Context
+
+
+def prepare(loaded: Loaded, seed: int) -> Prepared:
+    """`seed`'s schedule. ValueError if the detector was packaged with other features."""
+    data_dir, split = loaded.job.data_dir, splits.Split.VALIDATION
+    days = list(data_prep.require_processed_days(data_dir, split))
     with injector.validation_seed(seed):
-        truth = ground_truth.built(job.data_dir, split)
-        scoring, frame = labels.scoring_of(loaded.detector, job.data_dir, days)
+        truth = ground_truth.built(data_dir, split)
+        scoring, frame = labels.scoring_of(loaded.detector, data_dir, days)
         gaps = report.gaps(frame)
         del frame  # the days' features: not held beside the evidence
-        messages, context = labels.alarms_in_context(job.data_dir, split, days, scoring, truth)
+        messages, context = labels.alarms_in_context(data_dir, split, days, scoring, truth)
+    return Prepared(days, truth, scoring.alarms, gaps, messages, context)
 
+
+def score(loaded: Loaded, seed: int) -> SeedScore:
+    """`seed`'s schedule scored by the detector, correlated and labeled by both arms, graded.
+    ValueError if the detector was packaged with other features."""
+    job, p = loaded.job, prepare(loaded, seed)
+    days, truth, messages, context = p.days, p.truth, p.messages, p.context
     index = context.inputs.index
     outcomes = metrics.evaluate(
-        scoring.alarms, truth.faults, days=days, index=index, gaps=gaps
+        p.alarm_rows, truth.faults, days=days, index=index, gaps=p.gaps
     ).outcomes
 
     until = correlation_report.last_interval(days)
@@ -547,17 +574,25 @@ def pool(
     )
 
 
-def score_all(job: Job, seeds: Sequence[int], workers: int) -> Scored:
-    """Every seed's schedule, in seed order, over `workers` processes."""
+def over_seeds(
+    job: Job, seeds: Sequence[int], workers: int, measure: Callable[[Loaded, int], T]
+) -> tuple[list[T], float]:
+    """`measure` (a module's function) of every seed, in seed order, over `workers` processes,
+    and the largest one's peak memory in MiB."""
     _models(job)  # downloads each model once, before the workers share the copies
     done, peaks = [], []
     with pool(workers, initializer=_start, initargs=(job,)) as shared:
-        for scored, peak in shared.map(_score_seed, seeds):
-            done.append(scored)
+        for out, peak in shared.map(partial(_on_worker, measure), seeds):
+            done.append(out)
             peaks.append(peak)
             if len(done) % 20 == 0:
                 log.info("%d of %d schedules", len(done), len(seeds))
-    return Scored(done, max(peaks))
+    return done, max(peaks)
+
+
+def score_all(job: Job, seeds: Sequence[int], workers: int) -> Scored:
+    """Every seed's schedule scored, as `over_seeds`."""
+    return Scored(*over_seeds(job, seeds, workers, score))
 
 
 # --- Report and run --------------------------------------------------------------------------

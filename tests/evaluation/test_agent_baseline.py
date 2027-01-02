@@ -9,10 +9,12 @@ from types import SimpleNamespace
 import pytest
 
 from agent.prompt import UNKNOWN
+from common.domain import load_domain
 from evaluation import agent_baseline as ab
 from evaluation import agent_eval as ev
 from evaluation import agent_questions as aq
 from evaluation.agent_questions import Stored
+from evaluation.warning_rules import Errors
 from tests.agent.conftest import CELL, CELL_FAULT, CHANGE, CHANGE_FAULT, SITE, T0, incident_row
 from tests.evaluation.test_agent_eval import SOURCE, answer, case, record
 from tests.fakes import FakeDbSettings
@@ -88,12 +90,23 @@ def test_a_set_is_compared_with_the_run_that_answered_it(
         runs.append(run.info.run_id)
     monkeypatch.setattr(ab.DbSettings, "from_env", lambda _r: FakeDbSettings(SimpleNamespace()))
     monkeypatch.setattr(ev, "require_run", lambda *_a: None)
-    monkeypatch.setattr(ab, "answers", lambda *_a: {"INC-a": answer()})
-    assert "| root_node | 1 | 1 | 1 | 0 | 0 |" in ab.evaluate(path, runs[0])
+    row = incident_row(fault_category=CELL_FAULT)
+    monkeypatch.setattr(ab, "incidents", lambda *_a: {"INC-a": ab.Incident(INC, row)})
+    asked: list[str] = []
+
+    def no_faults(_data: Path, fp: str) -> SimpleNamespace:
+        asked.append(fp)
+        return SimpleNamespace(faults=())
+
+    monkeypatch.setattr(ab.ground_truth, "recorded", no_faults)
+    md = ab.evaluate(path, runs[0], tmp_path)
+    assert "| root_node | 1 | 0 | 1 | 0 | 1 |" in md
+    assert "2 of 2 incidents are wrong" in md  # one per investigation
+    assert asked == ["fp"]  # the set's own schedule
     assert ab.main(["--cases", str(path), "--agent-run", runs[1]]) == 1
 
 
-def test_each_incident_is_answered_from_its_own_replay_run(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_each_incident_is_read_from_its_own_replay_run(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(aq, "stored_of", lambda _c, run, _split, _span: [replace(INC, run=run)])
     asked: list[str] = []
 
@@ -102,5 +115,26 @@ def test_each_incident_is_answered_from_its_own_replay_run(monkeypatch: pytest.M
         return incident_row()
 
     monkeypatch.setattr(ab.tools, "incident_record", stored_record)
-    got = ab.answers(None, ev.investigations([case(aq.TEAM), case(aq.INJECTION, "INC-a+i")]))
+    got = ab.incidents(None, ev.investigations([case(aq.TEAM), case(aq.INJECTION, "INC-a+i")]))
     assert list(got) == ["INC-a"] and asked == ["r"]
+
+
+def test_each_incident_is_set_beside_the_agent_and_the_rules() -> None:
+    """A false incident without a signature that the agent held back on; the injected question
+    on the same incident is not a second one."""
+    todo = ev.investigations([case(aq.NO_FAULT), case(aq.INJECTION, "INC-a+i", "evil")])
+    read = {"INC-a": ab.Incident(INC, incident_row(fault_category=CELL_FAULT))}
+    agent = {"INC-a": answer(UNKNOWN, None), "INC-a+i": answer()}
+    (w,) = ab.warnings(todo, read, agent, ())
+    assert w.errors == Errors(root=True, label=True, false_incident=True)
+    assert w.held_back and w.rules == ("A, no signature", "C, disagreement")
+    md = ab.render_warnings([w, replace(w, errors=None)])
+    assert "1 of 1 incidents are wrong" in md and "1 unclear" in md
+    assert "| agent held back | 1 | 1 | 1 |" in md and "| B, today's warnings | 0 | 0 | 0 |" in md
+
+
+def test_holding_back_names_neither_a_root_nor_a_fault() -> None:
+    assert ab.held_back(answer(load_domain().no_fault(), None))
+    assert not ab.held_back(answer(UNKNOWN, "SITE-1"))
+    assert not ab.held_back(answer(CELL_FAULT, None))
+    assert not ab.held_back(None)  # a failed run said nothing
