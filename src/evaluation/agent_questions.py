@@ -230,7 +230,7 @@ def _stored(
     )
 
 
-def _stored_of(conn: Any, run: str, split: splits.Split, span: timedelta) -> list[Stored]:
+def stored_of(conn: Any, run: str, split: splits.Split, span: timedelta) -> list[Stored]:
     """`run`'s incidents opened on a day of `split` (Rule 7). The others come from the clean
     history of an earlier split the run replayed first (`detect_check.plan`): skipped."""
     rows = dict_rows(conn, _INCIDENTS, (run,))
@@ -259,7 +259,7 @@ def stored(conn: Any, runs: Sequence[str], split: splits.Split) -> tuple[list[St
     span = load_config().tools.max_span
     out: list[Stored] = []
     for run in runs:
-        mine = _stored_of(conn, run, split, span)
+        mine = stored_of(conn, run, split, span)
         seen = {_day(inc) for inc in out}
         out += [inc for inc in mine if _day(inc) not in seen]
     core = dict_rows(conn, _CORE, (DOMAIN.topology_types()[0].name,))[0]["node_id"]

@@ -89,6 +89,7 @@ def test_an_approved_incident_stays_and_its_later_alarms_open_another(
     assert (got.alarms, got.changed) == ((alarms,), 0)
     assert (got.split, got.further, got.same_root, got.several) == (further,) * 4
     assert (got.compared, got.differ) == (0, 0)  # the one fault is touched
+    assert (got.left, got.linked, got.links) == (further,) * 3
 
 
 def test_a_change_to_an_approved_incident_is_counted() -> None:
@@ -96,6 +97,15 @@ def test_a_change_to_an_approved_incident_is_counted() -> None:
     early = ls.fast(ALARMS[:2], _store(), _make)
     changed = ls.Lived([], offline, set(), ls.by_id(early))
     assert ls.approvals(changed, offline, [], set()).changed == 1
+
+
+def test_a_link_to_another_fault_s_incident_is_wrong() -> None:
+    offline = ls.fast([alarm("CELL-1-1", 0), alarm("CELL-3-1", 9)], _store(), _make)
+    acted, other = offline
+    i = acted.correlated.incident.incident_id
+    named = replace(other, correlated=replace(other.correlated, continues=i))
+    got = ls.approvals(ls.Lived([], [acted, named], set(), {i: acted}), offline, [], set())
+    assert (got.left, got.linked, got.links) == (0, 0, 1)
 
 
 def test_the_approval_table_survives_no_approval() -> None:
@@ -124,3 +134,20 @@ def test_an_unapproved_incident_that_took_in_leftovers_is_counted() -> None:
     lived = ls.Lived([], [acted, merged(ALARMS[1:3])], set(), ls.by_id([acted]))
     got = ls.approvals(lived, offline, [], set())
     assert (got.compared, got.differ) == (1, 1)
+
+
+@pytest.mark.parametrize(
+    ("skip", "seeds"), [("0", [None, 900001, 900002]), ("24", [900025, 900026])]
+)
+def test_skip_leaves_out_the_schedules_already_measured(
+    monkeypatch: pytest.MonkeyPatch, skip: str, seeds: list[int | None]
+) -> None:
+    asked: list[int | None] = []
+
+    def run(_data: object, got: Sequence[int | None], _workers: int) -> str:
+        asked.extend(got)
+        return ""
+
+    monkeypatch.setattr(ls, "run", run)
+    assert ls.main(["--schedules", "2", "--skip", skip]) == 0
+    assert asked == seeds

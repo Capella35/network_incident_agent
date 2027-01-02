@@ -170,7 +170,7 @@ def test_a_day_two_runs_stored_is_asked_about_once(monkeypatch: pytest.MonkeyPat
     copy = replace(OUTAGE, run="s", incident_id="INC-copy")
     next_day = replace(OUTAGE, run="s", incident_id="INC-next", opened_at=T0 + timedelta(days=1))
     by_run = {RUN: [OUTAGE], "s": [copy, next_day]}
-    monkeypatch.setattr(aq, "_stored_of", lambda _c, run, _split, _span: by_run[run])
+    monkeypatch.setattr(aq, "stored_of", lambda _c, run, _split, _span: by_run[run])
     got, _ = aq.stored(scope(db_answers())[1], [RUN, "s"], VALIDATION)
     assert [i.incident_id for i in got] == [OUTAGE.incident_id, "INC-next"]
 

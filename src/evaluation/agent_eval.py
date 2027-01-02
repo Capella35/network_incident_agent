@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import hashlib
 import io
 import logging
 import sys
@@ -55,6 +54,7 @@ from evaluation import final_eval as fe
 from evaluation import ground_truth, report
 from evaluation.agent_questions import Case
 from models import cli
+from producer.integrity import sha256_file
 
 log = logging.getLogger("evaluation.agent_eval")
 
@@ -311,16 +311,30 @@ def metrics(s: Score) -> dict[str, float]:
 # --- CLI -----------------------------------------------------------------------------------
 
 
-def _frozen(cases: Sequence[Case], data_dir: Path, *, final_eval: bool) -> splits.Split:
-    """The set's split (a set frozen without one: validation). ValueError if empty, from mixed
-    sources (its incidents' replay runs aside), or the ground truth changed since; RefusedError
-    for a test-week set without `final_eval` (Rule 7)."""
+def case_set_id(path: Path) -> str:
+    """What a run's `case_set` tag names the set at `path` by."""
+    return sha256_file(path)[:8]
+
+
+def source_of(cases: Sequence[Case]) -> dict[str, str]:
+    """The set's one source, its incidents' replay runs aside. ValueError if empty or mixed."""
     sources = {tuple(sorted((k, v) for k, v in c.source.items() if k != "replay_run"))
                for c in cases}  # fmt: skip
     if len(sources) != 1:
         raise ValueError(f"{len(sources)} sources in the case set: expected one")
-    source = dict(sources.pop())
-    split = splits.Split(source.get("split", splits.Split.VALIDATION))
+    return dict(sources.pop())
+
+
+def split_of(source: Mapping[str, str]) -> splits.Split:
+    """The split of a set with this `source` (frozen without one: validation)."""
+    return splits.Split(source.get("split", splits.Split.VALIDATION))
+
+
+def _frozen(cases: Sequence[Case], data_dir: Path, *, final_eval: bool) -> splits.Split:
+    """The set's split. ValueError as `source_of`, or if the ground truth changed since;
+    RefusedError for a test-week set without `final_eval` (Rule 7)."""
+    source = source_of(cases)
+    split = split_of(source)
     if split is splits.Split.TEST and not final_eval:
         raise cli.RefusedError("a test-week set runs only with --final-eval (Rule 7)")
     now = ground_truth.fingerprint(data_dir, split)
@@ -329,7 +343,7 @@ def _frozen(cases: Sequence[Case], data_dir: Path, *, final_eval: bool) -> split
     return split
 
 
-def _require_run(conn: Any, todo: Sequence[Investigation]) -> None:
+def require_run(conn: Any, todo: Sequence[Investigation]) -> None:
     """Before any LLM call: every incident is stored, in its case's replay run. LookupError if
     not (the run was cleaned or replayed again: freeze a new set, with a reason)."""
     for inv in todo:
@@ -356,7 +370,7 @@ def evaluate(
         DbSettings.from_env(Role.AGENT_WRITER).connect() as writer,
     ):
         conn.autocommit = True  # reads only: one failed query must not abort the later ones
-        _require_run(conn, todo)
+        require_run(conn, todo)
 
         def ask(inv: Investigation) -> RunRecord:
             reports = {inv.incident_id: inv.report} if inv.report is not None else {}
@@ -369,7 +383,7 @@ def evaluate(
             records = run_all(todo, ask)
             s = score(cases, records, existing_in_runs(conn, todo, records))
             model = ", ".join(sorted({r.model for r in s.runs}))
-            digest = hashlib.sha256(cases_path.read_bytes()).hexdigest()[:8]
+            digest = case_set_id(cases_path)
             runs = ", ".join(dict.fromkeys(inv.run for inv in todo))
             provenance = {"Split": str(split), "Case set": f"{cases_path} ({digest})",
                           "Replay runs": runs, "Model": model, "Code": code}  # fmt: skip

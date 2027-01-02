@@ -20,6 +20,8 @@ from correlation.split import split
 class Correlated:
     incident: Incident
     ranking: Ranking
+    # Streaming only: the incident a human had already acted on that holds alarms of the same cause
+    continues: str | None = None
 
 
 def correlate(

@@ -432,6 +432,21 @@ def _actions(conn: Any, inc: dict[str, Any], operator: str) -> None:
         st.rerun()
 
 
+def _links(conn: Any, inc: dict[str, Any]) -> None:
+    """The incident this one goes on from, and those that go on from it."""
+    if inc["continues_incident_id"]:
+        st.info(
+            f"Continues {inc['continues_incident_id']}: later alarms of the same predicted cause, "
+            "after an operator had acted on that incident. Decide on this one separately."
+        )
+    for n in queries.continued_by(conn, inc["incident_id"]):
+        st.warning(
+            f"New evidence since this incident was {inc['status']}: {n['incident_id']} "
+            f"({n['status']}), {n['alarms']} alarms, the last at {n['updated_at']:%Y-%m-%d %H:%M}, "
+            f"root {n['root_node_id']}. This incident stays as it was decided."
+        )
+
+
 def _detail(conn: Any, incident_id: str, operator: str) -> None:
     inc = queries.incident(conn, incident_id)
     if inc is None:
@@ -449,6 +464,7 @@ def _detail(conn: Any, incident_id: str, operator: str) -> None:
             "Still open to change: later alarms may join it and change its root and labels. Once "
             "you act on it, it stays as it is."
         )
+    _links(conn, inc)
     _labels(inc)
     _actions(conn, inc, operator)
     index = _mesh(conn)

@@ -15,6 +15,7 @@ from classification.label import Label, Labeled
 from common.alarms import AlarmMessage
 from common.reports import FieldReport
 from common.telemetry import MODELED_FIELDS, TRAFFIC_FIELDS
+from console import queries
 from correlation import evidence
 from correlation import service as svc
 from correlation.config import correlator_version
@@ -186,6 +187,27 @@ def test_an_open_incident_grows_and_is_withdrawn_when_merged(
         assert _stored_at(writer_conn, kept) == before  # it says the same: clicks stay good
         assert store.write(svc.Update([], frozenset(), frozenset({kept})))  # final, unchanged
         assert store.resume(run, version).pending == [] and run not in store.open_runs(version)
+
+
+def test_the_incident_it_continues_is_stored(writer_conn: psycopg.Connection[Any]) -> None:
+    """Milestone 18: as `pipeline_writer`, with its grants; read back as the console does."""
+    run, at = unique("corr"), telemetry_message().interval_start
+    alarms = [
+        alarm_message(run=run, at=at + i * timedelta(minutes=10), cell_id="CELL-1-1")
+        for i in range(2)
+    ]
+    with writer_conn.transaction(force_rollback=True):
+        _store_alarms(writer_conn, alarms)
+        store = svc.PgStore(writer_conn, writer_conn)
+        first, later = (_labeled(run, [a], store) for a in alarms)
+        acted = first.correlated.incident.incident_id
+        assert store.write(svc.Update([first, later], frozenset(), frozenset()))
+        assert queries.continued_by(writer_conn, acted) == []
+        linked = replace(later, correlated=replace(later.correlated, continues=acted))
+        assert store.write(svc.Update([linked], frozenset(), frozenset()))
+        (found,) = queries.continued_by(writer_conn, acted)
+        assert found["incident_id"] == later.correlated.incident.incident_id
+        assert found["alarms"] == 1
 
 
 def test_an_incident_a_human_acted_on_is_never_written_again(

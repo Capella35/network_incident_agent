@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 from contextlib import nullcontext
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -77,6 +78,7 @@ def test_the_report_says_when_no_human_acted() -> None:
     text = lc.render(_report(w, []))
     assert "PASSED" in text and "NOT checked" in text and "median 80 s, longest 90 s" in text
     assert "FAILED" in lc.render(_report(w, ["only offline: M"]))
+    assert "FAILED" in lc.render(replace(_report(w, []), neighbors=1))
 
 
 def _watch(monkeypatch: pytest.MonkeyPatch, answers: list[Any], stop_after: int) -> lc.Watch:
