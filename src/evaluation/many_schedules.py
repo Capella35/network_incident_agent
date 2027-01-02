@@ -41,8 +41,9 @@ from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, astuple, dataclass, replace
 from datetime import datetime
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import mlflow
 import numpy as np
@@ -447,7 +448,7 @@ class Job:
 
 
 @dataclass(frozen=True)
-class _Loaded:
+class Loaded:
     job: Job
     detector: tracking.Champion
     classifiers: dict[str, Classifier]
@@ -462,13 +463,15 @@ def _models(job: Job) -> tuple[tracking.Champion, dict[str, Classifier]]:
     }
 
 
-def _load(job: Job) -> _Loaded:
+def _load(job: Job) -> Loaded:
     days = list(data_prep.require_processed_days(job.data_dir, splits.Split.VALIDATION))
     normal = replay.telemetry_for(job.data_dir, days).rows
-    return _Loaded(job, *_models(job), normal.select("cell_id", "interval_start", "load_ratio"))
+    return Loaded(job, *_models(job), normal.select("cell_id", "interval_start", "load_ratio"))
 
 
-_worker: _Loaded  # set once per worker process, by `_start`
+T = TypeVar("T")
+
+_worker: Loaded  # set once per worker process, by `_start`
 
 
 def _start(job: Job) -> None:
@@ -484,12 +487,12 @@ class SeedScore:
     fingerprint: str  # the schedule's
 
 
-def _score_seed(seed: int) -> tuple[SeedScore, float]:
-    scored = score(_worker, seed)
-    return scored, process.check_budget(EXPERIMENT, detectors.load_config().memory_budget_mib)
+def _on_worker(measure: Callable[[Loaded, int], T], seed: int) -> tuple[T, float]:
+    out = measure(_worker, seed)
+    return out, process.check_budget(EXPERIMENT, detectors.load_config().memory_budget_mib)
 
 
-def score(loaded: _Loaded, seed: int) -> SeedScore:
+def score(loaded: Loaded, seed: int) -> SeedScore:
     """`seed`'s schedule scored by the detector, correlated and labeled by both arms, graded.
     ValueError if the detector was packaged with other features."""
     job, split = loaded.job, splits.Split.VALIDATION
@@ -547,17 +550,25 @@ def pool(
     )
 
 
-def score_all(job: Job, seeds: Sequence[int], workers: int) -> Scored:
-    """Every seed's schedule, in seed order, over `workers` processes."""
+def over_seeds(
+    job: Job, seeds: Sequence[int], workers: int, measure: Callable[[Loaded, int], T]
+) -> tuple[list[T], float]:
+    """`measure` (a module's function) of every seed, in seed order, over `workers` processes,
+    and the largest one's peak memory in MiB."""
     _models(job)  # downloads each model once, before the workers share the copies
     done, peaks = [], []
     with pool(workers, initializer=_start, initargs=(job,)) as shared:
-        for scored, peak in shared.map(_score_seed, seeds):
-            done.append(scored)
+        for out, peak in shared.map(partial(_on_worker, measure), seeds):
+            done.append(out)
             peaks.append(peak)
             if len(done) % 20 == 0:
                 log.info("%d of %d schedules", len(done), len(seeds))
-    return Scored(done, max(peaks))
+    return done, max(peaks)
+
+
+def score_all(job: Job, seeds: Sequence[int], workers: int) -> Scored:
+    """Every seed's schedule scored, as `over_seeds`."""
+    return Scored(*over_seeds(job, seeds, workers, score))
 
 
 # --- Report and run --------------------------------------------------------------------------
