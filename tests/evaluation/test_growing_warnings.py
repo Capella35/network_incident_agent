@@ -52,9 +52,9 @@ def test_a_wait_the_days_do_not_reach_keeps_the_final_version() -> None:
     screen = gw.Screen()
     lived = ls.live(ALARMS, _store(), _make, start=t(0), end=t(4), watcher=screen)
     assert screen.seen[120] == {}
-    final = ls.by_id(lived.final)
-    screen.close(final)
-    assert screen.seen[120] == final and screen.seen[0] != final
+    screen.seen = {w: {} for w in gw.WAITS}
+    got = gw.grown(screen, {i: _label(w) for i, w in ls.by_id(lived.final).items()}, ())
+    assert len(got.stages["120 min"]) == 1
 
 
 def test_a_mark_that_changes_as_the_incident_grows_is_counted() -> None:
@@ -104,6 +104,8 @@ def test_the_run_reports_the_judged_time_and_every_other(
     published: list[str] = []
     monkeypatch.setattr(gw.wr, "publish", lambda _d, role, *_a: published.append(role))
     md = gw.run(Path("data"), schedules=2, workers=1)
-    assert "**Passes.**" in md and "appears on 4/40 (10.0%)" in md and published == [gw.ROLE]
+    assert "**No verdict" in md and "**Passes.**" not in md and "appears on 4/40 (10.0%)" in md
+    assert published == [f"{gw.ROLE}-partial"]
+    assert "**Passes.**" in gw.render(found, {}, whole=True)
     assert all(f"| {n} | 8/40 (20.0%) | {DISAGREEMENT} |" in md for n in stages)
     assert gw.main([]) == 1  # all the schedules: the baseline must be reproduced first

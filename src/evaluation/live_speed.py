@@ -43,14 +43,14 @@ import mlflow
 import numpy as np
 import polars as pl
 
-from classification.label import Labeled, label
+from classification.label import Labeled, Labeler, label
 from common import splits
 from common.alarms import AlarmMessage
 from common.changes import ChangeEvent
 from common.power import PowerEvent
 from common.reports import FieldReport
 from common.telemetry import INTERVAL
-from correlation.config import correlator_version, load_settings
+from correlation.config import Settings, correlator_version, load_settings
 from correlation.pipeline import Correlated, correlate
 from correlation.rank import EvidenceWindow
 from correlation.service import (
@@ -74,6 +74,8 @@ from evaluation.ground_truth import Fault
 from evaluation.mesh_bars import IMPACTS, MAX_DELAY, SEVERAL
 from models import cli, tracking, tune
 from producer import data_prep, injector, replay
+from producer.topology import Index
+from streaming import features
 
 log = logging.getLogger("evaluation.live_speed")
 
@@ -182,6 +184,23 @@ class Written:
 
 
 Make = Callable[[MemoryStore, Callable[[], datetime]], Correlator]
+
+
+def correlators(
+    spec: features.Spec, index: Index, settings: Settings, labeler: Labeler | None = None
+) -> Make:
+    """The service's own class over a store, for a detector packaged with `spec`."""
+    return lambda store, clock: Correlator(
+        store, index, lambda _version: spec, settings=settings, labeler=labeler, clock=clock
+    )
+
+
+def first_interval(rows: pl.DataFrame) -> datetime:
+    """Where a live run over the telemetry `rows` starts. ValueError without any."""
+    start = rows["interval_start"].min()
+    if not isinstance(start, datetime):
+        raise ValueError("no telemetry")
+    return start
 
 
 def fast(messages: Sequence[AlarmMessage], store: MemoryStore, make: Make) -> list[Labeled]:
@@ -409,18 +428,13 @@ def score(data_dir: Path, seed: int | None) -> Scored:
     def store() -> MemoryStore:
         return MemoryStore(rows, inputs.changes, inputs.power, context.field_reports, end)
 
-    def make(s: MemoryStore, clock: Callable[[], datetime]) -> Correlator:
-        spec = champion.package.spec
-        return Correlator(s, inputs.index, lambda _v: spec, settings=inputs.settings, clock=clock)
-
+    make = correlators(champion.package.spec, inputs.index, inputs.settings)
     found = correlate(messages, inputs, until=end)
     offline = label([(c, inputs) for c in found], context.field_reports, None)
     if by_id(fast(messages, store(), make)) != by_id(offline):
         raise ValueError(f"{truth.fingerprint[:8]}: a fast replay does not equal the offline run")
     single = single_faults(found, truth.faults)
-    start = rows["interval_start"].min()
-    if not isinstance(start, datetime):
-        raise ValueError("no telemetry")
+    start = first_interval(rows)
     lived = live(messages, store(), make, start=start, end=end)
     summary = metrics.evaluate(
         scoring.alarms, truth.faults, days=days, index=inputs.index, gaps=gaps

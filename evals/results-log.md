@@ -68,6 +68,7 @@ One row per measured run. Step 6 rows (2026-11-25) were logged to a local MLflow
 - **An incident is most often wrong when it first appears:** 28.6%, 22.3% after 30 minutes, then level. New information for the operator, whatever the rule.
 - Between first shown and final, C's mark disappears from 8.9% of incidents and appears on 0.5%.
 - Development numbers: C was chosen on these schedules, so they flatter it.
+- **After the review's cleanups (Step 4):** the code before and after gives the same report on the first 12 schedules, and `make live-speed` repeats run b2d3ed64's report. The 160 schedules were not run again.
 
 ## Milestone 19 Step 2: no fixed rule meets the limits (development schedules, 2027-01-01)
 

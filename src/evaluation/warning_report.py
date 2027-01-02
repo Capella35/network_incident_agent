@@ -20,6 +20,7 @@ import sys
 import tempfile
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from typing import TypeVar
 
@@ -31,6 +32,7 @@ from classification.label import Labeled, Labeler, label
 from common import alarms, splits
 from correlation.config import load_settings
 from correlation.pipeline import correlate
+from correlation.rank import Inputs
 from evaluation import (
     classification_report,
     correlation_report,
@@ -71,16 +73,31 @@ class Incident:
     rules: tuple[str, ...]  # those of `warning_rules.RULES` that mark it
 
 
-def measure(loaded: ms.Loaded, seed: int) -> list[Incident]:
-    """`seed`'s incidents, correlated and labeled as the job's candidate arm; unclear ones are
-    left out."""
+@dataclass(frozen=True)
+class Offline:
+    """One schedule correlated and labeled as the job's candidate arm."""
+
+    schedule: ms.Prepared
+    inputs: Inputs
+    labeler: Labeler
+    end: datetime  # the days' last interval
+    incidents: list[Labeled]
+
+
+def offline(loaded: ms.Loaded, seed: int) -> Offline:
     arm, schedule = loaded.job.candidate, ms.prepare(loaded, seed)
     inputs = replace(schedule.context.inputs, settings=arm.settings)
-    until = correlation_report.last_interval(schedule.days)
-    found = correlate(schedule.messages, inputs, until=until)
+    end = correlation_report.last_interval(schedule.days)
     labeler = Labeler(loaded.classifiers[arm.classifier], arm.classifier)
-    done = label([(c, inputs) for c in found], schedule.context.field_reports, labeler)
-    return graded(done, schedule.truth.faults)
+    found = correlate(schedule.messages, inputs, until=end)
+    incidents = label([(c, inputs) for c in found], schedule.context.field_reports, labeler)
+    return Offline(schedule, inputs, labeler, end, incidents)
+
+
+def measure(loaded: ms.Loaded, seed: int) -> list[Incident]:
+    """`seed`'s graded incidents."""
+    done = offline(loaded, seed)
+    return graded(done.incidents, done.schedule.truth.faults)
 
 
 def graded(found: Iterable[Labeled], faults: Sequence[Fault]) -> list[Incident]:

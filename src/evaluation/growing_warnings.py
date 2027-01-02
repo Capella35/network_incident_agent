@@ -19,17 +19,13 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
-import numpy as np
-
-from classification.label import Labeled, Labeler, label
-from correlation.pipeline import correlate
-from correlation.service import Correlator
-from evaluation import correlation_report, labels, live_speed, warning_rules
+from classification.label import Labeled
+from evaluation import labels, live_speed, warning_rules
 from evaluation import many_schedules as ms
 from evaluation import warning_report as wr
 from evaluation.ground_truth import Fault
@@ -65,11 +61,6 @@ class Screen:
                 if i not in versions and shown_for >= timedelta(minutes=wait):
                     versions[i] = version
 
-    def close(self, final: Mapping[str, Labeled]) -> None:
-        """The days ended before some waits did: the final version stayed on screen."""
-        for versions in self.seen.values():
-            versions.update({i: w for i, w in final.items() if i not in versions})
-
 
 @dataclass(frozen=True)
 class Grown:
@@ -83,38 +74,28 @@ class Grown:
 
 def measure(loaded: ms.Loaded, seed: int) -> Grown:
     """`seed`'s schedule at live pace. ValueError if it does not end as offline."""
-    arm, schedule = loaded.job.candidate, ms.prepare(loaded, seed)
-    context, end = schedule.context, correlation_report.last_interval(schedule.days)
-    inputs = replace(context.inputs, settings=arm.settings)
-    labeler = Labeler(loaded.classifiers[arm.classifier], arm.classifier)
+    offline = wr.offline(loaded, seed)
+    schedule, inputs, end = offline.schedule, offline.inputs, offline.end
     with injector.validation_seed(seed):
         rows = replay.telemetry_for(loaded.job.data_dir, schedule.days, inject=True).rows
-    start = rows["interval_start"].min()
-    if not isinstance(start, datetime):
-        raise ValueError("no telemetry")
-
-    def make(s: live_speed.MemoryStore, clock: Callable[[], datetime]) -> Correlator:
-        spec = loaded.detector.package.spec
-        return Correlator(
-            s, inputs.index, lambda _v: spec, settings=arm.settings, labeler=labeler, clock=clock
-        )
-
-    store = live_speed.MemoryStore(rows, inputs.changes, inputs.power, context.field_reports, end)
-    screen = Screen()
+    reports = schedule.context.field_reports
+    store = live_speed.MemoryStore(rows, inputs.changes, inputs.power, reports, end)
+    spec = loaded.detector.package.spec
+    make = live_speed.correlators(spec, inputs.index, inputs.settings, offline.labeler)
+    start, screen = live_speed.first_interval(rows), Screen()
     lived = live_speed.live(schedule.messages, store, make, start=start, end=end, watcher=screen)
-    found = correlate(schedule.messages, inputs, until=end)
-    offline = label([(c, inputs) for c in found], context.field_reports, labeler)
     final = live_speed.by_id(lived.final)
-    if final != live_speed.by_id(offline):
+    if final != live_speed.by_id(offline.incidents):
         raise ValueError(f"seed {seed}: the live incidents do not end as the offline ones")
-    screen.close(final)
     return grown(screen, final, schedule.truth.faults)
 
 
 def grown(screen: Screen, final: Mapping[str, Labeled], faults: Sequence[Fault]) -> Grown:
-    stages = {_minutes(w): wr.graded(v.values(), faults) for w, v in screen.seen.items()}
-    first = screen.seen[WAITS[0]]
+    """An incident the days end on before a wait is over counts with its final version."""
+    seen = {wait: {**final, **versions} for wait, versions in screen.seen.items()}
+    first = seen[WAITS[0]]
     marks = [(_marked(first[i]), _marked(w)) for i, w in final.items()]
+    stages = {_minutes(wait): wr.graded(v.values(), faults) for wait, v in seen.items()}
     return Grown(
         stages | {FINAL: wr.graded(final.values(), faults)},
         kept=len(marks),
@@ -130,7 +111,7 @@ def _minutes(wait: int) -> str:
 def _marked(w: Labeled) -> bool:
     if w.label is None:
         raise ValueError("an incident has no label")
-    return DISAGREEMENT in warning_rules.marked(warning_rules.record(w.correlated.ranking, w.label))
+    return warning_rules.disagreement(warning_rules.record(w.correlated.ranking, w.label))
 
 
 # --- C against today's warnings --------------------------------------------------------------
@@ -166,44 +147,39 @@ def points(r: Rate) -> str:
 def versus(schedules: Sequence[Sequence[Incident]]) -> Versus:
     """C against today's warnings, paired: both on the same draws of schedules."""
 
-    def count(s: Sequence[Incident], rule: str) -> tuple[int, int]:
-        mine = [i for i in s if rule in i.rules]
-        return len(mine), sum(i.errors.wrong for i in mine)
-
-    table = np.array(
-        [
-            [len(s), sum(i.errors.wrong for i in s), *count(s, TODAY), *count(s, DISAGREEMENT)]
-            for s in schedules
-        ],
-        dtype=float,
-    )
-    drawn = ms.resampled(table)
-
-    def change(of: int, per: int) -> Rate:
-        """Column `of + 2` minus column `of`, over column `per`."""
-        total = table.sum(axis=0)
-        value = (total[of + 2] - total[of]) / total[per]
-        return Rate(float(value), *ms.interval((drawn[of + 2] - drawn[of]) / drawn[per]))
-
+    rows = []
+    for s in schedules:
+        wrong = [i for i in s if i.errors.wrong]
+        rows.append([(_count(some, TODAY), len(some), _count(some, DISAGREEMENT), len(some))
+                     for some in (s, wrong)])  # fmt: skip
+    marked, caught = (ms.estimate(pairs) for pairs in zip(*rows, strict=True))
     return Versus(
         wr.result(schedules, lambda i: TODAY in i.rules),
         wr.result(schedules, lambda i: DISAGREEMENT in i.rules),
-        marked=change(2, 0),
-        caught=change(3, 1),
+        marked=Rate(marked.change, *marked.change_ci),
+        caught=Rate(caught.change, *caught.change_ci),
     )
+
+
+def _count(some: Sequence[Incident], rule: str) -> int:
+    return sum(rule in i.rules for i in some)
 
 
 # --- Report and run --------------------------------------------------------------------------
 
 
 def _caught(some: Sequence[Incident], rule: str) -> str:
-    return labels.Rate(sum(rule in i.rules for i in some), len(some)).text()
+    return labels.Rate(_count(some, rule), len(some)).text()
 
 
-def render(found: Sequence[Grown], source: Mapping[str, str]) -> str:
+def render(found: Sequence[Grown], source: Mapping[str, str], *, whole: bool) -> str:
+    """`whole`: every development schedule was measured; the limits judge nothing less."""
     stages = {n: [g.stages[n] for g in found] for n in found[0].stages}
     against = {n: versus(s) for n, s in stages.items()}
     judged = against[_minutes(JUDGED)]
+    verdict = "Passes" if judged.passes else "Fails"
+    if not whole:
+        verdict = "No verdict: not every development schedule was measured"
     lines = [
         "# Rule C against today's warnings on growing incidents (development)",
         "",
@@ -215,7 +191,7 @@ def render(found: Sequence[Grown], source: Mapping[str, str]) -> str:
         "",
         *bar_table(judged.bars()),
         "",
-        f"**{'Passes' if judged.passes else 'Fails'}.**",
+        f"**{verdict}.**",
         "",
         "## By time on screen",
         "",
@@ -263,10 +239,11 @@ def run(data_dir: Path, *, schedules: int, workers: int) -> str:
     `require_baseline`. All of them before any rule is reported."""
     arm, seeds = wr.current_arm(), ms.DEVELOPMENT[:schedules]
     found, peak = wr.over_schedules(data_dir, arm, seeds, workers, measure)
-    if len(seeds) == len(ms.DEVELOPMENT):
+    whole = len(seeds) == len(ms.DEVELOPMENT)
+    if whole:
         wr.require_baseline([i for g in found for i in g.stages[FINAL]])
-    md = render(found, wr.provenance(arm, seeds))
-    wr.publish(data_dir, ROLE, arm, md, peak)
+    md = render(found, wr.provenance(arm, seeds), whole=whole)
+    wr.publish(data_dir, ROLE if whole else f"{ROLE}-partial", arm, md, peak)
     return md
 
 
